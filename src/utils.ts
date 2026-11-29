@@ -218,6 +218,16 @@ export function filterAndSortWishlist(
       }
     }
 
+    if (filters.hideComingSoon) {
+      const unpricedNonFree =
+        !game.isFree &&
+        (game.priceCents === null || game.priceCents <= 0) &&
+        !game.itad?.current;
+      if (game.isComingSoon || unpricedNonFree) {
+        return false;
+      }
+    }
+
     if (filters.minMetacritic > 0) {
       if (
         game.metacriticScore === null ||
@@ -406,6 +416,43 @@ export function getMetacriticColor(score: number | null | undefined): string {
     return "#ffcc33";
   }
   return "#ff4d4d";
+}
+
+export function computePriceRangeMetrics(
+  currentCents: number | null | undefined,
+  lowCents: number | null | undefined,
+  regularCents: number | null | undefined
+): {
+  lowCents: number;
+  currentCents: number;
+  regularCents: number;
+  currentPct: number;
+} | null {
+  if (
+    typeof currentCents !== "number" ||
+    typeof lowCents !== "number" ||
+    typeof regularCents !== "number" ||
+    !Number.isFinite(currentCents) ||
+    !Number.isFinite(lowCents) ||
+    !Number.isFinite(regularCents) ||
+    regularCents <= 0 ||
+    regularCents <= lowCents ||
+    lowCents < 0 ||
+    currentCents < 0
+  ) {
+    return null;
+  }
+
+  const span = regularCents - lowCents;
+  const rawPct = ((currentCents - lowCents) / span) * 100;
+  const currentPct = Math.max(0, Math.min(100, Math.round(rawPct)));
+
+  return {
+    lowCents,
+    currentCents,
+    regularCents,
+    currentPct,
+  };
 }
 
 export function formatReviewCount(count: number): string {

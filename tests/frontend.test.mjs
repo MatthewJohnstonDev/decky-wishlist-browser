@@ -165,6 +165,7 @@ test("filterAndSortWishlist applies filters and sorts accurately", () => {
     onSaleOnly: false,
     historicalLowOnly: false,
     deckVerifiedOnly: false,
+    hideComingSoon: false,
     underMaxPrice: false,
     maxPriceDollars: 20,
     minMetacritic: 0,
@@ -238,4 +239,42 @@ test("summarizeWishlist, chunkIntoRows, and getDeckCompatInfo", () => {
   ]);
   assert.equal(getDeckCompatInfo(3).shortLabel, "Verified");
   assert.equal(getDeckCompatInfo(2).shortLabel, "Playable");
+});
+
+test("hideComingSoon filter and computePriceRangeMetrics", async () => {
+  const { computePriceRangeMetrics } = await import("../src/utils.ts");
+
+  const withComingSoon = [
+    makeGame({ appId: 10, name: "Released", priceCents: 1999, isComingSoon: false }),
+    makeGame({ appId: 11, name: "TBA Game", priceCents: 0, isComingSoon: true }),
+    makeGame({ appId: 12, name: "Unpriced TBA", priceCents: 0, isFree: false, isComingSoon: false, itad: undefined }),
+    makeGame({ appId: 13, name: "Released Free Game", priceCents: 0, isFree: true, isComingSoon: false }),
+  ];
+
+  const baseFilters = {
+    onSaleOnly: false,
+    historicalLowOnly: false,
+    deckVerifiedOnly: false,
+    hideComingSoon: true,
+    underMaxPrice: false,
+    maxPriceDollars: 20,
+    minMetacritic: 0,
+    minReviewPercent: 0,
+    lengthFilter: "any",
+    searchQuery: "",
+  };
+
+  assert.deepEqual(
+    filterAndSortWishlist(withComingSoon, baseFilters, "priority").map((g) => g.appId),
+    [10, 13]
+  );
+
+  assert.deepEqual(computePriceRangeMetrics(1200, 800, 2400), {
+    lowCents: 800,
+    currentCents: 1200,
+    regularCents: 2400,
+    currentPct: 25,
+  });
+  assert.equal(computePriceRangeMetrics(1000, 1000, 1000), null);
+  assert.equal(computePriceRangeMetrics(null, 800, 2400), null);
 });

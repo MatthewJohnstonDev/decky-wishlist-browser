@@ -457,6 +457,57 @@ class PluginEndToEndTest(unittest.TestCase):
             diag = asyncio.run(self.plugin.get_diagnostics())
             self.assertEqual(diag["metacriticCachedCount"], 1)
 
+    def test_extract_and_import_itad_key_from_file(self):
+        import os
+
+        self.assertEqual(
+            main.extract_api_key_from_text("# My key\nITAD_API_KEY=abc123-xyz_987\n"),
+            "abc123-xyz_987",
+        )
+        self.assertEqual(
+            main.extract_api_key_from_text('  "plain_key_token_123456"  '),
+            "plain_key_token_123456",
+        )
+        self.assertIsNone(main.extract_api_key_from_text("# only comments\n\n"))
+
+        key_file = os.path.join(self.tmpdir.name, "itad-key.txt")
+        with open(key_file, "w", encoding="utf-8") as handle:
+            handle.write("ITAD_API_KEY=test-file-key-999\n")
+
+        with mock.patch.object(
+            self.plugin,
+            "test_itad_key",
+            return_value={"ok": True, "message": "ITAD API key verified!"},
+        ):
+            res = asyncio.run(self.plugin.import_itad_key_from_file(key_file))
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["keySaved"])
+        settings = asyncio.run(self.plugin.get_settings())
+        self.assertEqual(settings["itadApiKey"], "test-file-key-999")
+
+    def test_lan_key_setup_server_lifecycle(self):
+        import urllib.parse
+        import urllib.request
+
+        try:
+            started = asyncio.run(self.plugin.start_key_setup_server(bind_host="127.0.0.1"))
+            self.assertTrue(started["ok"])
+            self.assertTrue(started["running"])
+            self.assertIsNotNone(started["url"])
+
+            body = urllib.parse.urlencode({"apiKey": "lan-qr-key-456"}).encode("utf-8")
+            req = urllib.request.Request(started["url"], data=body, method="POST")
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                html = resp.read().decode("utf-8")
+                self.assertIn("Saved!", html)
+
+            status = asyncio.run(self.plugin.get_key_setup_status())
+            self.assertTrue(status["saved"])
+            settings = asyncio.run(self.plugin.get_settings())
+            self.assertEqual(settings["itadApiKey"], "lan-qr-key-456")
+        finally:
+            asyncio.run(self.plugin.stop_key_setup_server())
+
 
 if __name__ == "__main__":
     unittest.main()

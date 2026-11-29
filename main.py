@@ -3,8 +3,11 @@ from __future__ import annotations
 import asyncio
 import difflib
 import html
+import http.server
 import json
 import re
+import secrets
+import socket
 import sqlite3
 import ssl
 import threading
@@ -103,6 +106,56 @@ def clean_html_text(raw: Optional[str]) -> str:
     with_breaks = BLOCK_TAG_RE.sub(" ", unescaped)
     stripped = TAG_RE.sub("", with_breaks)
     return WHITESPACE_RE.sub(" ", stripped).strip()
+
+
+def extract_api_key_from_text(text: str) -> Optional[str]:
+    """Extract a single-line printable API key from plain text or KEY=value file contents."""
+    if not isinstance(text, str):
+        return None
+    for raw_line in text.splitlines():
+        candidate = raw_line.strip()
+        if not candidate or candidate.startswith("#"):
+            continue
+        if "=" in candidate:
+            prefix, rhs = candidate.split("=", 1)
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", prefix.strip()):
+                candidate = rhs.strip()
+        if len(candidate) >= 2 and (
+            (candidate.startswith('"') and candidate.endswith('"'))
+            or (candidate.startswith("'") and candidate.endswith("'"))
+        ):
+            candidate = candidate[1:-1].strip()
+        if len(candidate) < 8 or len(candidate) > 200:
+            return None
+        if any(ch.isspace() for ch in candidate):
+            return None
+        if not (candidate.isascii() and candidate.isprintable()):
+            return None
+        return candidate
+    return None
+
+
+def _detect_lan_ip() -> str:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("8.8.8.8", 80))
+        ip = str(sock.getsockname()[0] or "").strip()
+        if ip and not ip.startswith("127."):
+            return ip
+    except Exception:
+        pass
+    finally:
+        try:
+            sock.close()
+        except Exception:
+            pass
+    try:
+        hostname_ip = socket.gethostbyname(socket.gethostname())
+        if hostname_ip and not hostname_ip.startswith("127."):
+            return hostname_ip
+    except Exception:
+        pass
+    return "127.0.0.1"
 
 
 def normalize_country(country: Optional[str], fallback: str = "US") -> str:
@@ -563,6 +616,13 @@ class Plugin:
         self._steam_rate_limit_until = 0.0
         self._last_error: Optional[str] = None
         self._settings: Dict[str, Any] = dict(DEFAULT_SETTINGS)
+        self._key_setup_lock = threading.Lock()
+        self._key_setup_server: Optional[http.server.ThreadingHTTPServer] = None
+        self._key_setup_url: Optional[str] = None
+        self._key_setup_token: Optional[str] = None
+        self._key_setup_expires_at: float = 0.0
+        self._key_setup_saved = False
+        self._key_setup_error: Optional[str] = None
 
         settings_dir = Path(getattr(decky, "DECKY_PLUGIN_SETTINGS_DIR", "."))
         runtime_dir = Path(getattr(decky, "DECKY_PLUGIN_RUNTIME_DIR", "."))
@@ -660,6 +720,7 @@ class Plugin:
         decky.logger.info("Wishlist Browser backend initialized.")
 
     async def _unload(self) -> None:
+        await self.stop_key_setup_server()
         with self._db_lock:
             if self._db_conn is not None:
                 try:
@@ -1752,4 +1813,231 @@ class Plugin:
             "itadConfigured": bool(settings["itadApiKey"]),
             "country": settings["country"],
             "lastError": self._last_error,
+        }
+
+    # ------------------------------------------------------------------
+    # Controller-Friendly ITAD Key Setup (File Import & LAN QR Server)
+    # ------------------------------------------------------------------
+
+    async def import_itad_key_from_file(self, file_path: str) -> Dict[str, Any]:
+        raw_path = str(file_path or "").strip()
+        if not raw_path:
+            return {"ok": False, "message": "No file selected.", "keySaved": False}
+        target = Path(raw_path)
+        if not target.is_file():
+            return {"ok": False, "message": "Selected file does not exist.", "keySaved": False}
+
+        try:
+            content = await asyncio.to_thread(
+                lambda: target.read_bytes()[:4096].decode("utf-8", errors="replace")
+            )
+        except Exception as exc:
+            return {"ok": False, "message": f"Failed to read file: {exc}", "keySaved": False}
+
+        extracted = extract_api_key_from_text(content)
+        if not extracted:
+            return {
+                "ok": False,
+                "message": "Could not find a valid single-line API key inside that file.",
+                "keySaved": False,
+            }
+
+        await self.save_settings({"itadApiKey": extracted})
+        probe = await self.test_itad_key(extracted)
+        if probe.get("ok"):
+            return {
+                "ok": True,
+                "message": "Imported & verified ITAD API key from file!",
+                "keySaved": True,
+            }
+        return {
+            "ok": False,
+            "message": f"Key saved from file, but verification failed: {probe.get('message')}",
+            "keySaved": True,
+        }
+
+    def _stop_key_setup_server_sync(self) -> None:
+        with self._key_setup_lock:
+            srv = self._key_setup_server
+            self._key_setup_server = None
+            self._key_setup_url = None
+            self._key_setup_token = None
+            self._key_setup_expires_at = 0.0
+        if srv is not None:
+            try:
+                srv.shutdown()
+            except Exception:
+                pass
+            try:
+                srv.server_close()
+            except Exception:
+                pass
+
+    async def stop_key_setup_server(self) -> Dict[str, Any]:
+        await asyncio.to_thread(self._stop_key_setup_server_sync)
+        return {"ok": True, "running": False}
+
+    async def get_key_setup_status(self) -> Dict[str, Any]:
+        now = time.time()
+        expired = False
+        with self._key_setup_lock:
+            if (
+                self._key_setup_server is not None
+                and self._key_setup_expires_at > 0
+                and now > self._key_setup_expires_at
+            ):
+                expired = True
+        if expired:
+            await self.stop_key_setup_server()
+
+        with self._key_setup_lock:
+            return {
+                "running": self._key_setup_server is not None,
+                "url": self._key_setup_url,
+                "saved": self._key_setup_saved,
+                "error": self._key_setup_error,
+                "expiresAt": self._key_setup_expires_at or None,
+            }
+
+    async def start_key_setup_server(self, bind_host: str = "0.0.0.0") -> Dict[str, Any]:
+        await self.stop_key_setup_server()
+        plugin = self
+        token = secrets.token_hex(4)
+
+        class _SetupHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+            def _send_html(self, status: int, body_html: str) -> None:
+                encoded = body_html.encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(encoded)
+
+            def do_GET(self) -> None:
+                req_path = urllib.parse.urlparse(self.path).path.rstrip("/")
+                if req_path != f"/{token}":
+                    self._send_html(404, "<html><body><h2>Not Found</h2></body></html>")
+                    return
+                page = f"""<!doctype html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Wishlist Browser - ITAD Key Setup</title>
+  <style>
+    body {{ font-family: system-ui, sans-serif; background: #131b26; color: #eef3f8; padding: 24px; max-width: 480px; margin: 0 auto; }}
+    .card {{ background: #1c2838; padding: 20px; border-radius: 12px; border: 1px solid rgba(255,255,255,0.12); }}
+    input {{ width: 100%; padding: 12px; border-radius: 8px; border: 1px solid #456; background: #0e141c; color: #fff; font-size: 16px; box-sizing: border-box; margin: 12px 0; }}
+    button {{ width: 100%; padding: 12px; border: 0; border-radius: 8px; background: #66c0f4; color: #09121a; font-size: 16px; font-weight: 700; cursor: pointer; }}
+    a {{ color: #66c0f4; }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>IsThereAnyDeal API Key</h2>
+    <p>1. Create a free API key at <a href="https://isthereanydeal.com/dev/app/" target="_blank" rel="noreferrer">isthereanydeal.com/dev/app/</a>.</p>
+    <p>2. Paste it below to send directly to your Steam Deck:</p>
+    <form method="POST" action="/{token}">
+      <input name="apiKey" type="text" placeholder="Paste ITAD API key..." required autocomplete="off" />
+      <button type="submit">Save to Wishlist Browser</button>
+    </form>
+  </div>
+</body>
+</html>"""
+                self._send_html(200, page)
+
+            def do_POST(self) -> None:
+                req_path = urllib.parse.urlparse(self.path).path.rstrip("/")
+                if req_path != f"/{token}":
+                    self._send_html(404, "<html><body><h2>Not Found</h2></body></html>")
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    length = 0
+                raw_body = self.rfile.read(min(max(0, length), 8192)).decode("utf-8", errors="replace")
+                content_type = str(self.headers.get("Content-Type") or "").lower()
+                raw_key = ""
+                if "application/json" in content_type:
+                    try:
+                        parsed = json.loads(raw_body)
+                        if isinstance(parsed, dict):
+                            raw_key = str(parsed.get("apiKey") or parsed.get("api_key") or "")
+                    except Exception:
+                        raw_key = ""
+                else:
+                    form = urllib.parse.parse_qs(raw_body)
+                    raw_key = str((form.get("apiKey") or form.get("api_key") or [""])[0])
+
+                extracted = extract_api_key_from_text(raw_key)
+                if not extracted:
+                    with plugin._key_setup_lock:
+                        plugin._key_setup_error = "Submitted key was invalid or empty."
+                    self._send_html(
+                        400,
+                        "<html><body><h3>Invalid key format.</h3><p>Go back and paste a valid single-line ITAD API key.</p></body></html>",
+                    )
+                    return
+
+                with plugin._settings_lock:
+                    merged = dict(plugin._settings)
+                    merged["itadApiKey"] = extracted
+                    plugin._settings = validate_settings(merged)
+                    plugin._save_settings_to_disk()
+
+                with plugin._key_setup_lock:
+                    plugin._key_setup_saved = True
+                    plugin._key_setup_error = None
+
+                self._send_html(
+                    200,
+                    "<html><body style='font-family:system-ui;background:#131b26;color:#eef3f8;padding:24px;'>"
+                    "<h2>Saved!</h2><p>Your IsThereAnyDeal API key has been sent to Wishlist Browser. "
+                    "You can close this page now.</p></body></html>",
+                )
+                threading.Timer(0.4, plugin._stop_key_setup_server_sync).start()
+
+        class _ReusableServer(http.server.ThreadingHTTPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        try:
+            srv = _ReusableServer((bind_host, 0), _SetupHandler)
+        except Exception as exc:
+            with self._key_setup_lock:
+                self._key_setup_error = f"Could not start setup server: {exc}"
+            return {
+                "ok": False,
+                "running": False,
+                "url": None,
+                "saved": False,
+                "error": f"Could not start setup server: {exc}",
+            }
+
+        port = int(srv.server_address[1])
+        display_host = "127.0.0.1" if bind_host == "127.0.0.1" else _detect_lan_ip()
+        setup_url = f"http://{display_host}:{port}/{token}"
+        expires_at = time.time() + 300
+
+        with self._key_setup_lock:
+            self._key_setup_server = srv
+            self._key_setup_url = setup_url
+            self._key_setup_token = token
+            self._key_setup_expires_at = expires_at
+            self._key_setup_saved = False
+            self._key_setup_error = None
+
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+
+        return {
+            "ok": True,
+            "running": True,
+            "url": setup_url,
+            "saved": False,
+            "error": None,
+            "expiresAt": expires_at,
         }

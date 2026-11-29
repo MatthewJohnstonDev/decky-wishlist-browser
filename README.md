@@ -4,21 +4,26 @@ Browse your Steam Wishlist in a native, controller-friendly Gaming Mode view wit
 
 ## Features
 - **Quick Access Menu Launch**: Open your full-screen wishlist directly from **Quick Access Menu → Decky → Wishlist Browser → Open Wishlist Browser**.
+- **Controller-First Card Actions**: Press **A** on any game for **Deals & Details**, or press **X** directly on a card to jump straight to its **Steam Store** page.
 - **Filter & Sort with a Controller**:
-  - Filters: **On Sale**, **★ Historical Low**, **Deck Verified+**, **Under Max Price**, **Metacritic (`70+`–`90+`)**, **Steam Reviews (`70%+`–`95%+`)**, **HLTB Length** (`<10h`, `10–25h`, `25h+`), and on-screen keyboard **Search**.
+  - Filters: **On Sale**, **★ Historical Low**, **Deck Verified+**, **Under Max Price**, **Metacritic (`70+`–`90+`)**, **Steam Reviews (`70%+`–`95%+`)**, **HLTB Length** (`<10h`, `10–25h`, `25h+`), **Hide Coming Soon**, and on-screen keyboard **Search**.
   - Sorts: **Wishlist Priority**, **Biggest Discount**, **Price (Low → High)**, **Best vs Historical Low**, **Highest Rated**, **Highest Metacritic**, **Shortest to Beat (HLTB)**, **Recently Added**, and **Release Date**.
 - **HowLongToBeat Integration**: Automatically fetches and caches Main Story, Main + Extras, and Completionist playtimes in SQLite.
-- **IsThereAnyDeal Integration**: With an optional free ITAD API key, displays all-time historical lows, bundle counts, and live store-by-store offers (Steam, GOG, Fanatical, Humble, GMG, etc.) in the Game Detail modal.
+- **IsThereAnyDeal Integration**: With an optional free ITAD API key, displays all-time historical lows, a **visual Price-Range Bar** (**All-Time Low → Now → Regular**), bundle counts, and live store-by-store offers (Steam, GOG, Fanatical, Humble, GMG, etc.) in the Game Detail modal.
+- **Zero-Typing ITAD Key Setup**: Enter your ITAD API key via on-screen keyboard, scan a **QR code from your phone/PC** on the same Wi-Fi, or **import from a `.txt` file** on your Steam Deck.
 
 ## Installation
-1. Build or download `build/decky-wishlist-browser.zip`.
+1. Download the plugin archive (`decky-wishlist-browser-v*.zip`) from the **[Releases](https://github.com/MatthewJohnstonDev/decky-wishlist-browser/releases)** page (under **Assets**, not "Source code (zip)").
 2. Copy the ZIP to your SteamOS device (e.g. via Decky File Server into `/home/deck/Downloads`).
 3. On your Steam Deck / SteamOS device: **Decky Menu → Settings → Developer → Install Plugin from ZIP**.
 
 ## Optional: Setting Up IsThereAnyDeal (Recommended)
 1. Visit [isthereanydeal.com/dev/app/](https://isthereanydeal.com/dev/app/) and create a free app/API key.
 2. Open **Quick Access Menu → Decky → Wishlist Browser → HLTB & IsThereAnyDeal**.
-3. Paste your key into **IsThereAnyDeal API Key** and select **Save & Test ITAD Key**.
+3. Choose one of three easy ways to add your key:
+   - **Phone / PC (QR)**: Select **Setup ITAD Key from Phone / PC (QR)** and scan the QR code on the same Wi-Fi to paste the key from your phone or PC.
+   - **`.txt` File Import**: Save the key into `/home/deck/Downloads/itad-key.txt` and select **Import ITAD Key from .txt File**.
+   - **Paste / Type**: Enter the key in **IsThereAnyDeal API Key** and select **Save & Test ITAD Key**.
 
 ## Wishlist Privacy Note
 Steam's public wishlist API works when your Steam Profile's **Game details** privacy setting is **Public**. If your profile is private, Wishlist Browser also attempts to read your signed-in client wishlist cache automatically, or you can specify a public **SteamID64 Override** in QAM settings.

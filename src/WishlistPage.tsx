@@ -146,6 +146,7 @@ export const WishlistPage: React.FC = () => {
     onSaleOnly: false,
     historicalLowOnly: false,
     deckVerifiedOnly: false,
+    hideComingSoon: false,
     underMaxPrice: false,
     maxPriceDollars: 20,
     minMetacritic: 0,
@@ -431,6 +432,7 @@ export const WishlistPage: React.FC = () => {
     filters.onSaleOnly ||
     filters.historicalLowOnly ||
     filters.deckVerifiedOnly ||
+    filters.hideComingSoon ||
     filters.underMaxPrice ||
     filters.minMetacritic > 0 ||
     filters.minReviewPercent > 0 ||
@@ -442,6 +444,7 @@ export const WishlistPage: React.FC = () => {
       onSaleOnly: false,
       historicalLowOnly: false,
       deckVerifiedOnly: false,
+      hideComingSoon: false,
       underMaxPrice: false,
       maxPriceDollars: settings.maxPriceFilter || 20,
       minMetacritic: 0,
@@ -676,6 +679,15 @@ export const WishlistPage: React.FC = () => {
           </Focusable>
 
           <Focusable
+            className={`dwb-chip ${filters.hideComingSoon ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={() => setFilters((p) => ({ ...p, hideComingSoon: !p.hideComingSoon }))}
+            onClick={() => setFilters((p) => ({ ...p, hideComingSoon: !p.hideComingSoon }))}
+          >
+            Hide Coming Soon
+          </Focusable>
+
+          <Focusable
             className={`dwb-chip ${filters.searchQuery ? "dwb-chip-active" : ""}`}
             focusClassName="dwb-focused"
             onActivate={handleOpenSearch}
@@ -791,6 +803,9 @@ export const WishlistPage: React.FC = () => {
                     key={game.appId}
                     className="dwb-card"
                     focusClassName="dwb-focused"
+                    onOKActionDescription="Deals & Details"
+                    onSecondaryActionDescription="Open Steam Store"
+                    onSecondaryButton={() => openSteamStorePage(game.appId)}
                     onActivate={() => handleOpenDetails(game)}
                     onClick={() => handleOpenDetails(game)}
                   >

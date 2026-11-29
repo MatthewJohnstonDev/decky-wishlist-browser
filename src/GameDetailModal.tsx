@@ -13,6 +13,7 @@ import type { GameDealsResponse, HltbData, WishlistGame } from "./types";
 import { openSteamStorePage, openWebUrl } from "./steamClient";
 import {
   computeDealMetrics,
+  computePriceRangeMetrics,
   formatHltbHours,
   formatPrice,
   formatReviewCount,
@@ -99,6 +100,16 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
   const dealMetrics = computeDealMetrics(game);
   const lowest = game.itad?.lowest ?? null;
   const itadUrl = dealsResp?.itadUrl || game.itad?.itadUrl || `https://isthereanydeal.com/steam/app/${game.appId}/`;
+  const rangeCurrentCents = dealsResp?.deals?.[0]?.priceCents ?? game.itad?.current?.priceCents ?? game.priceCents;
+  const rangeRegularCents =
+    lowest?.regularCents ?? dealsResp?.deals?.[0]?.regularCents ?? game.originalPriceCents;
+  const priceRange = computePriceRangeMetrics(
+    rangeCurrentCents,
+    lowest?.priceCents ?? null,
+    rangeRegularCents
+  );
+  const rangeCurrency =
+    lowest?.currency ?? dealsResp?.deals?.[0]?.currency ?? game.itad?.current?.currency ?? country;
 
   return (
     <ModalRoot closeModal={closeModal} onCancel={closeModal} bAllowFullSize>
@@ -309,6 +320,62 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                 </span>
               )}
             </div>
+
+            {priceRange && (
+              <div
+                style={{
+                  backgroundColor: "rgba(0,0,0,0.22)",
+                  borderRadius: "6px",
+                  padding: "8px 10px",
+                  marginBottom: "10px",
+                  border: "1px solid rgba(255,255,255,0.06)",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    fontSize: "11px",
+                    marginBottom: "6px",
+                    gap: "8px",
+                  }}
+                >
+                  <span style={{ color: "#ffd75e", fontWeight: 600 }}>
+                    Low: {formatPrice(priceRange.lowCents, rangeCurrency)}
+                  </span>
+                  <span style={{ color: "#66c0f4", fontWeight: 700 }}>
+                    Now: {formatPrice(priceRange.currentCents, rangeCurrency)}
+                  </span>
+                  <span style={{ color: "#8f98a0" }}>
+                    Reg: {formatPrice(priceRange.regularCents, rangeCurrency)}
+                  </span>
+                </div>
+                <div
+                  style={{
+                    position: "relative",
+                    height: "6px",
+                    borderRadius: "999px",
+                    background: "linear-gradient(90deg, #59bf40 0%, #66c0f4 55%, #76808c 100%)",
+                  }}
+                >
+                  <div
+                    style={{
+                      position: "absolute",
+                      top: "50%",
+                      left: `${priceRange.currentPct}%`,
+                      transform: "translate(-50%, -50%)",
+                      width: "12px",
+                      height: "12px",
+                      borderRadius: "50%",
+                      backgroundColor: priceRange.currentPct <= 15 ? "#ffd75e" : "#ffffff",
+                      border: "2px solid #0e141b",
+                      boxShadow: "0 0 6px rgba(0,0,0,0.65)",
+                    }}
+                  />
+                </div>
+              </div>
+            )}
 
             {game.itad && game.itad.bundledCount > 0 && (
               <div style={{ fontSize: "11px", color: "#8f98a0", marginBottom: "8px" }}>

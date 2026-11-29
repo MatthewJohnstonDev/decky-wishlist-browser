@@ -117,11 +117,21 @@ export interface WishlistFilters {
   historicalLowOnly: boolean;
   deckVerifiedOnly: boolean;
   underMaxPrice: boolean;
+  hideComingSoon: boolean;
   maxPriceDollars: number;
   minMetacritic: number;
   minReviewPercent: number;
   lengthFilter: LengthFilter;
   searchQuery: string;
+}
+
+export interface KeySetupStatus {
+  ok?: boolean;
+  running: boolean;
+  url: string | null;
+  saved: boolean;
+  error: string | null;
+  expiresAt?: number | null;
 }
 
 export interface DealMetrics {

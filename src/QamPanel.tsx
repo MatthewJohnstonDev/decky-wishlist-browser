@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { call, toaster } from "@decky/api";
+import { call, openFilePicker, toaster } from "@decky/api";
 import {
   ButtonItem,
   DropdownItem,
@@ -7,10 +7,12 @@ import {
   Navigation,
   PanelSection,
   PanelSectionRow,
+  showModal,
   TextField,
   ToggleField,
 } from "@decky/ui";
 import { FaHeart } from "react-icons/fa";
+import { ItadSetupModal } from "./ItadSetupModal";
 import {
   detectCountryCode,
   detectCurrentSteamId,
@@ -172,6 +174,52 @@ export const QamPanel: React.FC = () => {
     }
   };
 
+  const reloadSettingsFromBackend = async () => {
+    try {
+      const loaded = await call<[], WishlistSettings>("get_settings");
+      setSettings(loaded);
+      setItadDraft(loaded.itadApiKey || "");
+      setSteamIdDraft(loaded.steamIdOverride || "");
+      await refreshDiagnostics();
+    } catch {
+      // Ignore reload error
+    }
+  };
+
+  const handleOpenQrSetup = () => {
+    showModal(
+      <ItadSetupModal
+        onKeySaved={async () => {
+          await reloadSettingsFromBackend();
+        }}
+      />
+    );
+  };
+
+  const handleImportKeyFromFile = async () => {
+    try {
+      const picked = await openFilePicker(0, "/home/deck/Downloads", true, false);
+      const targetPath = picked?.realpath || picked?.path;
+      if (!targetPath) return;
+      setBusy(true);
+      const res = await call<[string], { ok: boolean; message: string; keySaved?: boolean }>(
+        "import_itad_key_from_file",
+        targetPath
+      );
+      toaster.toast({
+        title: "IsThereAnyDeal",
+        body: res.message,
+      });
+      if (res.keySaved) {
+        await reloadSettingsFromBackend();
+      }
+    } catch {
+      // Cancelled file picker or read error
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleClearCache = async () => {
     setBusy(true);
     try {
@@ -254,6 +302,28 @@ export const QamPanel: React.FC = () => {
         <PanelSectionRow>
           <ButtonItem layout="below" disabled={busy} onClick={handleTestItadKey}>
             Save & Test ITAD Key
+          </ButtonItem>
+        </PanelSectionRow>
+
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            disabled={busy}
+            description="Open a QR link from your phone or PC on the same Wi-Fi to paste the key."
+            onClick={handleOpenQrSetup}
+          >
+            Setup ITAD Key from Phone / PC (QR)
+          </ButtonItem>
+        </PanelSectionRow>
+
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            disabled={busy}
+            description="Pick a .txt file (e.g. itad-key.txt in /home/deck/Downloads) containing your key."
+            onClick={handleImportKeyFromFile}
+          >
+            Import ITAD Key from .txt File
           </ButtonItem>
         </PanelSectionRow>
 
