@@ -146,6 +146,11 @@ export interface KeySetupStatus {
 export interface DealMetrics {
   bestPriceCents: number | null;
   bestShopName: string;
+  bestPriceSource: "steam" | "itad";
+  bestDiscountPct: number;
+  bestDiscountSource: "steam" | "itad";
+  bestDiscountShopName: string;
+  hasDistinctItadDeal: boolean;
   isCheaperElsewhere: boolean;
   isHistoricalLow: boolean;
   isNearHistoricalLow: boolean;

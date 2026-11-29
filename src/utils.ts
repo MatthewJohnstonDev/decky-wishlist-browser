@@ -96,8 +96,16 @@ export function computeDealMetrics(game: WishlistGame): DealMetrics {
   const itadCurrent = game.itad?.current ?? null;
   const itadLowest = game.itad?.lowest ?? null;
 
+  const hasDistinctItadDeal = Boolean(
+    itadCurrent &&
+      itadCurrent.priceCents !== null &&
+      itadCurrent.priceCents >= 0 &&
+      itadCurrent.shopId !== 61
+  );
+
   let bestPriceCents = steamCents;
   let bestShopName = "Steam";
+  let bestPriceSource: "steam" | "itad" = "steam";
   let isCheaperElsewhere = false;
 
   if (
@@ -108,6 +116,9 @@ export function computeDealMetrics(game: WishlistGame): DealMetrics {
     if (bestPriceCents === null || itadCurrent.priceCents < bestPriceCents) {
       bestPriceCents = itadCurrent.priceCents;
       bestShopName = itadCurrent.shopName || "ITAD";
+      if (itadCurrent.shopId !== 61) {
+        bestPriceSource = "itad";
+      }
       if (
         steamCents !== null &&
         itadCurrent.shopId !== 61 &&
@@ -117,6 +128,14 @@ export function computeDealMetrics(game: WishlistGame): DealMetrics {
       }
     }
   }
+
+  const steamCut = Math.max(0, game.discountPct || 0);
+  const itadCut = itadCurrent ? Math.max(0, itadCurrent.cut || 0) : 0;
+  const bestDiscountPct = Math.max(steamCut, itadCut);
+  const bestDiscountSource: "steam" | "itad" =
+    hasDistinctItadDeal && itadCut > steamCut ? "itad" : "steam";
+  const bestDiscountShopName =
+    bestDiscountSource === "itad" ? itadCurrent?.shopName || "ITAD" : "Steam";
 
   let isHistoricalLow = false;
   let isNearHistoricalLow = false;
@@ -140,6 +159,11 @@ export function computeDealMetrics(game: WishlistGame): DealMetrics {
   return {
     bestPriceCents,
     bestShopName,
+    bestPriceSource,
+    bestDiscountPct,
+    bestDiscountSource,
+    bestDiscountShopName,
+    hasDistinctItadDeal,
     isCheaperElsewhere,
     isHistoricalLow,
     isNearHistoricalLow,

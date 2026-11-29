@@ -1,13 +1,21 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { call, toaster } from "@decky/api";
-import { DialogButton, DialogButtonPrimary, Focusable, Spinner } from "@decky/ui";
+import {
+  DialogButton,
+  DialogButtonPrimary,
+  Focusable,
+  NavEntryPositionPreferences,
+  Spinner,
+} from "@decky/ui";
 import {
   FaCheck,
   FaCompass,
   FaExternalLinkAlt,
   FaForward,
   FaHeart,
+  FaSteam,
   FaSync,
+  FaTag,
 } from "react-icons/fa";
 import {
   openDiscoveryQueueWeb,
@@ -186,10 +194,15 @@ export const DiscoveryQueueTab: React.FC<DiscoveryQueueTabProps> = ({
   }
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+    <Focusable
+      flow-children="column"
+      navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+      style={{ display: "flex", flexDirection: "column", gap: "14px" }}
+    >
       {/* Top Action Strip */}
       <Focusable
-        flow-children="horizontal"
+        flow-children="row"
+        navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
         style={{
           display: "flex",
           justifyContent: "space-between",
@@ -347,7 +360,7 @@ export const DiscoveryQueueTab: React.FC<DiscoveryQueueTabProps> = ({
                     const hltbEntry = currentGame.hltb ?? hltbMap[currentGame.appId];
                     const hltbText = formatHltbPill(hltbEntry, hltbDisplay);
                     const deals = computeDealMetrics(currentGame);
-                    const priceText = currentGame.isFree
+                    const steamPriceText = currentGame.isFree
                       ? "Free"
                       : formatPrice(currentGame.priceCents, country, currentGame.formattedPrice) ||
                         (currentGame.isComingSoon ? currentGame.releaseText || "Coming Soon" : "TBA");
@@ -405,23 +418,102 @@ export const DiscoveryQueueTab: React.FC<DiscoveryQueueTabProps> = ({
                             ★ ALL-TIME LOW
                           </span>
                         )}
-                        {currentGame.discountPct > 0 && (
+                        {deals.bestDiscountPct > 0 && (
                           <span
                             style={{
-                              backgroundColor: "#4c6b22",
-                              color: "#beee11",
+                              backgroundColor:
+                                deals.bestDiscountSource === "itad" ? "#1d5e45" : "#4c6b22",
+                              color:
+                                deals.bestDiscountSource === "itad" ? "#a6ff7a" : "#beee11",
                               fontSize: "12px",
                               fontWeight: 800,
                               padding: "2px 7px",
                               borderRadius: "4px",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "4px",
                             }}
                           >
-                            -{currentGame.discountPct}%
+                            {deals.bestDiscountSource === "itad" ? (
+                              <FaTag size={10} />
+                            ) : (
+                              <FaSteam size={10} />
+                            )}
+                            -{deals.bestDiscountPct}%
+                            {deals.bestDiscountSource === "itad"
+                              ? ` ${deals.bestDiscountShopName}`
+                              : ""}
                           </span>
                         )}
-                        <span style={{ fontSize: "14px", fontWeight: 700, color: "#ffffff" }}>
-                          {priceText}
-                        </span>
+                        {deals.bestPriceSource === "itad" && currentGame.itad?.current ? (
+                          <>
+                            <span
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "4px",
+                                fontSize: "14px",
+                                fontWeight: 800,
+                                color: "#beee11",
+                              }}
+                            >
+                              <FaTag size={11} color="#a6ff7a" />
+                              {formatPrice(
+                                currentGame.itad.current.priceCents,
+                                currentGame.itad.current.currency
+                              )}{" "}
+                              ({currentGame.itad.current.shopName})
+                            </span>
+                            <span
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "4px",
+                                fontSize: "12px",
+                                fontWeight: 600,
+                                color: "#9eb4c8",
+                              }}
+                            >
+                              <FaSteam size={11} color="#66c0f4" />
+                              {steamPriceText}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <span
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "4px",
+                                fontSize: "14px",
+                                fontWeight: 700,
+                                color: "#ffffff",
+                              }}
+                            >
+                              <FaSteam size={11} color="#66c0f4" />
+                              {steamPriceText}
+                            </span>
+                            {deals.hasDistinctItadDeal && currentGame.itad?.current && (
+                              <span
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "4px",
+                                  fontSize: "12px",
+                                  fontWeight: 600,
+                                  color: "#9eb4c8",
+                                }}
+                              >
+                                <FaTag size={10} color="#a4d007" />
+                                {currentGame.itad.current.shopName}:{" "}
+                                {formatPrice(
+                                  currentGame.itad.current.priceCents,
+                                  currentGame.itad.current.currency
+                                )}
+                              </span>
+                            )}
+                          </>
+                        )}
                       </>
                     );
                   })()}
@@ -456,7 +548,8 @@ export const DiscoveryQueueTab: React.FC<DiscoveryQueueTabProps> = ({
 
             {/* Action Buttons */}
             <Focusable
-              flow-children="horizontal"
+              flow-children="row"
+              navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
               style={{ display: "flex", flexWrap: "wrap", gap: "10px", paddingTop: "4px" }}
             >
               <DialogButton
@@ -511,7 +604,8 @@ export const DiscoveryQueueTab: React.FC<DiscoveryQueueTabProps> = ({
                 IN THIS QUEUE
               </div>
               <Focusable
-                flow-children="horizontal"
+                flow-children="row"
+                navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
                 style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}
               >
                 {items.map((item, idx) => (
@@ -530,6 +624,6 @@ export const DiscoveryQueueTab: React.FC<DiscoveryQueueTabProps> = ({
           )}
         </>
       ) : null}
-    </div>
+    </Focusable>
   );
 };

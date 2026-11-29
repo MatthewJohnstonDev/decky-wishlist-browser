@@ -1,10 +1,11 @@
 import React, { useMemo, useState } from "react";
-import { DialogButtonPrimary, Focusable } from "@decky/ui";
-import { FaCalendarAlt, FaExternalLinkAlt } from "react-icons/fa";
+import { DialogButtonPrimary, Focusable, NavEntryPositionPreferences } from "@decky/ui";
+import { FaCalendarAlt, FaExternalLinkAlt, FaSteam, FaTag } from "react-icons/fa";
 import { openPersonalCalendarWeb, openSteamStorePage } from "./steamClient";
 import type { HltbDisplayMode, WishlistGame } from "./types";
 import {
   chunkIntoRows,
+  computeDealMetrics,
   formatCalendarDate,
   formatHltbPill,
   formatPrice,
@@ -57,10 +58,15 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
     .reduce((acc, s) => acc + s.items.length, 0);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+    <Focusable
+      flow-children="column"
+      navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+      style={{ display: "flex", flexDirection: "column", gap: "16px" }}
+    >
       {/* Calendar Header & Steam Personal Calendar Shortcut */}
       <Focusable
-        flow-children="horizontal"
+        flow-children="row"
+        navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
         style={{
           display: "flex",
           justifyContent: "space-between",
@@ -177,7 +183,8 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
               {rows.map((row, rowIdx) => (
                 <Focusable
                   key={`${section.key}-row-${rowIdx}`}
-                  flow-children="horizontal"
+                  flow-children="row"
+                  navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
                   style={{
                     display: "grid",
                     gridTemplateColumns: `repeat(${cardsPerRow}, minmax(0, 1fr))`,
@@ -186,12 +193,17 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
                 >
                   {row.map((game) => {
                     const deckInfo = getDeckCompatInfo(game.deckCategory);
+                    const deals = computeDealMetrics(game);
                     const hltbText = formatHltbPill(game.hltb, hltbDisplay);
                     const dateBadge = formatCalendarDate(game.releaseDate, game.releaseText);
-                    const priceText = game.isFree
+                    const steamPriceStr = game.isFree
                       ? "Free"
                       : formatPrice(game.priceCents, country, game.formattedPrice) ||
                         (game.isComingSoon ? "Coming Soon" : "TBA");
+                    const primaryPriceStr =
+                      deals.bestPriceSource === "itad" && game.itad?.current
+                        ? formatPrice(game.itad.current.priceCents, game.itad.current.currency)
+                        : steamPriceStr;
 
                     return (
                       <Focusable
@@ -227,6 +239,36 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
                           >
                             {dateBadge}
                           </span>
+                          {deals.bestDiscountPct > 0 && (
+                            <span
+                              style={{
+                                position: "absolute",
+                                top: "8px",
+                                right: "8px",
+                                backgroundColor:
+                                  deals.bestDiscountSource === "itad" ? "#1d5e45" : "#4c6b22",
+                                color:
+                                  deals.bestDiscountSource === "itad" ? "#a6ff7a" : "#beee11",
+                                fontSize: "10.5px",
+                                fontWeight: 800,
+                                padding: "2px 6px",
+                                borderRadius: "4px",
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "4px",
+                              }}
+                            >
+                              {deals.bestDiscountSource === "itad" ? (
+                                <FaTag size={9} />
+                              ) : (
+                                <FaSteam size={9} />
+                              )}
+                              -{deals.bestDiscountPct}%
+                              {deals.bestDiscountSource === "itad"
+                                ? ` ${deals.bestDiscountShopName}`
+                                : ""}
+                            </span>
+                          )}
                           <span
                             style={{
                               position: "absolute",
@@ -268,7 +310,22 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
                               fontSize: "12px",
                             }}
                           >
-                            <span style={{ fontWeight: 700, color: "#c6d4df" }}>{priceText}</span>
+                            <span
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "5px",
+                                fontWeight: 700,
+                                color: deals.bestPriceSource === "itad" ? "#beee11" : "#c6d4df",
+                              }}
+                            >
+                              {deals.bestPriceSource === "itad" ? (
+                                <FaTag size={10} color="#a6ff7a" />
+                              ) : (
+                                <FaSteam size={11} color="#66c0f4" />
+                              )}
+                              {primaryPriceStr}
+                            </span>
                             {hltbText && (
                               <span
                                 style={{
@@ -294,6 +351,6 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
           );
         })
       )}
-    </div>
+    </Focusable>
   );
 };

@@ -117,8 +117,51 @@ test("computeDealMetrics detects historical lows and cheaper third-party stores"
   const metrics = computeDealMetrics(cheaperAtGog);
   assert.equal(metrics.bestPriceCents, 999);
   assert.equal(metrics.bestShopName, "GOG");
+  assert.equal(metrics.bestPriceSource, "itad");
+  assert.equal(metrics.bestDiscountPct, 50);
+  assert.equal(metrics.bestDiscountSource, "itad");
+  assert.equal(metrics.bestDiscountShopName, "GOG");
+  assert.equal(metrics.hasDistinctItadDeal, true);
   assert.equal(metrics.isCheaperElsewhere, true);
   assert.equal(metrics.isHistoricalLow, true);
+
+  const steamCheaperWithDistinctItad = makeGame({
+    priceCents: 799,
+    discountPct: 60,
+    itad: {
+      itadId: "gid-2",
+      itadUrl: "https://itad.example/2",
+      bundledCount: 0,
+      current: {
+        shopId: 6,
+        shopName: "Fanatical",
+        priceAmount: 9.99,
+        priceCents: 999,
+        regularAmount: 19.99,
+        regularCents: 1999,
+        currency: "USD",
+        cut: 50,
+        url: "https://fanatical.example",
+        timestamp: null,
+        expiry: null,
+        voucher: null,
+      },
+      lowest: null,
+    },
+  });
+  const m2 = computeDealMetrics(steamCheaperWithDistinctItad);
+  assert.equal(m2.bestPriceCents, 799);
+  assert.equal(m2.bestPriceSource, "steam");
+  assert.equal(m2.bestDiscountPct, 60);
+  assert.equal(m2.bestDiscountSource, "steam");
+  assert.equal(m2.bestDiscountShopName, "Steam");
+  assert.equal(m2.hasDistinctItadDeal, true);
+
+  const steamOnly = makeGame({ priceCents: 1999, discountPct: 0, itad: null });
+  const m3 = computeDealMetrics(steamOnly);
+  assert.equal(m3.bestPriceSource, "steam");
+  assert.equal(m3.bestDiscountPct, 0);
+  assert.equal(m3.hasDistinctItadDeal, false);
 });
 
 test("filterAndSortWishlist applies filters and sorts accurately", () => {

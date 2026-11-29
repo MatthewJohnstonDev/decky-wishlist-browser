@@ -5,6 +5,7 @@ import {
   Dropdown,
   Focusable,
   Navigation,
+  NavEntryPositionPreferences,
   showModal,
   Spinner,
 } from "@decky/ui";
@@ -17,6 +18,7 @@ import {
   FaFilter,
   FaHeart,
   FaSearch,
+  FaSteam,
   FaSync,
   FaTag,
 } from "react-icons/fa";
@@ -480,6 +482,8 @@ export const WishlistPage: React.FC = () => {
     >
       <style>{PAGE_CSS}</style>
       <Focusable
+        flow-children="column"
+        navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
         style={{
           position: "absolute",
           top: 0,
@@ -497,7 +501,8 @@ export const WishlistPage: React.FC = () => {
 
       {/* Top Header */}
       <Focusable
-        flow-children="horizontal"
+        flow-children="row"
+        navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
         style={{
           display: "flex",
           justifyContent: "space-between",
@@ -568,7 +573,8 @@ export const WishlistPage: React.FC = () => {
 
       {/* Navigation Tabs */}
       <Focusable
-        flow-children="horizontal"
+        flow-children="row"
+        navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
         style={{
           display: "flex",
           alignItems: "center",
@@ -680,13 +686,12 @@ export const WishlistPage: React.FC = () => {
 
       {/* Filter & Sort Toolbar */}
       <Focusable
-        flow-children="horizontal"
+        flow-children="column"
+        navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
         style={{
           display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          flexWrap: "wrap",
-          gap: "10px",
+          flexDirection: "column",
+          gap: "8px",
           backgroundColor: "rgba(0,0,0,0.26)",
           borderRadius: "10px",
           padding: "10px 12px",
@@ -694,53 +699,87 @@ export const WishlistPage: React.FC = () => {
           border: "1px solid rgba(255,255,255,0.06)",
         }}
       >
-        <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
-          <Focusable
-            className={`dwb-chip ${filters.onSaleOnly ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={() => setFilters((p) => ({ ...p, onSaleOnly: !p.onSaleOnly }))}
-            onClick={() => setFilters((p) => ({ ...p, onSaleOnly: !p.onSaleOnly }))}
-          >
-            <FaTag size={11} /> On Sale
-          </Focusable>
-
-          {itadConfigured && (
+        <Focusable
+          flow-children="row"
+          navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: "10px",
+          }}
+        >
+          <div style={{ display: "flex", flexWrap: "nowrap", gap: "8px", alignItems: "center", overflowX: "auto" }}>
             <Focusable
-              className={`dwb-chip ${filters.historicalLowOnly ? "dwb-chip-active" : ""}`}
+              className={`dwb-chip ${filters.onSaleOnly ? "dwb-chip-active" : ""}`}
+              focusClassName="dwb-focused"
+              onActivate={() => setFilters((p) => ({ ...p, onSaleOnly: !p.onSaleOnly }))}
+              onClick={() => setFilters((p) => ({ ...p, onSaleOnly: !p.onSaleOnly }))}
+            >
+              <FaTag size={11} /> On Sale
+            </Focusable>
+
+            {itadConfigured && (
+              <Focusable
+                className={`dwb-chip ${filters.historicalLowOnly ? "dwb-chip-active" : ""}`}
+                focusClassName="dwb-focused"
+                onActivate={() =>
+                  setFilters((p) => ({ ...p, historicalLowOnly: !p.historicalLowOnly }))
+                }
+                onClick={() =>
+                  setFilters((p) => ({ ...p, historicalLowOnly: !p.historicalLowOnly }))
+                }
+              >
+                ★ Historical Low
+              </Focusable>
+            )}
+
+            <Focusable
+              className={`dwb-chip ${filters.deckVerifiedOnly ? "dwb-chip-active" : ""}`}
               focusClassName="dwb-focused"
               onActivate={() =>
-                setFilters((p) => ({ ...p, historicalLowOnly: !p.historicalLowOnly }))
+                setFilters((p) => ({ ...p, deckVerifiedOnly: !p.deckVerifiedOnly }))
               }
               onClick={() =>
-                setFilters((p) => ({ ...p, historicalLowOnly: !p.historicalLowOnly }))
+                setFilters((p) => ({ ...p, deckVerifiedOnly: !p.deckVerifiedOnly }))
               }
             >
-              ★ Historical Low
+              Deck Verified+
             </Focusable>
-          )}
 
-          <Focusable
-            className={`dwb-chip ${filters.deckVerifiedOnly ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={() =>
-              setFilters((p) => ({ ...p, deckVerifiedOnly: !p.deckVerifiedOnly }))
-            }
-            onClick={() =>
-              setFilters((p) => ({ ...p, deckVerifiedOnly: !p.deckVerifiedOnly }))
-            }
-          >
-            Deck Verified+
-          </Focusable>
+            <Focusable
+              className={`dwb-chip ${filters.underMaxPrice ? "dwb-chip-active" : ""}`}
+              focusClassName="dwb-focused"
+              onActivate={() => setFilters((p) => ({ ...p, underMaxPrice: !p.underMaxPrice }))}
+              onClick={() => setFilters((p) => ({ ...p, underMaxPrice: !p.underMaxPrice }))}
+            >
+              ≤ {formatPrice(settings.maxPriceFilter * 100, country)}
+            </Focusable>
 
-          <Focusable
-            className={`dwb-chip ${filters.underMaxPrice ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={() => setFilters((p) => ({ ...p, underMaxPrice: !p.underMaxPrice }))}
-            onClick={() => setFilters((p) => ({ ...p, underMaxPrice: !p.underMaxPrice }))}
-          >
-            ≤ {formatPrice(settings.maxPriceFilter * 100, country)}
-          </Focusable>
+            <Focusable
+              className={`dwb-chip ${filters.hideComingSoon ? "dwb-chip-active" : ""}`}
+              focusClassName="dwb-focused"
+              onActivate={() => setFilters((p) => ({ ...p, hideComingSoon: !p.hideComingSoon }))}
+              onClick={() => setFilters((p) => ({ ...p, hideComingSoon: !p.hideComingSoon }))}
+            >
+              Hide Coming Soon
+            </Focusable>
+          </div>
 
+          <div style={{ minWidth: "235px", flexShrink: 0 }}>
+            <Dropdown
+              rgOptions={SORT_OPTIONS}
+              selectedOption={sortMode}
+              onChange={(opt) => opt?.data && setSortMode(opt.data as SortMode)}
+            />
+          </div>
+        </Focusable>
+
+        <Focusable
+          flow-children="row"
+          navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+          style={{ display: "flex", flexWrap: "nowrap", gap: "8px", alignItems: "center" }}
+        >
           <Focusable
             className={`dwb-chip ${filters.minMetacritic > 0 ? "dwb-chip-active" : ""}`}
             focusClassName="dwb-focused"
@@ -771,15 +810,6 @@ export const WishlistPage: React.FC = () => {
           </Focusable>
 
           <Focusable
-            className={`dwb-chip ${filters.hideComingSoon ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={() => setFilters((p) => ({ ...p, hideComingSoon: !p.hideComingSoon }))}
-            onClick={() => setFilters((p) => ({ ...p, hideComingSoon: !p.hideComingSoon }))}
-          >
-            Hide Coming Soon
-          </Focusable>
-
-          <Focusable
             className={`dwb-chip ${filters.searchQuery ? "dwb-chip-active" : ""}`}
             focusClassName="dwb-focused"
             onActivate={handleOpenSearch}
@@ -799,15 +829,7 @@ export const WishlistPage: React.FC = () => {
               <FaFilter size={11} /> Clear
             </Focusable>
           )}
-        </div>
-
-        <div style={{ minWidth: "235px" }}>
-          <Dropdown
-            rgOptions={SORT_OPTIONS}
-            selectedOption={sortMode}
-            onChange={(opt) => opt?.data && setSortMode(opt.data as SortMode)}
-          />
-        </div>
+        </Focusable>
       </Focusable>
 
       {/* Main Content */}
@@ -869,11 +891,16 @@ export const WishlistPage: React.FC = () => {
           <DialogButton onClick={resetFilters}>Reset Filters</DialogButton>
         </div>
       ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+        <Focusable
+          flow-children="column"
+          navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+          style={{ display: "flex", flexDirection: "column", gap: "16px" }}
+        >
           {rows.map((rowGames, rowIdx) => (
             <Focusable
               key={`row-${rowIdx}`}
-              flow-children="horizontal"
+              flow-children="row"
+              navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
               style={{
                 display: "grid",
                 gridTemplateColumns: `repeat(${settings.cardsPerRow}, minmax(0, 1fr))`,
@@ -982,18 +1009,35 @@ export const WishlistPage: React.FC = () => {
                             NEAR LOW
                           </span>
                         )}
-                        {game.discountPct > 0 && (
+                        {deals.bestDiscountPct > 0 && (
                           <span
                             style={{
-                              backgroundColor: "#4c6b22",
-                              color: "#beee11",
+                              backgroundColor:
+                                deals.bestDiscountSource === "itad" ? "#1d5e45" : "#4c6b22",
+                              color:
+                                deals.bestDiscountSource === "itad" ? "#a6ff7a" : "#beee11",
+                              border:
+                                deals.bestDiscountSource === "itad"
+                                  ? "1px solid rgba(166, 255, 122, 0.45)"
+                                  : "none",
                               fontSize: "11px",
                               fontWeight: 800,
                               padding: "2px 6px",
                               borderRadius: "4px",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "4px",
                             }}
                           >
-                            -{game.discountPct}%
+                            {deals.bestDiscountSource === "itad" ? (
+                              <FaTag size={9} />
+                            ) : (
+                              <FaSteam size={10} />
+                            )}
+                            -{deals.bestDiscountPct}%
+                            {deals.bestDiscountSource === "itad"
+                              ? ` ${deals.bestDiscountShopName}`
+                              : ""}
                           </span>
                         )}
                       </div>
@@ -1025,52 +1069,140 @@ export const WishlistPage: React.FC = () => {
                         {game.name}
                       </div>
 
-                      {/* Price & ITAD row */}
+                      {/* Price & ITAD row (always lowest first, with source icons) */}
                       <div>
-                        <div
-                          style={{
-                            display: "flex",
-                            justifyContent: "space-between",
-                            alignItems: "baseline",
-                            gap: "8px",
-                          }}
-                        >
-                          <div style={{ display: "flex", alignItems: "baseline", gap: "6px" }}>
-                            <span style={{ fontSize: "15px", fontWeight: 800, color: "#ffffff" }}>
-                              {steamPriceStr}
-                            </span>
-                            {game.discountPct > 0 && game.formattedOriginalPrice && (
-                              <span
+                        {deals.bestPriceSource === "itad" && game.itad?.current ? (
+                          <>
+                            <div
+                              style={{
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "baseline",
+                                gap: "8px",
+                              }}
+                            >
+                              <div
                                 style={{
-                                  fontSize: "11px",
-                                  color: "#76808c",
-                                  textDecoration: "line-through",
+                                  display: "flex",
+                                  alignItems: "center",
+                                  gap: "5px",
+                                  minWidth: 0,
                                 }}
                               >
-                                {game.formattedOriginalPrice}
-                              </span>
+                                <FaTag size={11} color="#a6ff7a" style={{ flexShrink: 0 }} />
+                                <span style={{ fontSize: "15px", fontWeight: 800, color: "#beee11" }}>
+                                  {formatPrice(
+                                    game.itad.current.priceCents,
+                                    game.itad.current.currency
+                                  )}
+                                </span>
+                                <span
+                                  style={{
+                                    fontSize: "11px",
+                                    fontWeight: 600,
+                                    color: "#a6ff7a",
+                                    whiteSpace: "nowrap",
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis",
+                                  }}
+                                >
+                                  {game.itad.current.shopName}
+                                </span>
+                              </div>
+
+                              {lowest && lowest.priceCents !== null && (
+                                <span style={{ fontSize: "11px", color: "#8f98a0", flexShrink: 0 }}>
+                                  Low: {formatPrice(lowest.priceCents, lowest.currency)}
+                                </span>
+                              )}
+                            </div>
+
+                            <div
+                              style={{
+                                marginTop: "3px",
+                                display: "flex",
+                                alignItems: "center",
+                                gap: "5px",
+                                fontSize: "11px",
+                                color: "#9eb4c8",
+                              }}
+                            >
+                              <FaSteam size={11} color="#66c0f4" style={{ flexShrink: 0 }} />
+                              <span style={{ fontWeight: 600 }}>{steamPriceStr}</span>
+                              {game.discountPct > 0 && game.formattedOriginalPrice && (
+                                <span style={{ color: "#76808c", textDecoration: "line-through" }}>
+                                  {game.formattedOriginalPrice}
+                                </span>
+                              )}
+                              {game.discountPct > 0 && (
+                                <span style={{ color: "#beee11", fontWeight: 700 }}>
+                                  (-{game.discountPct}%)
+                                </span>
+                              )}
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div
+                              style={{
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "baseline",
+                                gap: "8px",
+                              }}
+                            >
+                              <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
+                                <FaSteam size={12} color="#66c0f4" style={{ flexShrink: 0 }} />
+                                <span style={{ fontSize: "15px", fontWeight: 800, color: "#ffffff" }}>
+                                  {steamPriceStr}
+                                </span>
+                                {game.discountPct > 0 && game.formattedOriginalPrice && (
+                                  <span
+                                    style={{
+                                      fontSize: "11px",
+                                      color: "#76808c",
+                                      textDecoration: "line-through",
+                                    }}
+                                  >
+                                    {game.formattedOriginalPrice}
+                                  </span>
+                                )}
+                              </div>
+
+                              {lowest && lowest.priceCents !== null && (
+                                <span style={{ fontSize: "11px", color: "#8f98a0", flexShrink: 0 }}>
+                                  Low: {formatPrice(lowest.priceCents, lowest.currency)}
+                                </span>
+                              )}
+                            </div>
+
+                            {deals.hasDistinctItadDeal && game.itad?.current && (
+                              <div
+                                style={{
+                                  marginTop: "3px",
+                                  display: "flex",
+                                  alignItems: "center",
+                                  gap: "5px",
+                                  fontSize: "11px",
+                                  color: "#9eb4c8",
+                                }}
+                              >
+                                <FaTag size={10} color="#a4d007" style={{ flexShrink: 0 }} />
+                                <span>
+                                  {game.itad.current.shopName}:{" "}
+                                  <strong style={{ color: "#c6d4df" }}>
+                                    {formatPrice(
+                                      game.itad.current.priceCents,
+                                      game.itad.current.currency
+                                    )}
+                                  </strong>
+                                  {game.itad.current.cut > 0
+                                    ? ` (-${game.itad.current.cut}%)`
+                                    : ""}
+                                </span>
+                              </div>
                             )}
-                          </div>
-
-                          {lowest && lowest.priceCents !== null && (
-                            <span style={{ fontSize: "11px", color: "#8f98a0" }}>
-                              Low: {formatPrice(lowest.priceCents, lowest.currency)}
-                            </span>
-                          )}
-                        </div>
-
-                        {deals.isCheaperElsewhere && game.itad?.current && (
-                          <div
-                            style={{
-                              marginTop: "4px",
-                              fontSize: "11px",
-                              fontWeight: 700,
-                              color: "#beee11",
-                            }}
-                          >
-                            Best: {formatPrice(game.itad.current.priceCents, game.itad.current.currency)} at{" "}
-                            {game.itad.current.shopName} (-{game.itad.current.cut}%)
-                          </div>
+                          </>
                         )}
                       </div>
 
@@ -1151,7 +1283,7 @@ export const WishlistPage: React.FC = () => {
               </DialogButton>
             </Focusable>
           )}
-        </div>
+        </Focusable>
       )}
         </>
       )}
