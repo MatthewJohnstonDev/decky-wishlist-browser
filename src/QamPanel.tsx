@@ -210,6 +210,7 @@ export const QamPanel: React.FC = () => {
         <PanelSectionRow>
           <Field
             label="Status"
+            childrenLayout="below"
             description={
               <span style={{ display: "block", lineHeight: 1.35 }}>
                 SteamID: {settings.steamIdOverride || detectedSteamId || "Not detected"} · ITAD:{" "}
@@ -259,6 +260,8 @@ export const QamPanel: React.FC = () => {
         <PanelSectionRow>
           <DropdownItem
             label="HLTB Card Display"
+            layout="below"
+            childrenContainerWidth="max"
             rgOptions={HLTB_OPTIONS}
             selectedOption={settings.hltbDisplay}
             onChange={(opt) =>
@@ -282,6 +285,8 @@ export const QamPanel: React.FC = () => {
         <PanelSectionRow>
           <DropdownItem
             label="Cards Per Row"
+            layout="below"
+            childrenContainerWidth="max"
             rgOptions={CARDS_PER_ROW_OPTIONS}
             selectedOption={settings.cardsPerRow}
             onChange={(opt) => opt?.data && updateSettings({ cardsPerRow: Number(opt.data) })}
@@ -291,6 +296,8 @@ export const QamPanel: React.FC = () => {
         <PanelSectionRow>
           <DropdownItem
             label="Max Price Quick Filter"
+            layout="below"
+            childrenContainerWidth="max"
             rgOptions={MAX_PRICE_OPTIONS}
             selectedOption={settings.maxPriceFilter}
             onChange={(opt) =>
@@ -302,6 +309,8 @@ export const QamPanel: React.FC = () => {
         <PanelSectionRow>
           <DropdownItem
             label="Store Country"
+            layout="below"
+            childrenContainerWidth="max"
             rgOptions={COUNTRY_OPTIONS}
             selectedOption={settings.country}
             onChange={(opt) => opt?.data && updateSettings({ country: String(opt.data) })}
