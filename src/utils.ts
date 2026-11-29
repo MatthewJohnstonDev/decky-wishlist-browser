@@ -1,4 +1,5 @@
 import type {
+  CalendarSection,
   DealMetrics,
   HltbData,
   HltbDisplayMode,
@@ -461,4 +462,143 @@ export function formatReviewCount(count: number): string {
     return `${(count / 1000).toFixed(count >= 10000 ? 0 : 1)}k`;
   }
   return String(count);
+}
+
+const UTC_SHORT_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
+
+const UTC_FULL_MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
+
+export function formatCalendarDate(
+  epochSec: number | null | undefined,
+  releaseText?: string | null
+): string {
+  if (typeof epochSec === "number" && Number.isFinite(epochSec) && epochSec > 0) {
+    const dt = new Date(epochSec * 1000);
+    if (!Number.isNaN(dt.getTime())) {
+      const m = UTC_SHORT_MONTHS[dt.getUTCMonth()];
+      const d = dt.getUTCDate();
+      const y = dt.getUTCFullYear();
+      return `${m} ${d}, ${y}`;
+    }
+  }
+  if (releaseText && releaseText.trim()) {
+    return releaseText.trim();
+  }
+  return "TBA";
+}
+
+export function groupWishlistCalendar(
+  games: WishlistGame[],
+  nowEpochSec?: number
+): CalendarSection[] {
+  const now =
+    typeof nowEpochSec === "number" && Number.isFinite(nowEpochSec)
+      ? nowEpochSec
+      : Math.floor(Date.now() / 1000);
+  const thirtyDaysAgo = now - 30 * 86400;
+
+  const recent: WishlistGame[] = [];
+  const monthMap = new Map<string, { title: string; items: WishlistGame[] }>();
+  const tba: WishlistGame[] = [];
+
+  for (const game of games) {
+    const rd = game.releaseDate;
+    const hasDate = typeof rd === "number" && Number.isFinite(rd) && rd > 0;
+
+    if (hasDate && rd > now) {
+      const dt = new Date(rd * 1000);
+      const year = dt.getUTCFullYear();
+      const monthIdx = dt.getUTCMonth();
+      const key = `${year}-${String(monthIdx + 1).padStart(2, "0")}`;
+      const existing = monthMap.get(key);
+      if (existing) {
+        existing.items.push(game);
+      } else {
+        monthMap.set(key, {
+          title: `${UTC_FULL_MONTHS[monthIdx]} ${year}`,
+          items: [game],
+        });
+      }
+      continue;
+    }
+
+    if (!game.isComingSoon && hasDate && rd >= thirtyDaysAgo && rd <= now) {
+      recent.push(game);
+      continue;
+    }
+
+    if (game.isComingSoon && (!hasDate || rd <= now)) {
+      tba.push(game);
+    }
+  }
+
+  recent.sort((a, b) => (b.releaseDate ?? 0) - (a.releaseDate ?? 0) || a.name.localeCompare(b.name));
+
+  const sections: CalendarSection[] = [];
+
+  if (recent.length > 0) {
+    sections.push({
+      key: "recent",
+      title: "Recently Released (Last 30 Days)",
+      kind: "recent",
+      items: recent,
+    });
+  }
+
+  const sortedMonthKeys = Array.from(monthMap.keys()).sort();
+  for (const key of sortedMonthKeys) {
+    const bucket = monthMap.get(key)!;
+    bucket.items.sort(
+      (a, b) => (a.releaseDate ?? 0) - (b.releaseDate ?? 0) || a.name.localeCompare(b.name)
+    );
+    sections.push({
+      key,
+      title: bucket.title,
+      kind: "month",
+      items: bucket.items,
+    });
+  }
+
+  if (tba.length > 0) {
+    tba.sort((a, b) => {
+      const prioA = a.priority > 0 ? a.priority : Number.MAX_SAFE_INTEGER;
+      const prioB = b.priority > 0 ? b.priority : Number.MAX_SAFE_INTEGER;
+      if (prioA !== prioB) return prioA - prioB;
+      return a.wishlistOrder - b.wishlistOrder;
+    });
+    sections.push({
+      key: "tba",
+      title: "Coming Soon / TBA",
+      kind: "tba",
+      items: tba,
+    });
+  }
+
+  return sections;
 }

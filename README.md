@@ -3,7 +3,11 @@
 Browse your Steam Wishlist in a native, controller-friendly Gaming Mode view with Steam Deck compatibility badges, review scores, **HowLongToBeat (HLTB)** completion times, and **IsThereAnyDeal (ITAD)** historical lows & multi-store price comparisons.
 
 ## Features
-- **Quick Access Menu Launch**: Open your full-screen wishlist directly from **Quick Access Menu → Decky → Wishlist Browser → Open Wishlist Browser**.
+- **Quick Access Menu Launch**: Open your full-screen browser directly from **Quick Access Menu → Decky → Wishlist Browser → Open Wishlist Browser**, with configuration tucked under **Settings**.
+- **Three Built-In Tabs**:
+  - **Wishlist**: Filter, sort, and compare deals across your Steam Wishlist.
+  - **Discovery Queue**: Browse your personalized Steam Discovery Queue inside Gaming Mode with Deck Verified badges, HLTB, **Add to Wishlist**, **Next / Skip**, and a direct **Open in Steam Web** fallback.
+  - **Release Calendar**: Chronological timeline of your **Recently Released (Last 30 Days)**, **Upcoming Month-by-Month**, and **Coming Soon / TBA** wishlist games, plus a one-click **Open Steam Personal Calendar** shortcut.
 - **Controller-First Card Actions**: Press **A** on any game for **Deals & Details**, or press **X** directly on a card to jump straight to its **Steam Store** page.
 - **Filter & Sort with a Controller**:
   - Filters: **On Sale**, **★ Historical Low**, **Deck Verified+**, **Under Max Price**, **Metacritic (`70+`–`90+`)**, **Steam Reviews (`70%+`–`95%+`)**, **HLTB Length** (`<10h`, `10–25h`, `25h+`), **Hide Coming Soon**, and on-screen keyboard **Search**.

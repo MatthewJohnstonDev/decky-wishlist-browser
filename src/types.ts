@@ -176,3 +176,21 @@ export interface DiagnosticsResponse {
   country: string;
   lastError: string | null;
 }
+
+export type BrowserTab = "wishlist" | "discovery" | "calendar";
+
+export interface DiscoveryQueueResponse {
+  status: "ok" | "auth_required" | "error";
+  items: WishlistGame[];
+  totalInQueue: number;
+  country: string;
+  itadConfigured: boolean;
+  message: string | null;
+}
+
+export interface CalendarSection {
+  key: string;
+  title: string;
+  kind: "recent" | "month" | "tba";
+  items: WishlistGame[];
+}

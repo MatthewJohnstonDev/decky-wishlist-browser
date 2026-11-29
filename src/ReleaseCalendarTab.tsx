@@ -1,0 +1,299 @@
+import React, { useMemo, useState } from "react";
+import { DialogButtonPrimary, Focusable } from "@decky/ui";
+import { FaCalendarAlt, FaExternalLinkAlt } from "react-icons/fa";
+import { openPersonalCalendarWeb, openSteamStorePage } from "./steamClient";
+import type { HltbDisplayMode, WishlistGame } from "./types";
+import {
+  chunkIntoRows,
+  formatCalendarDate,
+  formatHltbPill,
+  formatPrice,
+  getDeckCompatInfo,
+  groupWishlistCalendar,
+} from "./utils";
+
+interface ReleaseCalendarTabProps {
+  games: WishlistGame[];
+  country: string;
+  hltbDisplay: HltbDisplayMode;
+  cardsPerRow: number;
+  onOpenDetails: (game: WishlistGame) => void;
+}
+
+type CalendarScope = "all" | "upcoming" | "recent";
+
+export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
+  games,
+  country,
+  hltbDisplay,
+  cardsPerRow,
+  onOpenDetails,
+}) => {
+  const [scope, setScope] = useState<CalendarScope>("all");
+  const [deckOnly, setDeckOnly] = useState(false);
+
+  const filteredGames = useMemo(
+    () => (deckOnly ? games.filter((g) => g.deckCategory >= 2) : games),
+    [games, deckOnly]
+  );
+
+  const allSections = useMemo(() => groupWishlistCalendar(filteredGames), [filteredGames]);
+
+  const visibleSections = useMemo(() => {
+    if (scope === "upcoming") {
+      return allSections.filter((sec) => sec.kind === "month" || sec.kind === "tba");
+    }
+    if (scope === "recent") {
+      return allSections.filter((sec) => sec.kind === "recent");
+    }
+    return allSections;
+  }, [allSections, scope]);
+
+  const upcomingCount = allSections
+    .filter((s) => s.kind === "month" || s.kind === "tba")
+    .reduce((acc, s) => acc + s.items.length, 0);
+  const recentCount = allSections
+    .filter((s) => s.kind === "recent")
+    .reduce((acc, s) => acc + s.items.length, 0);
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+      {/* Calendar Header & Steam Personal Calendar Shortcut */}
+      <Focusable
+        flow-children="horizontal"
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: "10px",
+          backgroundColor: "rgba(0,0,0,0.26)",
+          borderRadius: "8px",
+          padding: "10px 14px",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+          <span
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "7px",
+              fontSize: "14px",
+              fontWeight: 700,
+              marginRight: "6px",
+            }}
+          >
+            <FaCalendarAlt color="#66c0f4" size={14} /> Wishlist Release Calendar
+          </span>
+
+          <Focusable
+            className={`dwb-chip ${scope === "all" ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={() => setScope("all")}
+            onClick={() => setScope("all")}
+          >
+            All ({recentCount + upcomingCount})
+          </Focusable>
+
+          <Focusable
+            className={`dwb-chip ${scope === "upcoming" ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={() => setScope("upcoming")}
+            onClick={() => setScope("upcoming")}
+          >
+            Upcoming ({upcomingCount})
+          </Focusable>
+
+          <Focusable
+            className={`dwb-chip ${scope === "recent" ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={() => setScope("recent")}
+            onClick={() => setScope("recent")}
+          >
+            Last 30 Days ({recentCount})
+          </Focusable>
+
+          <Focusable
+            className={`dwb-chip ${deckOnly ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={() => setDeckOnly((prev) => !prev)}
+            onClick={() => setDeckOnly((prev) => !prev)}
+          >
+            Deck Verified+
+          </Focusable>
+        </div>
+
+        <DialogButtonPrimary
+          onClick={() => openPersonalCalendarWeb()}
+          style={{
+            width: "auto",
+            padding: "8px 14px",
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "7px",
+          }}
+        >
+          <FaExternalLinkAlt size={11} /> Open Steam Personal Calendar
+        </DialogButtonPrimary>
+      </Focusable>
+
+      {visibleSections.length === 0 ? (
+        <div
+          style={{
+            backgroundColor: "rgba(255,255,255,0.04)",
+            border: "1px solid rgba(255,255,255,0.09)",
+            borderRadius: "10px",
+            padding: "30px 24px",
+            textAlign: "center",
+            color: "#c6d4df",
+          }}
+        >
+          No recent or upcoming wishlist releases match this filter. You can still browse Steam's
+          full Personal Calendar using the button above.
+        </div>
+      ) : (
+        visibleSections.map((section) => {
+          const rows = chunkIntoRows(section.items, cardsPerRow);
+          return (
+            <div key={section.key} style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <span style={{ fontSize: "16px", fontWeight: 700, color: "#ffffff" }}>
+                  {section.title}
+                </span>
+                <span
+                  style={{
+                    fontSize: "11px",
+                    fontWeight: 700,
+                    color: "#66c0f4",
+                    backgroundColor: "rgba(102, 192, 244, 0.14)",
+                    padding: "2px 8px",
+                    borderRadius: "999px",
+                  }}
+                >
+                  {section.items.length}
+                </span>
+              </div>
+
+              {rows.map((row, rowIdx) => (
+                <Focusable
+                  key={`${section.key}-row-${rowIdx}`}
+                  flow-children="horizontal"
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: `repeat(${cardsPerRow}, minmax(0, 1fr))`,
+                    gap: "12px",
+                  }}
+                >
+                  {row.map((game) => {
+                    const deckInfo = getDeckCompatInfo(game.deckCategory);
+                    const hltbText = formatHltbPill(game.hltb, hltbDisplay);
+                    const dateBadge = formatCalendarDate(game.releaseDate, game.releaseText);
+                    const priceText = game.isFree
+                      ? "Free"
+                      : formatPrice(game.priceCents, country, game.formattedPrice) ||
+                        (game.isComingSoon ? "Coming Soon" : "TBA");
+
+                    return (
+                      <Focusable
+                        key={game.appId}
+                        className="dwb-card"
+                        focusClassName="dwb-focused"
+                        onOKActionDescription="Deals & Details"
+                        onSecondaryActionDescription="Open Steam Store"
+                        onSecondaryButton={() => openSteamStorePage(game.appId)}
+                        onActivate={() => onOpenDetails(game)}
+                        onClick={() => onOpenDetails(game)}
+                      >
+                        <div style={{ position: "relative", aspectRatio: "460 / 215", backgroundColor: "#111720" }}>
+                          <img
+                            src={game.headerImage}
+                            alt={game.name}
+                            loading="lazy"
+                            style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                          />
+                          <span
+                            style={{
+                              position: "absolute",
+                              top: "8px",
+                              left: "8px",
+                              backgroundColor: "rgba(12, 18, 26, 0.88)",
+                              border: "1px solid rgba(102, 192, 244, 0.45)",
+                              color: "#ffffff",
+                              fontSize: "11px",
+                              fontWeight: 700,
+                              padding: "2px 8px",
+                              borderRadius: "5px",
+                            }}
+                          >
+                            {dateBadge}
+                          </span>
+                          <span
+                            style={{
+                              position: "absolute",
+                              bottom: "8px",
+                              left: "8px",
+                              backgroundColor: "rgba(12, 17, 23, 0.88)",
+                              color: deckInfo.color,
+                              border: `1px solid ${deckInfo.color}`,
+                              fontSize: "11px",
+                              fontWeight: 700,
+                              padding: "2px 7px",
+                              borderRadius: "4px",
+                            }}
+                          >
+                            {deckInfo.shortLabel}
+                          </span>
+                        </div>
+
+                        <div style={{ padding: "10px 12px", display: "flex", flexDirection: "column", gap: "6px" }}>
+                          <div
+                            style={{
+                              fontSize: "14px",
+                              fontWeight: 700,
+                              color: "#ffffff",
+                              whiteSpace: "nowrap",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                            }}
+                          >
+                            {game.name}
+                          </div>
+
+                          <div
+                            style={{
+                              display: "flex",
+                              justifyContent: "space-between",
+                              alignItems: "center",
+                              gap: "8px",
+                              fontSize: "12px",
+                            }}
+                          >
+                            <span style={{ fontWeight: 700, color: "#c6d4df" }}>{priceText}</span>
+                            {hltbText && (
+                              <span
+                                style={{
+                                  backgroundColor: "rgba(102, 192, 244, 0.16)",
+                                  color: "#9fd6f9",
+                                  padding: "1px 6px",
+                                  borderRadius: "4px",
+                                  fontSize: "11px",
+                                  fontWeight: 600,
+                                }}
+                              >
+                                ⏱ {hltbText}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </Focusable>
+                    );
+                  })}
+                </Focusable>
+              ))}
+            </div>
+          );
+        })
+      )}
+    </div>
+  );
+};

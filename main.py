@@ -640,6 +640,26 @@ def parse_itad_prices_response(data: Any) -> List[Dict[str, Any]]:
     return offers
 
 
+def parse_discovery_queue_response(data: Any) -> List[int]:
+    """Extract deduplicated AppIDs from Steam IStoreService/GetDiscoveryQueue/v1."""
+    if not isinstance(data, dict):
+        return []
+    resp = data.get("response")
+    if not isinstance(resp, dict):
+        return []
+    raw_ids = resp.get("appids")
+    if not isinstance(raw_ids, list):
+        return []
+    out: List[int] = []
+    seen = set()
+    for raw_id in raw_ids:
+        aid = _to_int(raw_id)
+        if aid and aid > 0 and aid not in seen:
+            seen.add(aid)
+            out.append(aid)
+    return out
+
+
 def parse_metacritic_response(app_id: int, data: Any) -> Dict[str, Any]:
     """Extract Metacritic score and URL from Steam appdetails filters=metacritic payload."""
     if not isinstance(data, dict):
@@ -873,6 +893,29 @@ class Plugin:
         ) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             return json.loads(raw)
+
+    def _http_post_form_json(
+        self, url: str, form_fields: Dict[str, str], headers: Optional[Dict[str, str]] = None
+    ) -> Any:
+        encoded = urllib.parse.urlencode(form_fields).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=encoded,
+            method="POST",
+            headers={
+                "User-Agent": BROWSER_USER_AGENT,
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Accept": "application/json",
+                **(headers or {}),
+            },
+        )
+        with urllib.request.urlopen(
+            req,
+            timeout=REQUEST_TIMEOUT_SECONDS,
+            context=self._ssl_ctx,
+        ) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return json.loads(raw) if raw.strip() else {}
 
     # ------------------------------------------------------------------
     # SQLite Cache Helpers
@@ -1822,6 +1865,214 @@ class Plugin:
             "itadConfigured": bool(itad_key),
             "itadError": itad_error,
         }
+
+    async def get_discovery_queue(
+        self, access_token: str = "", country: str = "US", rebuild: bool = False
+    ) -> Dict[str, Any]:
+        with self._settings_lock:
+            settings = dict(self._settings)
+        effective_country = normalize_country(settings["country"], fallback=country or "US")
+        itad_key = settings["itadApiKey"]
+        itad_shops = settings.get("itadShops") or []
+        itad_drm_filter = str(settings.get("itadDrmFilter") or "all")
+
+        token = str(access_token or "").strip()
+        if not token:
+            return {
+                "status": "auth_required",
+                "items": [],
+                "totalInQueue": 0,
+                "country": effective_country,
+                "itadConfigured": bool(itad_key),
+                "message": (
+                    "Steam client session token was not exposed in Gaming Mode. "
+                    "You can open Steam's Discovery Queue directly below."
+                ),
+            }
+
+        input_payload = json.dumps(
+            {
+                "queue_type": 0,
+                "country_code": effective_country,
+                "rebuild_queue": bool(rebuild),
+                "rebuild_queue_if_stale": True,
+            },
+            separators=(",", ":"),
+        )
+        url = (
+            "https://api.steampowered.com/IStoreService/GetDiscoveryQueue/v1/"
+            f"?access_token={urllib.parse.quote(token)}"
+            f"&input_json={urllib.parse.quote(input_payload)}"
+        )
+
+        try:
+            raw_queue = await asyncio.to_thread(self._http_get_json, url)
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403):
+                return {
+                    "status": "auth_required",
+                    "items": [],
+                    "totalInQueue": 0,
+                    "country": effective_country,
+                    "itadConfigured": bool(itad_key),
+                    "message": (
+                        "Steam rejected or expired the session token. "
+                        "Try opening Steam's Discovery Queue directly below."
+                    ),
+                }
+            return {
+                "status": "error",
+                "items": [],
+                "totalInQueue": 0,
+                "country": effective_country,
+                "itadConfigured": bool(itad_key),
+                "message": f"Failed to load Discovery Queue (HTTP {exc.code}).",
+            }
+        except Exception as exc:
+            return {
+                "status": "error",
+                "items": [],
+                "totalInQueue": 0,
+                "country": effective_country,
+                "itadConfigured": bool(itad_key),
+                "message": f"Failed to load Discovery Queue: {exc}",
+            }
+
+        app_ids = parse_discovery_queue_response(raw_queue)
+        if not app_ids:
+            return {
+                "status": "ok",
+                "items": [],
+                "totalInQueue": 0,
+                "country": effective_country,
+                "itadConfigured": bool(itad_key),
+                "message": None,
+            }
+
+        store_map = await asyncio.to_thread(
+            self._read_store_cache, app_ids, effective_country
+        )
+        missing_store_ids = [aid for aid in app_ids if aid not in store_map]
+        if missing_store_ids:
+            fetched_store = await asyncio.to_thread(
+                self._fetch_store_browse_batch_sync,
+                missing_store_ids,
+                effective_country,
+            )
+            store_map.update(fetched_store)
+
+        itad_id_map: Dict[int, Optional[str]] = {}
+        itad_overview_map: Dict[int, Dict[str, Any]] = {}
+        try:
+            itad_id_map = await asyncio.to_thread(self._lookup_itad_ids_sync, app_ids)
+            if itad_key and itad_id_map:
+                itad_overview_map, _ = await asyncio.to_thread(
+                    self._fetch_itad_overview_sync,
+                    itad_id_map,
+                    effective_country,
+                    itad_key,
+                    False,
+                    itad_shops,
+                    itad_drm_filter,
+                )
+        except Exception:
+            pass
+
+        hltb_cached = await asyncio.to_thread(self._read_hltb_cache_batch, app_ids)
+        mc_cached = await asyncio.to_thread(self._read_metacritic_cache_batch, app_ids)
+
+        combined: List[Dict[str, Any]] = []
+        for idx, aid in enumerate(app_ids):
+            store = store_map.get(aid) or {
+                "appId": aid,
+                "country": effective_country,
+                "name": f"App {aid}",
+                "shortDescription": "",
+                "headerImage": build_steam_asset_url(None, aid),
+                "developers": [],
+                "publishers": [],
+                "tags": [],
+                "isFree": False,
+                "priceCents": None,
+                "originalPriceCents": None,
+                "formattedPrice": "",
+                "formattedOriginalPrice": None,
+                "discountPct": 0,
+                "discountEndDate": None,
+                "deckCategory": 0,
+                "releaseDate": None,
+                "isComingSoon": False,
+                "isEarlyAccess": False,
+                "releaseText": None,
+                "reviewPercent": None,
+                "reviewCount": 0,
+                "reviewLabel": None,
+                "reviewScore": None,
+            }
+            hltb_entry = hltb_cached[aid][0] if aid in hltb_cached else None
+            mc_entry = mc_cached.get(aid)
+            combined.append(
+                {
+                    **store,
+                    "wishlistOrder": idx,
+                    "priority": 0,
+                    "dateAdded": 0,
+                    "itadId": itad_id_map.get(aid),
+                    "itad": itad_overview_map.get(aid),
+                    "hltb": hltb_entry,
+                    "metacriticScore": mc_entry["score"] if mc_entry else None,
+                    "metacriticUrl": mc_entry["url"] if mc_entry else None,
+                    "metacriticLoaded": bool(mc_entry and mc_entry.get("loaded")),
+                }
+            )
+
+        return {
+            "status": "ok",
+            "items": combined,
+            "totalInQueue": len(combined),
+            "country": effective_country,
+            "itadConfigured": bool(itad_key),
+            "message": None,
+        }
+
+    async def skip_discovery_queue_item(
+        self, access_token: str = "", app_id: int = 0
+    ) -> Dict[str, Any]:
+        token = str(access_token or "").strip()
+        aid = _to_int(app_id, 0) or 0
+        if not token or aid <= 0:
+            return {"ok": False, "message": "Missing Steam session token or AppID."}
+        url = (
+            "https://api.steampowered.com/IStoreService/SkipDiscoveryQueueItem/v1/"
+            f"?access_token={urllib.parse.quote(token)}"
+        )
+        payload = json.dumps({"queue_type": 0, "appid": aid}, separators=(",", ":"))
+        try:
+            await asyncio.to_thread(self._http_post_form_json, url, {"input_json": payload})
+            return {"ok": True}
+        except Exception as exc:
+            decky.logger.info(f"SkipDiscoveryQueueItem failed for {aid}: {exc}")
+            return {"ok": False, "message": str(exc)}
+
+    async def add_to_wishlist(
+        self, access_token: str = "", app_id: int = 0
+    ) -> Dict[str, Any]:
+        token = str(access_token or "").strip()
+        aid = _to_int(app_id, 0) or 0
+        if not token or aid <= 0:
+            return {"ok": False, "message": "Steam session token unavailable."}
+        url = (
+            "https://api.steampowered.com/IWishlistService/AddToWishlist/v1/"
+            f"?access_token={urllib.parse.quote(token)}"
+        )
+        payload = json.dumps({"appid": aid}, separators=(",", ":"))
+        try:
+            await asyncio.to_thread(self._http_post_form_json, url, {"input_json": payload})
+            return {"ok": True, "message": "Added to your Steam Wishlist!"}
+        except urllib.error.HTTPError as exc:
+            return {"ok": False, "message": f"Steam AddToWishlist failed (HTTP {exc.code})."}
+        except Exception as exc:
+            return {"ok": False, "message": f"Steam AddToWishlist failed: {exc}"}
 
     async def get_itad_shops(self, country: str = "US") -> List[Dict[str, Any]]:
         effective_country = normalize_country(country, fallback="US")

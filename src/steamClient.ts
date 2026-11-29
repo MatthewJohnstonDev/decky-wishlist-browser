@@ -112,3 +112,130 @@ export function openWebUrl(url: string): void {
     }
   }
 }
+
+export function openDiscoveryQueueWeb(): void {
+  openWebUrl("https://store.steampowered.com/explore/");
+}
+
+export function openPersonalCalendarWeb(): void {
+  openWebUrl("https://store.steampowered.com/personalcalendar");
+}
+
+function isValidWebApiToken(candidate: unknown): candidate is string {
+  return (
+    typeof candidate === "string" &&
+    candidate.length >= 20 &&
+    candidate.length <= 2048 &&
+    !/\s/.test(candidate)
+  );
+}
+
+export async function readSteamWebApiToken(): Promise<string> {
+  try {
+    const t = App?.m_CurrentUser?.strWebAPIToken;
+    if (isValidWebApiToken(t)) return t;
+  } catch {
+    // Ignore
+  }
+
+  try {
+    const t = App?.GetCurrentUser?.()?.strWebAPIToken;
+    if (isValidWebApiToken(t)) return t;
+  } catch {
+    // Ignore
+  }
+
+  try {
+    if (typeof SteamClient?.User?.GetWebAPIToken === "function") {
+      const t = await SteamClient.User.GetWebAPIToken();
+      if (isValidWebApiToken(t)) return t;
+    }
+  } catch {
+    // Ignore
+  }
+
+  try {
+    const win = window as any;
+    for (const candidate of [
+      win?.ApplicationConfig?.WEBAPI_TOKEN,
+      win?.SSR?.renderContext?.webapi_token,
+      win?.g_rgAppConfig?.webapi_token,
+    ]) {
+      if (isValidWebApiToken(candidate)) return candidate;
+    }
+  } catch {
+    // Ignore
+  }
+
+  try {
+    const mod = findModule(
+      (m: any) =>
+        m &&
+        typeof m === "object" &&
+        (isValidWebApiToken(m.webapi_token) ||
+          isValidWebApiToken(m.strWebAPIToken) ||
+          isValidWebApiToken(m.m_strWebAPIToken))
+    );
+    if (mod && typeof mod === "object") {
+      for (const candidate of [mod.webapi_token, mod.strWebAPIToken, mod.m_strWebAPIToken]) {
+        if (isValidWebApiToken(candidate)) return candidate;
+      }
+    }
+  } catch {
+    // Ignore webpack scan errors
+  }
+
+  return "";
+}
+
+export async function tryClientAddToWishlist(appId: number): Promise<boolean> {
+  if (!Number.isInteger(appId) || appId <= 0) return false;
+
+  const tryStore = async (store: any): Promise<boolean> => {
+    if (!store || typeof store !== "object") return false;
+    try {
+      if (typeof store.UpdateAppWishlist === "function") {
+        await store.UpdateAppWishlist(appId, true);
+        return true;
+      }
+      if (typeof store.AddToWishlist === "function") {
+        await store.AddToWishlist(appId);
+        return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  };
+
+  try {
+    if (await tryStore((window as any).dynamicStore)) {
+      return true;
+    }
+  } catch {
+    // Ignore
+  }
+
+  try {
+    const mod = findModule(
+      (m: any) =>
+        m &&
+        typeof m === "object" &&
+        ("UpdateAppWishlist" in m || "AddToWishlist" in m || "BIsAppWishlisted" in m)
+    );
+    if (await tryStore(mod)) {
+      return true;
+    }
+    if (mod && typeof mod === "object") {
+      for (const val of Object.values(mod)) {
+        if (await tryStore(val)) {
+          return true;
+        }
+      }
+    }
+  } catch {
+    // Ignore webpack scan errors
+  }
+
+  return false;
+}

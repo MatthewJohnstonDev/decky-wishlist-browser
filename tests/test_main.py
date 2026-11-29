@@ -582,6 +582,60 @@ class PluginEndToEndTest(unittest.TestCase):
         self.assertGreaterEqual(len(fallback_shops), 6)
         self.assertEqual(fallback_shops[0]["id"], 61)
 
+    def test_discovery_queue_skip_and_add_to_wishlist(self):
+        self.assertEqual(
+            main.parse_discovery_queue_response(
+                {"response": {"appids": [413150, 504230, 413150, "bad"]}}
+            ),
+            [413150, 504230],
+        )
+
+        auth_missing = asyncio.run(self.plugin.get_discovery_queue("", "US", False))
+        self.assertEqual(auth_missing["status"], "auth_required")
+
+        queue_resp = {"response": {"appids": [504230]}}
+        store_items = [
+            {
+                "appid": 504230,
+                "name": "Celeste",
+                "short_description": "Mountain climber",
+                "reviews": {"summary_filtered": {"percent_positive": 97, "review_count": 90000}},
+            }
+        ]
+
+        def fake_get(url):
+            if "GetDiscoveryQueue" in url:
+                return queue_resp
+            if "IStoreBrowseService/GetItems" in url:
+                return {"response": {"store_items": store_items}}
+            return {}
+
+        with (
+            mock.patch.object(self.plugin, "_http_get_json", side_effect=fake_get),
+            mock.patch.object(self.plugin, "_http_post_json", return_value={}),
+        ):
+            res = asyncio.run(self.plugin.get_discovery_queue("valid-session-token-1234567890", "US", False))
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(res["totalInQueue"], 1)
+        self.assertEqual(res["items"][0]["name"], "Celeste")
+
+        import urllib.error
+
+        with mock.patch.object(
+            self.plugin,
+            "_http_get_json",
+            side_effect=urllib.error.HTTPError("https://api.steampowered.com", 401, "Unauthorized", {}, None),
+        ):
+            unauth = asyncio.run(self.plugin.get_discovery_queue("expired-token", "US", False))
+        self.assertEqual(unauth["status"], "auth_required")
+
+        with mock.patch.object(self.plugin, "_http_post_form_json", return_value={}) as form_mock:
+            skipped = asyncio.run(self.plugin.skip_discovery_queue_item("tok-12345678901234567890", 504230))
+            added = asyncio.run(self.plugin.add_to_wishlist("tok-12345678901234567890", 504230))
+        self.assertTrue(skipped["ok"])
+        self.assertTrue(added["ok"])
+        self.assertEqual(form_mock.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

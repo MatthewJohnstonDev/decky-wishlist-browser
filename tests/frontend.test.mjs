@@ -278,3 +278,38 @@ test("hideComingSoon filter and computePriceRangeMetrics", async () => {
   assert.equal(computePriceRangeMetrics(1000, 1000, 1000), null);
   assert.equal(computePriceRangeMetrics(null, 800, 2400), null);
 });
+
+test("groupWishlistCalendar and formatCalendarDate group releases chronologically", async () => {
+  const { formatCalendarDate, groupWishlistCalendar } = await import("../src/utils.ts");
+
+  const now = Date.UTC(2026, 10, 15, 0, 0, 0) / 1000; // Nov 15, 2026
+  const recentRelease = Date.UTC(2026, 10, 5, 0, 0, 0) / 1000; // Nov 5, 2026
+  const oldRelease = Date.UTC(2025, 0, 10, 0, 0, 0) / 1000; // Jan 10, 2025
+  const decRelease = Date.UTC(2026, 11, 12, 0, 0, 0) / 1000; // Dec 12, 2026
+  const janRelease = Date.UTC(2027, 0, 20, 0, 0, 0) / 1000; // Jan 20, 2027
+
+  assert.equal(formatCalendarDate(decRelease), "Dec 12, 2026");
+  assert.equal(formatCalendarDate(null, "Q2 2027"), "Q2 2027");
+  assert.equal(formatCalendarDate(null, null), "TBA");
+
+  const calendar = groupWishlistCalendar(
+    [
+      makeGame({ appId: 1, name: "Recent Drop", releaseDate: recentRelease, isComingSoon: false }),
+      makeGame({ appId: 2, name: "Old Game", releaseDate: oldRelease, isComingSoon: false }),
+      makeGame({ appId: 3, name: "Jan Launch", releaseDate: janRelease, isComingSoon: true }),
+      makeGame({ appId: 4, name: "Dec Launch", releaseDate: decRelease, isComingSoon: true }),
+      makeGame({ appId: 5, name: "Unannounced Date", releaseDate: null, isComingSoon: true, priority: 1 }),
+    ],
+    now
+  );
+
+  assert.deepEqual(
+    calendar.map((s) => ({ key: s.key, ids: s.items.map((g) => g.appId) })),
+    [
+      { key: "recent", ids: [1] },
+      { key: "2026-12", ids: [4] },
+      { key: "2027-01", ids: [3] },
+      { key: "tba", ids: [5] },
+    ]
+  );
+});

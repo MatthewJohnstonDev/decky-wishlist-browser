@@ -10,7 +10,9 @@ import {
 } from "@decky/ui";
 import {
   FaArrowLeft,
+  FaCalendarAlt,
   FaClock,
+  FaCompass,
   FaExternalLinkAlt,
   FaFilter,
   FaHeart,
@@ -18,7 +20,9 @@ import {
   FaSync,
   FaTag,
 } from "react-icons/fa";
+import { DiscoveryQueueTab } from "./DiscoveryQueueTab";
 import { GameDetailModal } from "./GameDetailModal";
+import { ReleaseCalendarTab } from "./ReleaseCalendarTab";
 import { SearchModal } from "./SearchModal";
 import {
   detectCountryCode,
@@ -27,6 +31,7 @@ import {
   readClientWishlistAppIds,
 } from "./steamClient";
 import type {
+  BrowserTab,
   HltbData,
   LengthFilter,
   SortMode,
@@ -133,6 +138,8 @@ const PAGE_CSS = `
 `;
 
 export const WishlistPage: React.FC = () => {
+  const [activeTab, setActiveTab] = useState<BrowserTab>("wishlist");
+  const [addedWishlistIds, setAddedWishlistIds] = useState<Set<number>>(() => new Set());
   const [settings, setSettings] = useState<WishlistSettings>(DEFAULT_SETTINGS);
   const [games, setGames] = useState<WishlistGame[]>([]);
   const [loading, setLoading] = useState(true);
@@ -160,6 +167,12 @@ export const WishlistPage: React.FC = () => {
   const hltbInflightRef = useRef<Set<number>>(new Set());
   const mcInflightRef = useRef<Set<number>>(new Set());
   const loadGenRef = useRef(0);
+
+  const wishlistedIds = useMemo(() => {
+    const ids = new Set(games.map((g) => g.appId));
+    addedWishlistIds.forEach((id) => ids.add(id));
+    return ids;
+  }, [games, addedWishlistIds]);
 
   const loadWishlist = useCallback(async (forceRefresh: boolean = false) => {
     const gen = ++loadGenRef.current;
@@ -552,6 +565,83 @@ export const WishlistPage: React.FC = () => {
           <FaSync size={12} /> {refreshing ? "Refreshing..." : "Refresh"}
         </DialogButton>
       </Focusable>
+
+      {/* Navigation Tabs */}
+      <Focusable
+        flow-children="horizontal"
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: "8px",
+          flexWrap: "wrap",
+          marginBottom: "14px",
+        }}
+      >
+        <Focusable
+          className={`dwb-chip ${activeTab === "wishlist" ? "dwb-chip-active" : ""}`}
+          focusClassName="dwb-focused"
+          onActivate={() => setActiveTab("wishlist")}
+          onClick={() => setActiveTab("wishlist")}
+        >
+          <FaHeart size={11} /> Wishlist ({games.length})
+        </Focusable>
+
+        <Focusable
+          className={`dwb-chip ${activeTab === "discovery" ? "dwb-chip-active" : ""}`}
+          focusClassName="dwb-focused"
+          onActivate={() => setActiveTab("discovery")}
+          onClick={() => setActiveTab("discovery")}
+        >
+          <FaCompass size={11} /> Discovery Queue
+        </Focusable>
+
+        <Focusable
+          className={`dwb-chip ${activeTab === "calendar" ? "dwb-chip-active" : ""}`}
+          focusClassName="dwb-focused"
+          onActivate={() => setActiveTab("calendar")}
+          onClick={() => setActiveTab("calendar")}
+        >
+          <FaCalendarAlt size={11} /> Release Calendar
+        </Focusable>
+      </Focusable>
+
+      {activeTab === "discovery" ? (
+        <DiscoveryQueueTab
+          country={country}
+          hltbDisplay={settings.hltbDisplay}
+          wishlistedIds={wishlistedIds}
+          onOpenDetails={handleOpenDetails}
+          onWishlisted={(appId) => {
+            setAddedWishlistIds((prev) => new Set(prev).add(appId));
+          }}
+        />
+      ) : activeTab === "calendar" ? (
+        loading ? (
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: "80px 20px",
+              gap: "14px",
+              color: "#c6d4df",
+            }}
+          >
+            <Spinner style={{ width: "36px", height: "36px" }} />
+            <div style={{ fontSize: "15px", fontWeight: 600 }}>Loading your Steam Wishlist...</div>
+          </div>
+        ) : (
+          <ReleaseCalendarTab
+            games={games}
+            country={country}
+            hltbDisplay={settings.hltbDisplay}
+            cardsPerRow={settings.cardsPerRow}
+            onOpenDetails={handleOpenDetails}
+          />
+        )
+      ) : (
+        <>
 
       {/* Optional Setup / Warning Strips */}
       {!loading && !itadConfigured && games.length > 0 && (
@@ -1062,6 +1152,8 @@ export const WishlistPage: React.FC = () => {
             </Focusable>
           )}
         </div>
+      )}
+        </>
       )}
       </Focusable>
     </div>
