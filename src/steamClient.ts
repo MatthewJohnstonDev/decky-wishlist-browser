@@ -239,3 +239,115 @@ export async function tryClientAddToWishlist(appId: number): Promise<boolean> {
 
   return false;
 }
+
+export function readClientOwnedAppIds(): number[] {
+  const owned = new Set<number>();
+  const extract = (store: any) => {
+    if (!store || typeof store !== "object") return;
+    for (const cand of [store.m_setOwnedApps, store.rgOwnedApps, store.m_setOwnedPackages]) {
+      if (cand instanceof Set) {
+        cand.forEach((v) => {
+          const n = Number(v);
+          if (Number.isInteger(n) && n > 0) owned.add(n);
+        });
+      } else if (Array.isArray(cand)) {
+        for (const v of cand) {
+          const n = Number(v);
+          if (Number.isInteger(n) && n > 0) owned.add(n);
+        }
+      }
+    }
+  };
+
+  try {
+    extract((window as any).dynamicStore);
+  } catch {
+    // Ignore
+  }
+
+  if (owned.size === 0) {
+    try {
+      const mod = findModule(
+        (m: any) =>
+          m && typeof m === "object" && ("m_setOwnedApps" in m || "rgOwnedApps" in m)
+      );
+      extract(mod);
+    } catch {
+      // Ignore
+    }
+  }
+
+  return Array.from(owned);
+}
+
+function extractNumericAppIds(raw: any): number[] {
+  const ids: number[] = [];
+  const seen = new Set<number>();
+  const candidates =
+    raw?.appids ??
+    raw?.rgAppIDs ??
+    raw?.queue ??
+    raw?.m_rgQueue ??
+    (Array.isArray(raw) ? raw : []);
+  if (!Array.isArray(candidates)) return ids;
+  for (const val of candidates) {
+    const n = typeof val === "object" && val !== null ? Number(val.appid ?? val.appId) : Number(val);
+    if (Number.isInteger(n) && n > 0 && !seen.has(n)) {
+      seen.add(n);
+      ids.push(n);
+    }
+  }
+  return ids;
+}
+
+export async function tryClientFetchDiscoveryQueue(
+  country: string,
+  rebuild: boolean = false
+): Promise<number[] | null> {
+  try {
+    const dqStore = findModule(
+      (m: any) =>
+        m &&
+        typeof m === "object" &&
+        (typeof m.LoadDiscoveryQueue === "function" ||
+          typeof m.GetDiscoveryQueue === "function" ||
+          typeof m.BIsDiscoveryQueueLoaded === "function")
+    );
+    if (dqStore) {
+      if (typeof dqStore.LoadDiscoveryQueue === "function") {
+        const res = await dqStore.LoadDiscoveryQueue(0, Boolean(rebuild), country);
+        const directIds = extractNumericAppIds(res);
+        if (directIds.length > 0) return directIds;
+      }
+      if (typeof dqStore.GetDiscoveryQueue === "function") {
+        const res = await dqStore.GetDiscoveryQueue(0);
+        const directIds = extractNumericAppIds(res);
+        if (directIds.length > 0) return directIds;
+      }
+    }
+  } catch {
+    // Fall through to service transport / backend fallback
+  }
+
+  try {
+    const transport = App?.m_cm?.GetServiceTransport?.();
+    const storeService = findModule(
+      (m: any) => m && typeof m === "object" && typeof m.GetDiscoveryQueue === "function"
+    );
+    if (transport && storeService && typeof storeService.GetDiscoveryQueue === "function") {
+      const res = await storeService.GetDiscoveryQueue(transport, {
+        queue_type: 0,
+        country_code: country,
+        rebuild_queue: Boolean(rebuild),
+        rebuild_queue_if_stale: true,
+      });
+      const body = res?.Body?.()?.toObject?.() ?? res?.data ?? res;
+      const ids = extractNumericAppIds(body);
+      if (ids.length > 0) return ids;
+    }
+  } catch {
+    // Ignore client transport probe failures
+  }
+
+  return null;
+}

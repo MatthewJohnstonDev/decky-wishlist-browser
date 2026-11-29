@@ -1,8 +1,7 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { call, toaster } from "@decky/api";
 import {
   DialogButton,
-  DialogButtonPrimary,
   Focusable,
   NavEntryPositionPreferences,
   Spinner,
@@ -11,8 +10,6 @@ import {
   FaCheck,
   FaCompass,
   FaExternalLinkAlt,
-  FaForward,
-  FaHeart,
   FaSteam,
   FaSync,
   FaTag,
@@ -20,159 +17,219 @@ import {
 import {
   openDiscoveryQueueWeb,
   openSteamStorePage,
+  readClientOwnedAppIds,
   readSteamWebApiToken,
   tryClientAddToWishlist,
+  tryClientFetchDiscoveryQueue,
 } from "./steamClient";
 import type {
   DiscoveryQueueResponse,
-  HltbData,
   HltbDisplayMode,
   WishlistGame,
 } from "./types";
+import { uiStateCache } from "./uiStateCache";
 import {
+  chunkIntoRows,
   computeDealMetrics,
   formatHltbPill,
   formatPrice,
   formatReviewCount,
   getDeckCompatInfo,
   getReviewColor,
+  getTopWishlistTags,
 } from "./utils";
 
 interface DiscoveryQueueTabProps {
+  wishlistGames: WishlistGame[];
   country: string;
   hltbDisplay: HltbDisplayMode;
+  cardsPerRow: number;
   wishlistedIds: Set<number>;
   onOpenDetails: (game: WishlistGame) => void;
   onWishlisted: (appId: number) => void;
 }
 
+interface RecommendedGridResponse {
+  status: "ok" | "error";
+  source: "wishlist_recs";
+  matchedTags?: string[];
+  items: WishlistGame[];
+  totalInQueue: number;
+  country: string;
+  itadConfigured: boolean;
+  message: string | null;
+}
+
 export const DiscoveryQueueTab: React.FC<DiscoveryQueueTabProps> = ({
+  wishlistGames,
   country,
   hltbDisplay,
+  cardsPerRow,
   wishlistedIds,
   onOpenDetails,
   onWishlisted,
 }) => {
-  const [queueResp, setQueueResp] = useState<DiscoveryQueueResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [items, setItems] = useState<WishlistGame[]>(() => uiStateCache.discoveryItems);
+  const [source, setSource] = useState<"steam_queue" | "wishlist_recs" | null>(
+    () => uiStateCache.discoverySource
+  );
+  const [subtitle, setSubtitle] = useState<string | null>(() => uiStateCache.discoverySubtitle);
+  const [deckOnly, setDeckOnly] = useState<boolean>(() => uiStateCache.discoveryDeckOnly);
+  const [onSaleOnly, setOnSaleOnly] = useState<boolean>(() => uiStateCache.discoveryOnSaleOnly);
+  const [loading, setLoading] = useState<boolean>(
+    () => uiStateCache.discoveryItems.length === 0
+  );
   const [working, setWorking] = useState(false);
-  const [activeIdx, setActiveIdx] = useState(0);
-  const [completed, setCompleted] = useState(false);
-  const [hltbMap, setHltbMap] = useState<Record<number, HltbData>>({});
 
-  const loadQueue = useCallback(
-    async (rebuild: boolean = false) => {
+  const loadGrid = useCallback(
+    async (advanceBatch: boolean = false) => {
       setLoading(true);
-      setCompleted(false);
-      setActiveIdx(0);
       try {
+        // 1. Try Steam Gaming Mode's native Discovery Queue webpack/CM service
+        const clientIds = await tryClientFetchDiscoveryQueue(country, advanceBatch);
+        if (clientIds && clientIds.length > 0) {
+          const enriched = await call<[number[], string], DiscoveryQueueResponse>(
+            "enrich_app_ids",
+            clientIds,
+            country
+          );
+          if (enriched?.items && enriched.items.length > 0) {
+            uiStateCache.discoveryItems = enriched.items;
+            uiStateCache.discoverySource = "steam_queue";
+            uiStateCache.discoverySubtitle = "Live Steam Discovery Queue";
+            setItems(enriched.items);
+            setSource("steam_queue");
+            setSubtitle("Live Steam Discovery Queue");
+            return;
+          }
+        }
+
+        // 2. Try direct IStoreService/GetDiscoveryQueue if a WebAPI token is exposed
         const token = await readSteamWebApiToken();
-        const res = await call<[string, string, boolean], DiscoveryQueueResponse>(
-          "get_discovery_queue",
-          token,
-          country,
-          rebuild
+        if (token) {
+          const res = await call<[string, string, boolean], DiscoveryQueueResponse>(
+            "get_discovery_queue",
+            token,
+            country,
+            advanceBatch
+          );
+          if (res?.status === "ok" && res.items.length > 0) {
+            uiStateCache.discoveryItems = res.items;
+            uiStateCache.discoverySource = "steam_queue";
+            uiStateCache.discoverySubtitle = "Live Steam Discovery Queue";
+            setItems(res.items);
+            setSource("steam_queue");
+            setSubtitle("Live Steam Discovery Queue");
+            return;
+          }
+        }
+
+        // 3. Automatic public Wishlist-taste-matched Steam Store Discovery Grid fallback
+        const nextOffset = advanceBatch ? uiStateCache.discoveryOffset + 12 : uiStateCache.discoveryOffset;
+        uiStateCache.discoveryOffset = nextOffset;
+        const topTags = getTopWishlistTags(wishlistGames, 6);
+        const excludeIds = Array.from(
+          new Set([...Array.from(wishlistedIds), ...readClientOwnedAppIds()])
         );
-        setQueueResp(res);
+        const recs = await call<
+          [string[], number[], string, number, number],
+          RecommendedGridResponse
+        >("get_recommended_discovery_grid", topTags, excludeIds, country, nextOffset, 12);
+
+        const recItems = recs?.items ?? [];
+        const matched = recs?.matchedTags ?? [];
+        const label =
+          matched.length > 0
+            ? `Matched to your Wishlist: ${matched.join(" + ")}`
+            : "Popular Steam Store Picks & Specials";
+
+        uiStateCache.discoveryItems = recItems;
+        uiStateCache.discoverySource = "wishlist_recs";
+        uiStateCache.discoverySubtitle = label;
+        setItems(recItems);
+        setSource("wishlist_recs");
+        setSubtitle(label);
       } catch (err) {
-        setQueueResp({
-          status: "error",
-          items: [],
-          totalInQueue: 0,
-          country,
-          itadConfigured: false,
-          message: `Discovery Queue failed: ${String(err)}`,
+        toaster.toast({
+          title: "Wishlist Browser",
+          body: `Discovery load warning: ${String(err)}`,
         });
       } finally {
         setLoading(false);
       }
     },
-    [country]
+    [country, wishlistGames, wishlistedIds]
   );
 
   useEffect(() => {
-    loadQueue(false);
-  }, [loadQueue]);
-
-  const items = queueResp?.items ?? [];
-  const currentGame = !completed && activeIdx < items.length ? items[activeIdx] : null;
+    if (uiStateCache.discoveryItems.length === 0) {
+      loadGrid(false);
+    }
+  }, [loadGrid]);
 
   useEffect(() => {
-    if (!currentGame || currentGame.hltb || hltbMap[currentGame.appId]) return;
-    let cancelled = false;
-    call<
-      [{ appId: number; name: string }[]],
-      { results: Record<string, HltbData> }
-    >("fetch_hltb_batch", [{ appId: currentGame.appId, name: currentGame.name }])
-      .then((res) => {
-        if (cancelled || !res?.results) return;
-        const entry = res.results[String(currentGame.appId)];
-        if (entry) {
-          setHltbMap((prev) => ({ ...prev, [currentGame.appId]: entry }));
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [currentGame?.appId, currentGame?.name, currentGame?.hltb, hltbMap]);
+    uiStateCache.discoveryDeckOnly = deckOnly;
+  }, [deckOnly]);
 
-  const handleNextOrSkip = async () => {
-    if (!currentGame || working) return;
+  useEffect(() => {
+    uiStateCache.discoveryOnSaleOnly = onSaleOnly;
+  }, [onSaleOnly]);
+
+  const handleAddToWishlist = async (game: WishlistGame) => {
+    if (working || wishlistedIds.has(game.appId)) return;
     setWorking(true);
     try {
-      const token = await readSteamWebApiToken();
-      if (token) {
-        await call("skip_discovery_queue_item", token, currentGame.appId).catch(() => {});
-      }
-    } finally {
-      setWorking(false);
-    }
-
-    if (activeIdx + 1 >= items.length) {
-      setCompleted(true);
-    } else {
-      setActiveIdx((prev) => prev + 1);
-    }
-  };
-
-  const handleAddToWishlist = async () => {
-    if (!currentGame || working) return;
-    setWorking(true);
-    try {
-      const viaClient = await tryClientAddToWishlist(currentGame.appId);
+      const viaClient = await tryClientAddToWishlist(game.appId);
       if (viaClient) {
-        onWishlisted(currentGame.appId);
+        onWishlisted(game.appId);
         toaster.toast({
           title: "Wishlist Browser",
-          body: `Added ${currentGame.name} to your Steam Wishlist.`,
+          body: `Added ${game.name} to your Steam Wishlist.`,
         });
         return;
       }
 
       const token = await readSteamWebApiToken();
-      const res = await call<[string, number], { ok: boolean; message?: string }>(
-        "add_to_wishlist",
-        token,
-        currentGame.appId
-      );
-      if (res?.ok) {
-        onWishlisted(currentGame.appId);
-        toaster.toast({
-          title: "Wishlist Browser",
-          body: `Added ${currentGame.name} to your Steam Wishlist.`,
-        });
-      } else {
-        toaster.toast({
-          title: "Wishlist Browser",
-          body: res?.message || "Could not add directly; opening Steam Store instead.",
-        });
-        openSteamStorePage(currentGame.appId);
+      if (token) {
+        const res = await call<[string, number], { ok: boolean; message?: string }>(
+          "add_to_wishlist",
+          token,
+          game.appId
+        );
+        if (res?.ok) {
+          onWishlisted(game.appId);
+          toaster.toast({
+            title: "Wishlist Browser",
+            body: `Added ${game.name} to your Steam Wishlist.`,
+          });
+          return;
+        }
       }
+
+      toaster.toast({
+        title: "Wishlist Browser",
+        body: "Opening Steam Store to wishlist this game.",
+      });
+      openSteamStorePage(game.appId);
     } finally {
       setWorking(false);
     }
   };
+
+  const filteredItems = useMemo(
+    () =>
+      items.filter((game) => {
+        if (deckOnly && game.deckCategory < 2) return false;
+        if (onSaleOnly && computeDealMetrics(game).bestDiscountPct <= 0) return false;
+        return true;
+      }),
+    [items, deckOnly, onSaleOnly]
+  );
+
+  const rows = useMemo(
+    () => chunkIntoRows(filteredItems, cardsPerRow),
+    [filteredItems, cardsPerRow]
+  );
 
   if (loading) {
     return (
@@ -188,7 +245,7 @@ export const DiscoveryQueueTab: React.FC<DiscoveryQueueTabProps> = ({
         }}
       >
         <Spinner style={{ width: "34px", height: "34px" }} />
-        <div style={{ fontSize: "15px", fontWeight: 600 }}>Loading your Steam Discovery Queue...</div>
+        <div style={{ fontSize: "15px", fontWeight: 600 }}>Building Discovery Grid...</div>
       </div>
     );
   }
@@ -199,7 +256,7 @@ export const DiscoveryQueueTab: React.FC<DiscoveryQueueTabProps> = ({
       navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
       style={{ display: "flex", flexDirection: "column", gap: "14px" }}
     >
-      {/* Top Action Strip */}
+      {/* Top Toolbar */}
       <Focusable
         flow-children="row"
         navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
@@ -214,180 +271,418 @@ export const DiscoveryQueueTab: React.FC<DiscoveryQueueTabProps> = ({
           padding: "10px 14px",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: "10px", fontSize: "14px", fontWeight: 700 }}>
-          <FaCompass color="#66c0f4" size={16} />
-          <span>Steam Discovery Queue</span>
-          {queueResp?.status === "ok" && items.length > 0 && !completed && (
+        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+          <span
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "7px",
+              fontSize: "14px",
+              fontWeight: 700,
+              marginRight: "4px",
+            }}
+          >
+            <FaCompass color="#66c0f4" size={15} />
+            {source === "steam_queue" ? "Steam Discovery Queue" : "Discovery Grid"}
+          </span>
+
+          {subtitle && (
             <span
               style={{
-                fontSize: "12px",
+                fontSize: "11px",
                 color: "#c6d4df",
-                backgroundColor: "rgba(255,255,255,0.08)",
-                padding: "2px 8px",
+                backgroundColor: "rgba(255,255,255,0.07)",
+                padding: "3px 9px",
                 borderRadius: "999px",
               }}
             >
-              {activeIdx + 1} of {items.length}
+              {subtitle}
             </span>
           )}
+
+          <Focusable
+            className={`dwb-chip ${onSaleOnly ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={() => setOnSaleOnly((p) => !p)}
+            onClick={() => setOnSaleOnly((p) => !p)}
+          >
+            <FaTag size={10} /> On Sale
+          </Focusable>
+
+          <Focusable
+            className={`dwb-chip ${deckOnly ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={() => setDeckOnly((p) => !p)}
+            onClick={() => setDeckOnly((p) => !p)}
+          >
+            Deck Verified+
+          </Focusable>
         </div>
 
-        <Focusable flow-children="horizontal" style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
           <DialogButton
-            onClick={() => loadQueue(true)}
-            disabled={working}
-            style={{ width: "auto", padding: "7px 14px", display: "inline-flex", alignItems: "center", gap: "6px" }}
+            onClick={() => loadGrid(true)}
+            disabled={loading || working}
+            style={{
+              width: "auto",
+              padding: "7px 14px",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "6px",
+            }}
           >
-            <FaSync size={11} /> New Queue
+            <FaSync size={11} /> New Batch
           </DialogButton>
+
           <DialogButton
             onClick={() => openDiscoveryQueueWeb()}
-            style={{ width: "auto", padding: "7px 14px", display: "inline-flex", alignItems: "center", gap: "6px" }}
+            style={{
+              width: "auto",
+              padding: "7px 14px",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "6px",
+            }}
           >
-            <FaExternalLinkAlt size={11} /> Open in Steam Web
+            <FaExternalLinkAlt size={11} /> Steam Queue Web
           </DialogButton>
-        </Focusable>
+        </div>
       </Focusable>
 
-      {queueResp?.status !== "ok" ? (
+      {filteredItems.length === 0 ? (
         <div
           style={{
             backgroundColor: "rgba(255,255,255,0.04)",
-            border: "1px solid rgba(255,255,255,0.1)",
+            border: "1px solid rgba(255,255,255,0.09)",
             borderRadius: "10px",
-            padding: "28px 24px",
+            padding: "28px 20px",
             textAlign: "center",
-            display: "flex",
-            flexDirection: "column",
-            alignItems: "center",
-            gap: "12px",
+            color: "#c6d4df",
           }}
         >
-          <FaCompass size={32} color="#66c0f4" />
-          <div style={{ fontSize: "18px", fontWeight: 700 }}>
-            {queueResp?.status === "auth_required"
-              ? "Steam Client Session Required for Native Queue"
-              : "Unable to Load Discovery Queue"}
-          </div>
-          <div style={{ fontSize: "13px", color: "#b8bcbf", maxWidth: "560px", lineHeight: 1.45 }}>
-            {queueResp?.message ||
-              "Steam's personalized Discovery Queue requires an active signed-in session token."}
-          </div>
-          <Focusable flow-children="horizontal" style={{ display: "flex", gap: "10px", marginTop: "4px" }}>
-            <DialogButtonPrimary
-              onClick={() => openDiscoveryQueueWeb()}
-              style={{ width: "auto", padding: "9px 18px" }}
-            >
-              Open Steam Discovery Queue
-            </DialogButtonPrimary>
-            <DialogButton onClick={() => loadQueue(false)} style={{ width: "auto", padding: "9px 18px" }}>
-              Retry
-            </DialogButton>
-          </Focusable>
+          No Discovery games matched the current quick filters. Try clearing filters or clicking{" "}
+          <strong>New Batch</strong>.
         </div>
-      ) : completed || items.length === 0 ? (
-        <div
-          style={{
-            backgroundColor: "rgba(89, 191, 64, 0.08)",
-            border: "1px solid rgba(89, 191, 64, 0.3)",
-            borderRadius: "10px",
-            padding: "30px 24px",
-            textAlign: "center",
-            display: "flex",
-            flexDirection: "column",
-            alignItems: "center",
-            gap: "12px",
-          }}
-        >
-          <FaCheck size={30} color="#59bf40" />
-          <div style={{ fontSize: "18px", fontWeight: 700 }}>Queue Complete!</div>
-          <div style={{ fontSize: "13px", color: "#c6d4df" }}>
-            You've explored all titles in this Discovery Queue. Generate a fresh batch or open Steam's
-            Discovery Queue page.
-          </div>
-          <Focusable flow-children="horizontal" style={{ display: "flex", gap: "10px" }}>
-            <DialogButtonPrimary onClick={() => loadQueue(true)} style={{ width: "auto", padding: "9px 18px" }}>
-              Start Next Queue
-            </DialogButtonPrimary>
-            <DialogButton onClick={() => openDiscoveryQueueWeb()} style={{ width: "auto", padding: "9px 18px" }}>
-              Open in Steam Web
-            </DialogButton>
-          </Focusable>
-        </div>
-      ) : currentGame ? (
-        <>
-          {/* Featured Queue Card */}
-          <div
+      ) : (
+        rows.map((rowGames, rowIdx) => (
+          <Focusable
+            key={`dq-row-${rowIdx}`}
+            flow-children="row"
+            navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
             style={{
-              backgroundColor: "#1b2432",
-              border: "1px solid rgba(255,255,255,0.1)",
-              borderRadius: "10px",
-              padding: "16px",
-              display: "flex",
-              flexDirection: "column",
-              gap: "14px",
+              display: "grid",
+              gridTemplateColumns: `repeat(${cardsPerRow}, minmax(0, 1fr))`,
+              gap: "16px",
             }}
           >
-            <div style={{ display: "flex", gap: "16px", flexWrap: "wrap", alignItems: "flex-start" }}>
-              <img
-                src={currentGame.headerImage}
-                alt={currentGame.name}
-                style={{
-                  width: "360px",
-                  maxWidth: "100%",
-                  aspectRatio: "460 / 215",
-                  objectFit: "cover",
-                  borderRadius: "8px",
-                  flexShrink: 0,
-                  backgroundColor: "#10161e",
-                }}
-              />
+            {rowGames.map((game) => {
+              const deck = getDeckCompatInfo(game.deckCategory);
+              const deals = computeDealMetrics(game);
+              const hltbText = formatHltbPill(game.hltb, hltbDisplay);
+              const isWishlisted = wishlistedIds.has(game.appId);
+              const steamPriceStr = game.isFree
+                ? "Free"
+                : formatPrice(game.priceCents, country, game.formattedPrice) ||
+                  (game.isComingSoon ? game.releaseText || "Coming Soon" : "TBA");
+              const lowest = game.itad?.lowest;
 
-              <div style={{ flex: "1 1 280px", minWidth: 0, display: "flex", flexDirection: "column", gap: "8px" }}>
-                <div style={{ fontSize: "21px", fontWeight: 800, color: "#ffffff", lineHeight: 1.2 }}>
-                  {currentGame.name}
-                </div>
+              return (
+                <Focusable
+                  key={game.appId}
+                  className="dwb-card"
+                  focusClassName="dwb-focused"
+                  onOKActionDescription="Deals & Details"
+                  onSecondaryActionDescription="Open Steam Store"
+                  onSecondaryButton={() => openSteamStorePage(game.appId)}
+                  onOptionsActionDescription={isWishlisted ? "Wishlisted" : "Add to Wishlist"}
+                  onOptionsButton={() => handleAddToWishlist(game)}
+                  onActivate={() => onOpenDetails(game)}
+                  onClick={() => onOpenDetails(game)}
+                >
+                  {/* Cover Image */}
+                  <div
+                    style={{
+                      position: "relative",
+                      width: "100%",
+                      aspectRatio: "460 / 215",
+                      backgroundColor: "#101720",
+                      overflow: "hidden",
+                    }}
+                  >
+                    <img
+                      src={game.headerImage}
+                      alt={game.name}
+                      loading="lazy"
+                      style={{
+                        width: "100%",
+                        height: "100%",
+                        objectFit: "cover",
+                        display: "block",
+                      }}
+                    />
 
-                {currentGame.developers.length > 0 && (
-                  <div style={{ fontSize: "12px", color: "#8f98a0" }}>
-                    {currentGame.developers.join(", ")}
-                  </div>
-                )}
+                    {game.deckCategory > 0 && (
+                      <span
+                        style={{
+                          position: "absolute",
+                          top: "8px",
+                          left: "8px",
+                          backgroundColor: "rgba(11, 17, 23, 0.86)",
+                          color: deck.color,
+                          border: `1px solid ${deck.color}`,
+                          fontSize: "10px",
+                          fontWeight: 700,
+                          padding: "2px 6px",
+                          borderRadius: "4px",
+                        }}
+                      >
+                        {deck.shortLabel}
+                      </span>
+                    )}
 
-                <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center" }}>
-                  {(() => {
-                    const deck = getDeckCompatInfo(currentGame.deckCategory);
-                    const hltbEntry = currentGame.hltb ?? hltbMap[currentGame.appId];
-                    const hltbText = formatHltbPill(hltbEntry, hltbDisplay);
-                    const deals = computeDealMetrics(currentGame);
-                    const steamPriceText = currentGame.isFree
-                      ? "Free"
-                      : formatPrice(currentGame.priceCents, country, currentGame.formattedPrice) ||
-                        (currentGame.isComingSoon ? currentGame.releaseText || "Coming Soon" : "TBA");
-
-                    return (
-                      <>
+                    <div
+                      style={{
+                        position: "absolute",
+                        top: "8px",
+                        right: "8px",
+                        display: "flex",
+                        gap: "4px",
+                        alignItems: "center",
+                      }}
+                    >
+                      {deals.isHistoricalLow && (
                         <span
                           style={{
-                            backgroundColor: deck.color,
-                            color: "#0c1218",
-                            fontSize: "11px",
-                            fontWeight: 700,
-                            padding: "2px 7px",
+                            backgroundColor: "#ffd75e",
+                            color: "#1a1400",
+                            fontSize: "10px",
+                            fontWeight: 800,
+                            padding: "2px 6px",
                             borderRadius: "4px",
                           }}
                         >
-                          {deck.label}
+                          ★ ALL-TIME LOW
                         </span>
-                        {currentGame.reviewPercent !== null && (
-                          <span
+                      )}
+                      {deals.bestDiscountPct > 0 && (
+                        <span
+                          style={{
+                            backgroundColor:
+                              deals.bestDiscountSource === "itad" ? "#1d5e45" : "#4c6b22",
+                            color:
+                              deals.bestDiscountSource === "itad" ? "#a6ff7a" : "#beee11",
+                            border:
+                              deals.bestDiscountSource === "itad"
+                                ? "1px solid rgba(166, 255, 122, 0.45)"
+                                : "none",
+                            fontSize: "11px",
+                            fontWeight: 800,
+                            padding: "2px 6px",
+                            borderRadius: "4px",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "4px",
+                          }}
+                        >
+                          {deals.bestDiscountSource === "itad" ? (
+                            <FaTag size={9} />
+                          ) : (
+                            <FaSteam size={10} />
+                          )}
+                          -{deals.bestDiscountPct}%
+                          {deals.bestDiscountSource === "itad"
+                            ? ` ${deals.bestDiscountShopName}`
+                            : ""}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Body */}
+                  <div
+                    style={{
+                      padding: "10px 12px 12px",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "6px",
+                      flex: 1,
+                      justifyContent: "space-between",
+                    }}
+                  >
+                    <div
+                      style={{
+                        fontSize: "14px",
+                        fontWeight: 700,
+                        color: "#ffffff",
+                        lineHeight: 1.25,
+                        display: "-webkit-box",
+                        WebkitLineClamp: 2,
+                        WebkitBoxOrient: "vertical",
+                        overflow: "hidden",
+                      }}
+                    >
+                      {game.name}
+                    </div>
+
+                    {/* Lowest-First Price Block */}
+                    <div>
+                      {deals.bestPriceSource === "itad" && game.itad?.current ? (
+                        <>
+                          <div
                             style={{
-                              fontSize: "12px",
-                              fontWeight: 700,
-                              color: getReviewColor(currentGame.reviewPercent),
+                              display: "flex",
+                              justifyContent: "space-between",
+                              alignItems: "baseline",
+                              gap: "8px",
                             }}
                           >
-                            {currentGame.reviewPercent}% ({formatReviewCount(currentGame.reviewCount)})
+                            <div
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                gap: "5px",
+                                minWidth: 0,
+                              }}
+                            >
+                              <FaTag size={11} color="#a6ff7a" style={{ flexShrink: 0 }} />
+                              <span style={{ fontSize: "15px", fontWeight: 800, color: "#beee11" }}>
+                                {formatPrice(
+                                  game.itad.current.priceCents,
+                                  game.itad.current.currency
+                                )}
+                              </span>
+                              <span
+                                style={{
+                                  fontSize: "11px",
+                                  fontWeight: 600,
+                                  color: "#a6ff7a",
+                                  whiteSpace: "nowrap",
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                }}
+                              >
+                                {game.itad.current.shopName}
+                              </span>
+                            </div>
+
+                            {lowest && lowest.priceCents !== null && (
+                              <span style={{ fontSize: "11px", color: "#8f98a0", flexShrink: 0 }}>
+                                Low: {formatPrice(lowest.priceCents, lowest.currency)}
+                              </span>
+                            )}
+                          </div>
+
+                          <div
+                            style={{
+                              marginTop: "3px",
+                              display: "flex",
+                              alignItems: "center",
+                              gap: "5px",
+                              fontSize: "11px",
+                              color: "#9eb4c8",
+                            }}
+                          >
+                            <FaSteam size={11} color="#66c0f4" style={{ flexShrink: 0 }} />
+                            <span style={{ fontWeight: 600 }}>{steamPriceStr}</span>
+                            {game.discountPct > 0 && (
+                              <span style={{ color: "#beee11", fontWeight: 700 }}>
+                                (-{game.discountPct}%)
+                              </span>
+                            )}
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div
+                            style={{
+                              display: "flex",
+                              justifyContent: "space-between",
+                              alignItems: "baseline",
+                              gap: "8px",
+                            }}
+                          >
+                            <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
+                              <FaSteam size={12} color="#66c0f4" style={{ flexShrink: 0 }} />
+                              <span style={{ fontSize: "15px", fontWeight: 800, color: "#ffffff" }}>
+                                {steamPriceStr}
+                              </span>
+                            </div>
+
+                            {lowest && lowest.priceCents !== null && (
+                              <span style={{ fontSize: "11px", color: "#8f98a0", flexShrink: 0 }}>
+                                Low: {formatPrice(lowest.priceCents, lowest.currency)}
+                              </span>
+                            )}
+                          </div>
+
+                          {deals.hasDistinctItadDeal && game.itad?.current && (
+                            <div
+                              style={{
+                                marginTop: "3px",
+                                display: "flex",
+                                alignItems: "center",
+                                gap: "5px",
+                                fontSize: "11px",
+                                color: "#9eb4c8",
+                              }}
+                            >
+                              <FaTag size={10} color="#a4d007" style={{ flexShrink: 0 }} />
+                              <span>
+                                {game.itad.current.shopName}:{" "}
+                                <strong style={{ color: "#c6d4df" }}>
+                                  {formatPrice(
+                                    game.itad.current.priceCents,
+                                    game.itad.current.currency
+                                  )}
+                                </strong>
+                                {game.itad.current.cut > 0
+                                  ? ` (-${game.itad.current.cut}%)`
+                                  : ""}
+                              </span>
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+
+                    {/* Footer: Reviews + HLTB + Wishlisted */}
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: "6px",
+                        fontSize: "11px",
+                        borderTop: "1px solid rgba(255,255,255,0.06)",
+                        paddingTop: "6px",
+                      }}
+                    >
+                      <span
+                        style={{
+                          color: getReviewColor(game.reviewPercent),
+                          fontWeight: 600,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {game.reviewPercent !== null
+                          ? `${game.reviewPercent}% (${formatReviewCount(game.reviewCount)})`
+                          : game.tags.slice(0, 2).join(", ") || "Steam Store"}
+                      </span>
+
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
+                        {isWishlisted && (
+                          <span
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "3px",
+                              color: "#59bf40",
+                              fontWeight: 700,
+                            }}
+                          >
+                            <FaCheck size={9} /> Wishlisted
                           </span>
                         )}
                         {hltbText && (
@@ -395,235 +690,23 @@ export const DiscoveryQueueTab: React.FC<DiscoveryQueueTabProps> = ({
                             style={{
                               backgroundColor: "rgba(102, 192, 244, 0.16)",
                               color: "#9fd6f9",
-                              fontSize: "11px",
-                              fontWeight: 600,
-                              padding: "2px 7px",
+                              padding: "2px 6px",
                               borderRadius: "4px",
+                              fontWeight: 600,
                             }}
                           >
                             ⏱ {hltbText}
                           </span>
                         )}
-                        {deals.isHistoricalLow && (
-                          <span
-                            style={{
-                              backgroundColor: "#ffd75e",
-                              color: "#11161d",
-                              fontSize: "11px",
-                              fontWeight: 800,
-                              padding: "2px 7px",
-                              borderRadius: "4px",
-                            }}
-                          >
-                            ★ ALL-TIME LOW
-                          </span>
-                        )}
-                        {deals.bestDiscountPct > 0 && (
-                          <span
-                            style={{
-                              backgroundColor:
-                                deals.bestDiscountSource === "itad" ? "#1d5e45" : "#4c6b22",
-                              color:
-                                deals.bestDiscountSource === "itad" ? "#a6ff7a" : "#beee11",
-                              fontSize: "12px",
-                              fontWeight: 800,
-                              padding: "2px 7px",
-                              borderRadius: "4px",
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: "4px",
-                            }}
-                          >
-                            {deals.bestDiscountSource === "itad" ? (
-                              <FaTag size={10} />
-                            ) : (
-                              <FaSteam size={10} />
-                            )}
-                            -{deals.bestDiscountPct}%
-                            {deals.bestDiscountSource === "itad"
-                              ? ` ${deals.bestDiscountShopName}`
-                              : ""}
-                          </span>
-                        )}
-                        {deals.bestPriceSource === "itad" && currentGame.itad?.current ? (
-                          <>
-                            <span
-                              style={{
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: "4px",
-                                fontSize: "14px",
-                                fontWeight: 800,
-                                color: "#beee11",
-                              }}
-                            >
-                              <FaTag size={11} color="#a6ff7a" />
-                              {formatPrice(
-                                currentGame.itad.current.priceCents,
-                                currentGame.itad.current.currency
-                              )}{" "}
-                              ({currentGame.itad.current.shopName})
-                            </span>
-                            <span
-                              style={{
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: "4px",
-                                fontSize: "12px",
-                                fontWeight: 600,
-                                color: "#9eb4c8",
-                              }}
-                            >
-                              <FaSteam size={11} color="#66c0f4" />
-                              {steamPriceText}
-                            </span>
-                          </>
-                        ) : (
-                          <>
-                            <span
-                              style={{
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: "4px",
-                                fontSize: "14px",
-                                fontWeight: 700,
-                                color: "#ffffff",
-                              }}
-                            >
-                              <FaSteam size={11} color="#66c0f4" />
-                              {steamPriceText}
-                            </span>
-                            {deals.hasDistinctItadDeal && currentGame.itad?.current && (
-                              <span
-                                style={{
-                                  display: "inline-flex",
-                                  alignItems: "center",
-                                  gap: "4px",
-                                  fontSize: "12px",
-                                  fontWeight: 600,
-                                  color: "#9eb4c8",
-                                }}
-                              >
-                                <FaTag size={10} color="#a4d007" />
-                                {currentGame.itad.current.shopName}:{" "}
-                                {formatPrice(
-                                  currentGame.itad.current.priceCents,
-                                  currentGame.itad.current.currency
-                                )}
-                              </span>
-                            )}
-                          </>
-                        )}
-                      </>
-                    );
-                  })()}
-                </div>
-
-                {currentGame.shortDescription && (
-                  <div style={{ fontSize: "13px", color: "#c6d4df", lineHeight: 1.45 }}>
-                    {currentGame.shortDescription}
+                      </div>
+                    </div>
                   </div>
-                )}
-
-                {currentGame.tags.length > 0 && (
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
-                    {currentGame.tags.slice(0, 5).map((tag) => (
-                      <span
-                        key={tag}
-                        style={{
-                          fontSize: "11px",
-                          color: "#b8c2cc",
-                          backgroundColor: "rgba(255,255,255,0.07)",
-                          padding: "2px 7px",
-                          borderRadius: "4px",
-                        }}
-                      >
-                        {tag}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Action Buttons */}
-            <Focusable
-              flow-children="row"
-              navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-              style={{ display: "flex", flexWrap: "wrap", gap: "10px", paddingTop: "4px" }}
-            >
-              <DialogButton
-                onClick={() => onOpenDetails(currentGame)}
-                style={{ width: "auto", padding: "9px 16px" }}
-              >
-                Deals & Details
-              </DialogButton>
-
-              <DialogButton
-                onClick={handleAddToWishlist}
-                disabled={working || wishlistedIds.has(currentGame.appId)}
-                style={{
-                  width: "auto",
-                  padding: "9px 16px",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "6px",
-                }}
-              >
-                <FaHeart size={12} color={wishlistedIds.has(currentGame.appId) ? "#59bf40" : "#66c0f4"} />
-                {wishlistedIds.has(currentGame.appId) ? "Wishlisted" : "Add to Wishlist"}
-              </DialogButton>
-
-              <DialogButtonPrimary
-                onClick={handleNextOrSkip}
-                disabled={working}
-                style={{
-                  width: "auto",
-                  padding: "9px 18px",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "6px",
-                }}
-              >
-                <FaForward size={12} /> {activeIdx + 1 >= items.length ? "Finish Queue" : "Next / Skip"}
-              </DialogButtonPrimary>
-
-              <DialogButton
-                onClick={() => openSteamStorePage(currentGame.appId)}
-                style={{ width: "auto", padding: "9px 16px" }}
-              >
-                Steam Store
-              </DialogButton>
-            </Focusable>
-          </div>
-
-          {/* Queue Strip */}
-          {items.length > 1 && (
-            <div>
-              <div style={{ fontSize: "12px", fontWeight: 700, color: "#8f98a0", marginBottom: "8px" }}>
-                IN THIS QUEUE
-              </div>
-              <Focusable
-                flow-children="row"
-                navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-                style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}
-              >
-                {items.map((item, idx) => (
-                  <Focusable
-                    key={item.appId}
-                    className={`dwb-chip ${idx === activeIdx ? "dwb-chip-active" : ""}`}
-                    focusClassName="dwb-focused"
-                    onActivate={() => setActiveIdx(idx)}
-                    onClick={() => setActiveIdx(idx)}
-                  >
-                    {idx + 1}. {item.name}
-                  </Focusable>
-                ))}
-              </Focusable>
-            </div>
-          )}
-        </>
-      ) : null}
+                </Focusable>
+              );
+            })}
+          </Focusable>
+        ))
+      )}
     </Focusable>
   );
 };

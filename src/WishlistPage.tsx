@@ -42,6 +42,7 @@ import type {
   WishlistResponse,
   WishlistSettings,
 } from "./types";
+import { createResetFilters, uiStateCache } from "./uiStateCache";
 import {
   chunkIntoRows,
   computeDealMetrics,
@@ -140,32 +141,22 @@ const PAGE_CSS = `
 `;
 
 export const WishlistPage: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<BrowserTab>("wishlist");
+  const [activeTab, setActiveTab] = useState<BrowserTab>(() => uiStateCache.activeTab);
   const [addedWishlistIds, setAddedWishlistIds] = useState<Set<number>>(() => new Set());
   const [settings, setSettings] = useState<WishlistSettings>(DEFAULT_SETTINGS);
-  const [games, setGames] = useState<WishlistGame[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [games, setGames] = useState<WishlistGame[]>(() => uiStateCache.games);
+  const [loading, setLoading] = useState(() => uiStateCache.games.length === 0);
   const [refreshing, setRefreshing] = useState(false);
-  const [country, setCountry] = useState("US");
-  const [itadConfigured, setItadConfigured] = useState(false);
-  const [itadError, setItadError] = useState<string | null>(null);
+  const [country, setCountry] = useState(() => uiStateCache.country);
+  const [itadConfigured, setItadConfigured] = useState(() => uiStateCache.itadConfigured);
+  const [itadError, setItadError] = useState<string | null>(() => uiStateCache.itadError);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [sortMode, setSortMode] = useState<SortMode>("priority");
-  const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
+  const [sortMode, setSortMode] = useState<SortMode>(() => uiStateCache.sortMode);
+  const [visibleLimit, setVisibleLimit] = useState(() => uiStateCache.visibleLimit);
 
-  const [filters, setFilters] = useState<WishlistFilters>({
-    onSaleOnly: false,
-    historicalLowOnly: false,
-    deckVerifiedOnly: false,
-    hideComingSoon: false,
-    underMaxPrice: false,
-    maxPriceDollars: 20,
-    minMetacritic: 0,
-    minReviewPercent: 0,
-    lengthFilter: "any",
-    searchQuery: "",
-  });
+  const [filters, setFilters] = useState<WishlistFilters>(() => ({ ...uiStateCache.filters }));
 
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const hltbInflightRef = useRef<Set<number>>(new Set());
   const mcInflightRef = useRef<Set<number>>(new Set());
   const loadGenRef = useRef(0);
@@ -178,9 +169,14 @@ export const WishlistPage: React.FC = () => {
 
   const loadWishlist = useCallback(async (forceRefresh: boolean = false) => {
     const gen = ++loadGenRef.current;
+    const hasWarmCache =
+      !forceRefresh &&
+      uiStateCache.games.length > 0 &&
+      Date.now() - uiStateCache.fetchedAt < 5 * 60 * 1000;
+
     if (forceRefresh) {
       setRefreshing(true);
-    } else {
+    } else if (!hasWarmCache) {
       setLoading(true);
     }
     setStatusMessage(null);
@@ -195,11 +191,19 @@ export const WishlistPage: React.FC = () => {
       if (gen !== loadGenRef.current) return;
 
       setSettings(loadedSettings);
-      setSortMode((prev) => (forceRefresh ? prev : loadedSettings.defaultSort || "priority"));
+      if (!forceRefresh && !uiStateCache.sortCustomized) {
+        const nextDefaultSort = loadedSettings.defaultSort || "priority";
+        uiStateCache.sortMode = nextDefaultSort;
+        setSortMode(nextDefaultSort);
+      }
       setFilters((prev) => ({
         ...prev,
         maxPriceDollars: loadedSettings.maxPriceFilter || 20,
       }));
+
+      if (hasWarmCache) {
+        return;
+      }
 
       const steamId = detectCurrentSteamId();
       const clientIds = readClientWishlistAppIds();
@@ -211,21 +215,36 @@ export const WishlistPage: React.FC = () => {
 
       if (gen !== loadGenRef.current) return;
 
-      setCountry(resp.country || detectedCountry || "US");
-      setItadConfigured(Boolean(resp.itadConfigured));
-      setItadError(resp.itadError || null);
+      const resolvedCountry = resp.country || detectedCountry || "US";
+      const resolvedItadConfigured = Boolean(resp.itadConfigured);
+      const resolvedItadError = resp.itadError || null;
+
+      uiStateCache.country = resolvedCountry;
+      uiStateCache.itadConfigured = resolvedItadConfigured;
+      uiStateCache.itadError = resolvedItadError;
+
+      setCountry(resolvedCountry);
+      setItadConfigured(resolvedItadConfigured);
+      setItadError(resolvedItadError);
 
       if (resp.status === "ok") {
-        setGames(resp.items || []);
+        const nextItems = resp.items || [];
+        uiStateCache.games = nextItems;
+        uiStateCache.fetchedAt = Date.now();
+        setGames(nextItems);
         setStatusMessage(null);
       } else {
+        uiStateCache.games = [];
+        uiStateCache.fetchedAt = 0;
         setGames([]);
         setStatusMessage(resp.message || "Could not load wishlist.");
       }
     } catch (err) {
       if (gen !== loadGenRef.current) return;
-      setGames([]);
-      setStatusMessage(`Failed to load wishlist: ${String(err)}`);
+      if (!hasWarmCache) {
+        setGames([]);
+        setStatusMessage(`Failed to load wishlist: ${String(err)}`);
+      }
     } finally {
       if (gen === loadGenRef.current) {
         setLoading(false);
@@ -241,9 +260,47 @@ export const WishlistPage: React.FC = () => {
     };
   }, [loadWishlist]);
 
-  // Reset pagination when filters or sort change
   useEffect(() => {
-    setVisibleLimit(PAGE_SIZE);
+    uiStateCache.activeTab = activeTab;
+  }, [activeTab]);
+
+  useEffect(() => {
+    uiStateCache.filters = filters;
+  }, [filters]);
+
+  useEffect(() => {
+    uiStateCache.sortMode = sortMode;
+  }, [sortMode]);
+
+  useEffect(() => {
+    uiStateCache.visibleLimit = visibleLimit;
+  }, [visibleLimit]);
+
+  useEffect(() => {
+    if (games.length > 0) {
+      uiStateCache.games = games;
+    }
+  }, [games]);
+
+  useEffect(() => {
+    if (scrollContainerRef.current && uiStateCache.scrollTop > 0) {
+      const savedTop = uiStateCache.scrollTop;
+      window.requestAnimationFrame(() => {
+        if (scrollContainerRef.current) {
+          scrollContainerRef.current.scrollTop = savedTop;
+        }
+      });
+    }
+  }, []);
+
+  // Reset pagination only when filters or sort change after mount
+  const prevFilterSortKeyRef = useRef(JSON.stringify({ filters, sortMode }));
+  useEffect(() => {
+    const nextKey = JSON.stringify({ filters, sortMode });
+    if (prevFilterSortKeyRef.current !== nextKey) {
+      prevFilterSortKeyRef.current = nextKey;
+      setVisibleLimit(PAGE_SIZE);
+    }
   }, [filters, sortMode]);
 
   const filteredGames = useMemo(
@@ -457,18 +514,8 @@ export const WishlistPage: React.FC = () => {
     filters.searchQuery.trim().length > 0;
 
   const resetFilters = () => {
-    setFilters({
-      onSaleOnly: false,
-      historicalLowOnly: false,
-      deckVerifiedOnly: false,
-      hideComingSoon: false,
-      underMaxPrice: false,
-      maxPriceDollars: settings.maxPriceFilter || 20,
-      minMetacritic: 0,
-      minReviewPercent: 0,
-      lengthFilter: "any",
-      searchQuery: "",
-    });
+    uiStateCache.scrollTop = 0;
+    setFilters(createResetFilters(settings.maxPriceFilter || 20));
   };
 
   return (
@@ -482,6 +529,10 @@ export const WishlistPage: React.FC = () => {
     >
       <style>{PAGE_CSS}</style>
       <Focusable
+        ref={scrollContainerRef}
+        onScroll={(e) => {
+          uiStateCache.scrollTop = (e.currentTarget as HTMLDivElement).scrollTop;
+        }}
         flow-children="column"
         navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
         style={{
@@ -613,8 +664,10 @@ export const WishlistPage: React.FC = () => {
 
       {activeTab === "discovery" ? (
         <DiscoveryQueueTab
+          wishlistGames={games}
           country={country}
           hltbDisplay={settings.hltbDisplay}
+          cardsPerRow={settings.cardsPerRow}
           wishlistedIds={wishlistedIds}
           onOpenDetails={handleOpenDetails}
           onWishlisted={(appId) => {
@@ -770,7 +823,12 @@ export const WishlistPage: React.FC = () => {
             <Dropdown
               rgOptions={SORT_OPTIONS}
               selectedOption={sortMode}
-              onChange={(opt) => opt?.data && setSortMode(opt.data as SortMode)}
+              onChange={(opt) => {
+                if (opt?.data) {
+                  uiStateCache.sortCustomized = true;
+                  setSortMode(opt.data as SortMode);
+                }
+              }}
             />
           </div>
         </Focusable>

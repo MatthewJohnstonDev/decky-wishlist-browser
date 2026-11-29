@@ -626,3 +626,26 @@ export function groupWishlistCalendar(
 
   return sections;
 }
+
+export function getTopWishlistTags(games: WishlistGame[], limit: number = 5): string[] {
+  const counts = new Map<string, { label: string; count: number }>();
+  for (const game of games) {
+    if (!Array.isArray(game.tags)) continue;
+    for (const rawTag of game.tags) {
+      const clean = String(rawTag || "").trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      const existing = counts.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        counts.set(key, { label: clean, count: 1 });
+      }
+    }
+  }
+
+  return Array.from(counts.values())
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+    .slice(0, Math.max(1, limit))
+    .map((entry) => entry.label);
+}

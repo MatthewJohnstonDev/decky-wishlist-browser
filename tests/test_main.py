@@ -636,6 +636,64 @@ class PluginEndToEndTest(unittest.TestCase):
         self.assertTrue(added["ok"])
         self.assertEqual(form_mock.call_count, 2)
 
+    def test_parse_search_enrich_and_recommended_discovery_grid(self):
+        search_ids = main.parse_store_search_app_ids(
+            {
+                "items": [
+                    {"name": "A", "logo": "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/413150/capsule.jpg"},
+                    {"name": "B", "logo": "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/504230/capsule.jpg"},
+                    {"name": "Dup", "logo": "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/413150/capsule.jpg"},
+                ]
+            }
+        )
+        self.assertEqual(search_ids, [413150, 504230])
+
+        feat_ids = main.parse_store_search_app_ids(
+            {"specials": {"items": [{"id": 620}]}, "top_sellers": {"items": [{"id": 1091500}, {"id": 620}]}}
+        )
+        self.assertEqual(feat_ids, [620, 1091500])
+
+        def fake_get(url):
+            if "populartags" in url:
+                return [{"tagid": 1716, "name": "Roguelike"}, {"tagid": 122, "name": "RPG"}]
+            if "search/results" in url:
+                return {
+                    "items": [
+                        {"logo": "https://cdn.example/steam/apps/413150/capsule.jpg"},
+                        {"logo": "https://cdn.example/steam/apps/504230/capsule.jpg"},
+                    ]
+                }
+            if "IStoreBrowseService/GetItems" in url:
+                return {
+                    "response": {
+                        "store_items": [
+                            {
+                                "appid": 504230,
+                                "name": "Celeste",
+                                "reviews": {"summary_filtered": {"percent_positive": 97, "review_count": 90000}},
+                            }
+                        ]
+                    }
+                }
+            return {}
+
+        with (
+            mock.patch.object(self.plugin, "_http_get_json", side_effect=fake_get),
+            mock.patch.object(self.plugin, "_http_post_json", return_value={}),
+        ):
+            recs = asyncio.run(
+                self.plugin.get_recommended_discovery_grid(
+                    ["Roguelike", "RPG"], [413150], "US", 0, 12
+                )
+            )
+            enriched = asyncio.run(self.plugin.enrich_app_ids([504230], "US"))
+
+        self.assertEqual(recs["status"], "ok")
+        self.assertEqual(recs["source"], "wishlist_recs")
+        self.assertEqual(recs["matchedTags"], ["Roguelike", "RPG"])
+        self.assertEqual([g["appId"] for g in recs["items"]], [504230])
+        self.assertEqual(enriched["items"][0]["name"], "Celeste")
+
 
 if __name__ == "__main__":
     unittest.main()

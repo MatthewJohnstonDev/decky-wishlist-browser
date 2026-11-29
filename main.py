@@ -660,6 +660,46 @@ def parse_discovery_queue_response(data: Any) -> List[int]:
     return out
 
 
+STEAM_STORE_LOGO_APPID_RE = re.compile(r"/apps/(\d+)/")
+
+
+def parse_store_search_app_ids(data: Any) -> List[int]:
+    """Extract deduplicated AppIDs from Steam search/results?json=1 or featuredcategories payloads."""
+    if not isinstance(data, dict):
+        return []
+
+    out: List[int] = []
+    seen = set()
+
+    def _add(raw_id: Any) -> None:
+        aid = _to_int(raw_id)
+        if aid and aid > 0 and aid not in seen:
+            seen.add(aid)
+            out.append(aid)
+
+    # 1. store.steampowered.com/search/results/?json=1 -> {"items": [{"name": ..., "logo": ".../apps/12345/..."}]}
+    if isinstance(data.get("items"), list):
+        for entry in data.get("items") or []:
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("id") is not None:
+                _add(entry.get("id"))
+            logo = str(entry.get("logo") or "")
+            m = STEAM_STORE_LOGO_APPID_RE.search(logo)
+            if m:
+                _add(m.group(1))
+
+    # 2. store.steampowered.com/api/featuredcategories -> specials / top_sellers / new_releases / coming_soon
+    for bucket in ("specials", "top_sellers", "new_releases", "coming_soon"):
+        section = data.get(bucket)
+        if isinstance(section, dict) and isinstance(section.get("items"), list):
+            for entry in section.get("items") or []:
+                if isinstance(entry, dict):
+                    _add(entry.get("id") or entry.get("appid"))
+
+    return out
+
+
 def parse_metacritic_response(app_id: int, data: Any) -> Dict[str, Any]:
     """Extract Metacritic score and URL from Steam appdetails filters=metacritic payload."""
     if not isinstance(data, dict):
@@ -700,6 +740,7 @@ class Plugin:
         self._hltb_config: Optional[Tuple[str, Optional[str], float]] = None
         self._hltb_token: Optional[Tuple[str, Optional[str], Optional[Any], float]] = None
         self._itad_shops_cache: Dict[str, Tuple[List[Dict[str, Any]], float]] = {}
+        self._steam_tag_map_cache: Optional[Tuple[Dict[str, int], float]] = None
         self._hltb_rate_limit_until = 0.0
         self._steam_rate_limit_until = 0.0
         self._last_error: Optional[str] = None
@@ -1866,88 +1907,15 @@ class Plugin:
             "itadError": itad_error,
         }
 
-    async def get_discovery_queue(
-        self, access_token: str = "", country: str = "US", rebuild: bool = False
-    ) -> Dict[str, Any]:
-        with self._settings_lock:
-            settings = dict(self._settings)
-        effective_country = normalize_country(settings["country"], fallback=country or "US")
-        itad_key = settings["itadApiKey"]
+    async def _enrich_app_ids(
+        self, app_ids: List[int], effective_country: str, settings: Dict[str, Any]
+    ) -> List[Dict[str, Any]]:
+        if not app_ids:
+            return []
+
+        itad_key = settings.get("itadApiKey") or ""
         itad_shops = settings.get("itadShops") or []
         itad_drm_filter = str(settings.get("itadDrmFilter") or "all")
-
-        token = str(access_token or "").strip()
-        if not token:
-            return {
-                "status": "auth_required",
-                "items": [],
-                "totalInQueue": 0,
-                "country": effective_country,
-                "itadConfigured": bool(itad_key),
-                "message": (
-                    "Steam client session token was not exposed in Gaming Mode. "
-                    "You can open Steam's Discovery Queue directly below."
-                ),
-            }
-
-        input_payload = json.dumps(
-            {
-                "queue_type": 0,
-                "country_code": effective_country,
-                "rebuild_queue": bool(rebuild),
-                "rebuild_queue_if_stale": True,
-            },
-            separators=(",", ":"),
-        )
-        url = (
-            "https://api.steampowered.com/IStoreService/GetDiscoveryQueue/v1/"
-            f"?access_token={urllib.parse.quote(token)}"
-            f"&input_json={urllib.parse.quote(input_payload)}"
-        )
-
-        try:
-            raw_queue = await asyncio.to_thread(self._http_get_json, url)
-        except urllib.error.HTTPError as exc:
-            if exc.code in (401, 403):
-                return {
-                    "status": "auth_required",
-                    "items": [],
-                    "totalInQueue": 0,
-                    "country": effective_country,
-                    "itadConfigured": bool(itad_key),
-                    "message": (
-                        "Steam rejected or expired the session token. "
-                        "Try opening Steam's Discovery Queue directly below."
-                    ),
-                }
-            return {
-                "status": "error",
-                "items": [],
-                "totalInQueue": 0,
-                "country": effective_country,
-                "itadConfigured": bool(itad_key),
-                "message": f"Failed to load Discovery Queue (HTTP {exc.code}).",
-            }
-        except Exception as exc:
-            return {
-                "status": "error",
-                "items": [],
-                "totalInQueue": 0,
-                "country": effective_country,
-                "itadConfigured": bool(itad_key),
-                "message": f"Failed to load Discovery Queue: {exc}",
-            }
-
-        app_ids = parse_discovery_queue_response(raw_queue)
-        if not app_ids:
-            return {
-                "status": "ok",
-                "items": [],
-                "totalInQueue": 0,
-                "country": effective_country,
-                "itadConfigured": bool(itad_key),
-                "message": None,
-            }
 
         store_map = await asyncio.to_thread(
             self._read_store_cache, app_ids, effective_country
@@ -2025,11 +1993,220 @@ class Plugin:
                     "metacriticLoaded": bool(mc_entry and mc_entry.get("loaded")),
                 }
             )
+        return combined
 
+    def _get_steam_tag_map_sync(self) -> Dict[str, int]:
+        now = time.time()
+        if self._steam_tag_map_cache is not None and (now - self._steam_tag_map_cache[1]) < ITAD_SHOPS_TTL_SECONDS:
+            return self._steam_tag_map_cache[0]
+        mapping: Dict[str, int] = {}
+        try:
+            raw = self._http_get_json("https://store.steampowered.com/tagdata/populartags/english")
+            if isinstance(raw, list):
+                for entry in raw:
+                    if not isinstance(entry, dict):
+                        continue
+                    tid = _to_int(entry.get("tagid"))
+                    name = str(entry.get("name") or "").strip().lower()
+                    if tid and tid > 0 and name:
+                        mapping[name] = tid
+            if mapping:
+                self._steam_tag_map_cache = (mapping, now)
+        except Exception as exc:
+            decky.logger.info(f"Failed to fetch Steam popular tags map: {exc}")
+        return mapping
+
+    async def enrich_app_ids(
+        self, app_ids: Optional[List[int]] = None, country: str = "US"
+    ) -> Dict[str, Any]:
+        with self._settings_lock:
+            settings = dict(self._settings)
+        effective_country = normalize_country(settings["country"], fallback=country or "US")
+        itad_key = settings["itadApiKey"]
+
+        clean_ids: List[int] = []
+        seen = set()
+        for raw_id in (app_ids or [])[:24]:
+            aid = _to_int(raw_id)
+            if aid and aid > 0 and aid not in seen:
+                seen.add(aid)
+                clean_ids.append(aid)
+
+        items = await self._enrich_app_ids(clean_ids, effective_country, settings)
         return {
             "status": "ok",
-            "items": combined,
-            "totalInQueue": len(combined),
+            "items": items,
+            "totalInQueue": len(items),
+            "country": effective_country,
+            "itadConfigured": bool(itad_key),
+            "message": None,
+        }
+
+    async def get_recommended_discovery_grid(
+        self,
+        wishlist_tags: Optional[List[str]] = None,
+        exclude_app_ids: Optional[List[int]] = None,
+        country: str = "US",
+        offset: int = 0,
+        limit: int = 12,
+    ) -> Dict[str, Any]:
+        with self._settings_lock:
+            settings = dict(self._settings)
+        effective_country = normalize_country(settings["country"], fallback=country or "US")
+        itad_key = settings["itadApiKey"]
+
+        excluded = set()
+        for raw_id in exclude_app_ids or []:
+            aid = _to_int(raw_id)
+            if aid and aid > 0:
+                excluded.add(aid)
+
+        clean_tags = [str(t or "").strip() for t in (wishlist_tags or []) if str(t or "").strip()]
+        tag_map = await asyncio.to_thread(self._get_steam_tag_map_sync) if clean_tags else {}
+
+        matched_pairs: List[Tuple[str, int]] = []
+        for tname in clean_tags:
+            tid = tag_map.get(tname.lower())
+            if tid:
+                matched_pairs.append((tname, tid))
+
+        safe_offset = max(0, _to_int(offset, 0) or 0)
+        safe_limit = max(4, min(24, _to_int(limit, 12) or 12))
+        batch_index = safe_offset // max(1, safe_limit)
+        search_start = batch_index * 20
+
+        candidate_ids: List[int] = []
+        seen_candidates = set(excluded)
+        used_tags: List[str] = []
+
+        if matched_pairs:
+            rot = batch_index % len(matched_pairs)
+            picked = matched_pairs[rot : rot + 2] or matched_pairs[:2]
+            tag_ids_str = ",".join(str(tid) for _, tid in picked)
+            used_tags = [tname for tname, _ in picked]
+            search_url = (
+                "https://store.steampowered.com/search/results/"
+                f"?query&start={search_start}&count=40&category1=998&sort_by=Reviews_DESC"
+                f"&tags={urllib.parse.quote(tag_ids_str)}&cc={urllib.parse.quote(effective_country)}&l=english&json=1"
+            )
+            try:
+                raw_search = await asyncio.to_thread(self._http_get_json, search_url)
+                for aid in parse_store_search_app_ids(raw_search):
+                    if aid not in seen_candidates:
+                        seen_candidates.add(aid)
+                        candidate_ids.append(aid)
+            except Exception as exc:
+                decky.logger.info(f"Tagged discovery search failed: {exc}")
+
+        # Fallback / supplement from Steam Featured Categories (specials + top sellers)
+        if len(candidate_ids) < safe_limit:
+            feat_url = (
+                "https://store.steampowered.com/api/featuredcategories/"
+                f"?cc={urllib.parse.quote(effective_country)}&l=english"
+            )
+            try:
+                raw_feat = await asyncio.to_thread(self._http_get_json, feat_url)
+                feat_ids = parse_store_search_app_ids(raw_feat)
+                # Rotate featured results on subsequent clicks so New Batch gives fresh entries
+                if feat_ids and batch_index > 0:
+                    shift = (batch_index * 6) % len(feat_ids)
+                    feat_ids = feat_ids[shift:] + feat_ids[:shift]
+                for aid in feat_ids:
+                    if aid not in seen_candidates:
+                        seen_candidates.add(aid)
+                        candidate_ids.append(aid)
+            except Exception as exc:
+                decky.logger.info(f"Featured discovery fallback failed: {exc}")
+
+        picked_ids = candidate_ids[:safe_limit]
+        items = await self._enrich_app_ids(picked_ids, effective_country, settings)
+        return {
+            "status": "ok",
+            "source": "wishlist_recs",
+            "matchedTags": used_tags,
+            "items": items,
+            "totalInQueue": len(items),
+            "country": effective_country,
+            "itadConfigured": bool(itad_key),
+            "message": None,
+        }
+
+    async def get_discovery_queue(
+        self, access_token: str = "", country: str = "US", rebuild: bool = False
+    ) -> Dict[str, Any]:
+        with self._settings_lock:
+            settings = dict(self._settings)
+        effective_country = normalize_country(settings["country"], fallback=country or "US")
+        itad_key = settings["itadApiKey"]
+
+        token = str(access_token or "").strip()
+        if not token:
+            return {
+                "status": "auth_required",
+                "items": [],
+                "totalInQueue": 0,
+                "country": effective_country,
+                "itadConfigured": bool(itad_key),
+                "message": (
+                    "Steam client session token was not exposed in Gaming Mode. "
+                    "You can open Steam's Discovery Queue directly below."
+                ),
+            }
+
+        input_payload = json.dumps(
+            {
+                "queue_type": 0,
+                "country_code": effective_country,
+                "rebuild_queue": bool(rebuild),
+                "rebuild_queue_if_stale": True,
+            },
+            separators=(",", ":"),
+        )
+        url = (
+            "https://api.steampowered.com/IStoreService/GetDiscoveryQueue/v1/"
+            f"?access_token={urllib.parse.quote(token)}"
+            f"&input_json={urllib.parse.quote(input_payload)}"
+        )
+
+        try:
+            raw_queue = await asyncio.to_thread(self._http_get_json, url)
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403):
+                return {
+                    "status": "auth_required",
+                    "items": [],
+                    "totalInQueue": 0,
+                    "country": effective_country,
+                    "itadConfigured": bool(itad_key),
+                    "message": (
+                        "Steam rejected or expired the session token. "
+                        "Try opening Steam's Discovery Queue directly below."
+                    ),
+                }
+            return {
+                "status": "error",
+                "items": [],
+                "totalInQueue": 0,
+                "country": effective_country,
+                "itadConfigured": bool(itad_key),
+                "message": f"Failed to load Discovery Queue (HTTP {exc.code}).",
+            }
+        except Exception as exc:
+            return {
+                "status": "error",
+                "items": [],
+                "totalInQueue": 0,
+                "country": effective_country,
+                "itadConfigured": bool(itad_key),
+                "message": f"Failed to load Discovery Queue: {exc}",
+            }
+
+        app_ids = parse_discovery_queue_response(raw_queue)
+        items = await self._enrich_app_ids(app_ids, effective_country, settings)
+        return {
+            "status": "ok",
+            "items": items,
+            "totalInQueue": len(items),
             "country": effective_country,
             "itadConfigured": bool(itad_key),
             "message": None,

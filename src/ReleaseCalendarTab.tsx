@@ -3,6 +3,7 @@ import { DialogButtonPrimary, Focusable, NavEntryPositionPreferences } from "@de
 import { FaCalendarAlt, FaExternalLinkAlt, FaSteam, FaTag } from "react-icons/fa";
 import { openPersonalCalendarWeb, openSteamStorePage } from "./steamClient";
 import type { HltbDisplayMode, WishlistGame } from "./types";
+import { uiStateCache } from "./uiStateCache";
 import {
   chunkIntoRows,
   computeDealMetrics,
@@ -30,8 +31,16 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
   cardsPerRow,
   onOpenDetails,
 }) => {
-  const [scope, setScope] = useState<CalendarScope>("all");
-  const [deckOnly, setDeckOnly] = useState(false);
+  const [scope, setScope] = useState<CalendarScope>(() => uiStateCache.calendarScope);
+  const [deckOnly, setDeckOnly] = useState<boolean>(() => uiStateCache.calendarDeckOnly);
+
+  React.useEffect(() => {
+    uiStateCache.calendarScope = scope;
+  }, [scope]);
+
+  React.useEffect(() => {
+    uiStateCache.calendarDeckOnly = deckOnly;
+  }, [deckOnly]);
 
   const filteredGames = useMemo(
     () => (deckOnly ? games.filter((g) => g.deckCategory >= 2) : games),
