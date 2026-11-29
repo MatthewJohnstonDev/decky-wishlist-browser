@@ -508,6 +508,80 @@ class PluginEndToEndTest(unittest.TestCase):
         finally:
             asyncio.run(self.plugin.stop_key_setup_server())
 
+    def test_itad_shops_and_drm_filter(self):
+        cleaned = main.validate_settings(
+            {
+                "itadShops": [36, 61, "6", -1, 99999, 61],
+                "itadDrmFilter": "steam",
+            }
+        )
+        self.assertEqual(cleaned["itadShops"], [6, 36, 61])
+        self.assertEqual(cleaned["itadDrmFilter"], "steam")
+
+        invalid = main.validate_settings({"itadShops": "bad", "itadDrmFilter": "epic"})
+        self.assertEqual(invalid["itadShops"], [])
+        self.assertEqual(invalid["itadDrmFilter"], "all")
+
+        steam_key_offer = {"shopId": 6, "shopName": "Fanatical", "drm": ["Steam"]}
+        epic_key_offer = {"shopId": 6, "shopName": "Fanatical", "drm": ["Epic Games"]}
+        gog_offer = {"shopId": 35, "shopName": "GOG", "drm": ["DRM-Free"]}
+        self.assertTrue(main.matches_itad_drm_filter(steam_key_offer, "steam"))
+        self.assertFalse(main.matches_itad_drm_filter(epic_key_offer, "steam"))
+        self.assertFalse(main.matches_itad_drm_filter(gog_offer, "steam"))
+        self.assertTrue(main.matches_itad_drm_filter(gog_offer, "steam_gog"))
+
+        asyncio.run(
+            self.plugin.save_settings(
+                {"itadApiKey": "shop-key", "itadShops": [61, 6], "itadDrmFilter": "steam"}
+            )
+        )
+        requested_urls = []
+
+        def fake_post(url, _payload):
+            requested_urls.append(url)
+            if "/lookup/id/shop/61/v1" in url:
+                return {"app/504230": "gid-celeste"}
+            return [
+                {
+                    "id": "gid-celeste",
+                    "deals": [
+                        {
+                            "shop": {"id": 6, "name": "Fanatical"},
+                            "price": {"amountInt": 399, "currency": "USD"},
+                            "regular": {"amountInt": 1999, "currency": "USD"},
+                            "cut": 80,
+                            "drm": [{"name": "Epic Games"}],
+                        },
+                        {
+                            "shop": {"id": 61, "name": "Steam"},
+                            "price": {"amountInt": 499, "currency": "USD"},
+                            "regular": {"amountInt": 1999, "currency": "USD"},
+                            "cut": 75,
+                            "drm": [{"name": "Steam"}],
+                        },
+                    ],
+                }
+            ]
+
+        with mock.patch.object(self.plugin, "_http_post_json", side_effect=fake_post):
+            deals = asyncio.run(self.plugin.get_game_deals(504230, "US", ""))
+        self.assertTrue(any("shops=6%2C61" in u for u in requested_urls))
+        self.assertEqual(len(deals["deals"]), 1)
+        self.assertEqual(deals["deals"][0]["shopName"], "Steam")
+
+        with mock.patch.object(
+            self.plugin,
+            "_http_get_json",
+            return_value=[{"id": 99, "title": "Alpha Shop"}, {"id": 61, "title": "Steam"}],
+        ):
+            shops = asyncio.run(self.plugin.get_itad_shops("US"))
+        self.assertEqual([s["id"] for s in shops], [61, 99])
+
+        with mock.patch.object(self.plugin, "_http_get_json", side_effect=RuntimeError("offline")):
+            fallback_shops = asyncio.run(self.plugin.get_itad_shops("DE"))
+        self.assertGreaterEqual(len(fallback_shops), 6)
+        self.assertEqual(fallback_shops[0]["id"], 61)
+
 
 if __name__ == "__main__":
     unittest.main()

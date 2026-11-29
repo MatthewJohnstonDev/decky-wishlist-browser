@@ -9,7 +9,7 @@ Browse your Steam Wishlist in a native, controller-friendly Gaming Mode view wit
   - Filters: **On Sale**, **★ Historical Low**, **Deck Verified+**, **Under Max Price**, **Metacritic (`70+`–`90+`)**, **Steam Reviews (`70%+`–`95%+`)**, **HLTB Length** (`<10h`, `10–25h`, `25h+`), **Hide Coming Soon**, and on-screen keyboard **Search**.
   - Sorts: **Wishlist Priority**, **Biggest Discount**, **Price (Low → High)**, **Best vs Historical Low**, **Highest Rated**, **Highest Metacritic**, **Shortest to Beat (HLTB)**, **Recently Added**, and **Release Date**.
 - **HowLongToBeat Integration**: Automatically fetches and caches Main Story, Main + Extras, and Completionist playtimes in SQLite.
-- **IsThereAnyDeal Integration**: With an optional free ITAD API key, displays all-time historical lows, a **visual Price-Range Bar** (**All-Time Low → Now → Regular**), bundle counts, and live store-by-store offers (Steam, GOG, Fanatical, Humble, GMG, etc.) in the Game Detail modal.
+- **IsThereAnyDeal Integration**: With an optional free ITAD API key, displays all-time historical lows, a **visual Price-Range Bar** (**All-Time Low → Now → Regular**), bundle counts, and live store-by-store offers in the Game Detail modal — with configurable **ITAD Storefronts** and **Key / DRM Platform** filtering (`Steam Keys Only`, `Steam & GOG / DRM-Free`, or `All`) inside the QAM **Settings** sub-menu.
 - **Zero-Typing ITAD Key Setup**: Enter your ITAD API key via on-screen keyboard, scan a **QR code from your phone/PC** on the same Wi-Fi, or **import from a `.txt` file** on your Steam Deck.
 
 ## Installation

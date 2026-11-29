@@ -63,6 +63,8 @@ const DEFAULT_SETTINGS: WishlistSettings = {
   cardsPerRow: 3,
   maxPriceFilter: 20,
   defaultSort: "priority",
+  itadShops: [],
+  itadDrmFilter: "all",
 };
 
 const SORT_OPTIONS: { data: SortMode; label: string }[] = [

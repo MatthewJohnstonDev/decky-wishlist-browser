@@ -18,7 +18,6 @@ import {
   formatPrice,
   formatReviewCount,
   getDeckCompatInfo,
-  getMetacriticColor,
   getReviewColor,
 } from "./utils";
 
@@ -149,9 +148,6 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
   }, [game.appId, game.name, country]);
 
   const effectiveHltb = dealsResp?.hltb ?? game.hltb;
-  const effectiveMcScore =
-    dealsResp?.metacriticLoaded ? dealsResp.metacriticScore ?? null : game.metacriticScore;
-  const effectiveMcUrl = dealsResp?.metacriticUrl ?? game.metacriticUrl;
   const deckInfo = getDeckCompatInfo(game.deckCategory);
   const dealMetrics = computeDealMetrics(game);
   const lowest = game.itad?.lowest ?? null;
@@ -262,21 +258,6 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                   }}
                 >
                   {game.reviewPercent}% ({formatReviewCount(game.reviewCount)})
-                </span>
-              )}
-              {effectiveMcScore !== null && effectiveMcScore !== undefined && (
-                <span
-                  style={{
-                    backgroundColor: getMetacriticColor(effectiveMcScore),
-                    color: "#0b1117",
-                    fontWeight: 800,
-                    padding: "2px 6px",
-                    borderRadius: "4px",
-                    fontSize: "11px",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  MC {effectiveMcScore}
                 </span>
               )}
               {game.isComingSoon && (
@@ -500,8 +481,18 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                     key={`${offer.shopName}-${idx}`}
                     className="dwb-offer-row"
                     focusClassName="gpfocus"
-                    onActivate={() => offer.url && openWebUrl(offer.url)}
-                    onClick={() => offer.url && openWebUrl(offer.url)}
+                    onActivate={() => {
+                      if (offer.url) {
+                        closeModal?.();
+                        openWebUrl(offer.url);
+                      }
+                    }}
+                    onClick={() => {
+                      if (offer.url) {
+                        closeModal?.();
+                        openWebUrl(offer.url);
+                      }
+                    }}
                     style={{
                       display: "flex",
                       justifyContent: "space-between",
@@ -591,19 +582,20 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
             }}
             flow-children="horizontal"
           >
-            <DialogButton style={{ flex: "0.8 1 0" }} onClick={() => closeModal?.()}>
+            <DialogButton style={{ flex: "0.9 1 0" }} onClick={() => closeModal?.()}>
               Close
             </DialogButton>
-            {effectiveMcUrl && (
-              <DialogButton style={{ flex: "1 1 0" }} onClick={() => openWebUrl(effectiveMcUrl)}>
-                Metacritic
-              </DialogButton>
-            )}
-            <DialogButton style={{ flex: "0.85 1 0" }} onClick={() => openWebUrl(itadUrl)}>
+            <DialogButton
+              style={{ flex: "1 1 0" }}
+              onClick={() => {
+                closeModal?.();
+                openWebUrl(itadUrl);
+              }}
+            >
               ITAD
             </DialogButton>
             <DialogButtonPrimary
-              style={{ flex: "1.35 1 0" }}
+              style={{ flex: "1.4 1 0" }}
               onClick={() => {
                 closeModal?.();
                 openSteamStorePage(game.appId);

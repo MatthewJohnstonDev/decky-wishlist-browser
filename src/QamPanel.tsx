@@ -11,7 +11,6 @@ import {
   TextField,
   ToggleField,
 } from "@decky/ui";
-import { FaHeart } from "react-icons/fa";
 import { ItadSetupModal } from "./ItadSetupModal";
 import {
   detectCountryCode,
@@ -22,6 +21,8 @@ import {
   WISHLIST_ROUTE,
   type DiagnosticsResponse,
   type HltbDisplayMode,
+  type ItadDrmFilter,
+  type ItadShop,
   type WishlistResponse,
   type WishlistSettings,
 } from "./types";
@@ -35,6 +36,8 @@ const DEFAULT_SETTINGS: WishlistSettings = {
   cardsPerRow: 3,
   maxPriceFilter: 20,
   defaultSort: "priority",
+  itadShops: [],
+  itadDrmFilter: "all",
 };
 
 const HLTB_OPTIONS: { data: HltbDisplayMode; label: string }[] = [
@@ -59,6 +62,12 @@ const MAX_PRICE_OPTIONS = [
   { data: 50, label: "$50 / €50" },
 ];
 
+const ITAD_DRM_OPTIONS: { data: ItadDrmFilter; label: string }[] = [
+  { data: "all", label: "All Platforms / DRM" },
+  { data: "steam", label: "Steam Keys Only" },
+  { data: "steam_gog", label: "Steam & GOG / DRM-Free" },
+];
+
 const COUNTRY_OPTIONS = [
   { data: "AUTO", label: "Auto (From Steam)" },
   { data: "US", label: "United States (US)" },
@@ -72,11 +81,32 @@ const COUNTRY_OPTIONS = [
   { data: "PL", label: "Poland (PL)" },
 ];
 
+const FALLBACK_SHOPS: ItadShop[] = [
+  { id: 61, title: "Steam" },
+  { id: 6, title: "Fanatical" },
+  { id: 37, title: "Humble Store" },
+  { id: 36, title: "GreenManGaming" },
+  { id: 35, title: "GOG" },
+  { id: 16, title: "Epic Games Store" },
+  { id: 27, title: "Gamesplanet" },
+  { id: 24, title: "GamersGate" },
+  { id: 42, title: "IndieGala" },
+  { id: 48, title: "Microsoft Store" },
+  { id: 62, title: "Ubisoft Store" },
+  { id: 52, title: "EA App" },
+];
+
+const STEAM_KEY_RETAILER_IDS = [61, 6, 37, 36, 27, 24, 42];
+const INITIAL_SUBSET_SHOP_IDS = [61, 6, 37, 36, 35, 27];
+
 export const QamPanel: React.FC = () => {
+  const [view, setView] = useState<"main" | "settings" | "itad_shops">("main");
   const [settings, setSettings] = useState<WishlistSettings>(DEFAULT_SETTINGS);
   const [diag, setDiag] = useState<DiagnosticsResponse | null>(null);
   const [itadDraft, setItadDraft] = useState("");
   const [steamIdDraft, setSteamIdDraft] = useState("");
+  const [shops, setShops] = useState<ItadShop[]>(FALLBACK_SHOPS);
+  const [shopsLoading, setShopsLoading] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const detectedSteamId = detectCurrentSteamId();
@@ -121,7 +151,7 @@ export const QamPanel: React.FC = () => {
     try {
       Navigation.CloseSideMenus();
     } catch {
-      // Ignore
+      // Ignore if unavailable outside Gaming Mode
     }
     Navigation.Navigate(WISHLIST_ROUTE);
   };
@@ -129,12 +159,14 @@ export const QamPanel: React.FC = () => {
   const handleRefreshWishlist = async () => {
     setBusy(true);
     try {
-      const country = await detectCountryCode();
+      const steamId = settings.steamIdOverride || detectedSteamId;
+      const effectiveCountry =
+        settings.country === "AUTO" ? await detectCountryCode() : settings.country;
       const clientIds = readClientWishlistAppIds();
       const res = await call<[string, string, number[], boolean], WishlistResponse>(
         "get_wishlist",
-        detectedSteamId,
-        country,
+        steamId,
+        effectiveCountry,
         clientIds,
         true
       );
@@ -220,6 +252,50 @@ export const QamPanel: React.FC = () => {
     }
   };
 
+  const handleOpenItadShops = async () => {
+    setView("itad_shops");
+    setShopsLoading(true);
+    try {
+      const effectiveCountry =
+        settings.country === "AUTO" ? await detectCountryCode() : settings.country;
+      const list = await call<[string], ItadShop[]>("get_itad_shops", effectiveCountry);
+      if (Array.isArray(list) && list.length > 0) {
+        setShops(list);
+      }
+    } catch {
+      // Keep fallback shops list
+    } finally {
+      setShopsLoading(false);
+    }
+  };
+
+  const handleToggleShop = (shopId: number, checked: boolean) => {
+    if (settings.itadShops.length === 0) {
+      if (!checked) {
+        const next = shops.map((s) => s.id).filter((id) => id !== shopId);
+        updateSettings({
+          itadShops: next.length > 0 ? next : INITIAL_SUBSET_SHOP_IDS.filter((id) => id !== shopId),
+        });
+      }
+      return;
+    }
+
+    if (checked) {
+      const next = Array.from(new Set([...settings.itadShops, shopId])).sort((a, b) => a - b);
+      updateSettings({ itadShops: next });
+      return;
+    }
+
+    const next = settings.itadShops.filter((id) => id !== shopId);
+    if (next.length === 0) {
+      toaster.toast({
+        title: "Wishlist Browser",
+        body: "No storefronts left selected; reverted to All Storefronts.",
+      });
+    }
+    updateSettings({ itadShops: next });
+  };
+
   const handleClearCache = async () => {
     setBusy(true);
     try {
@@ -251,10 +327,238 @@ export const QamPanel: React.FC = () => {
     }
   };
 
+  const itadShopSummary =
+    settings.itadShops.length === 0
+      ? "All Storefronts"
+      : `${settings.itadShops.length} Storefront${settings.itadShops.length === 1 ? "" : "s"}`;
+
+  if (view === "itad_shops") {
+    const allEnabled = settings.itadShops.length === 0;
+    return (
+      <div>
+        <PanelSection title="ITAD Storefronts">
+          <PanelSectionRow>
+            <ButtonItem layout="below" onClick={() => setView("settings")}>
+              ← Back to Settings
+            </ButtonItem>
+          </PanelSectionRow>
+
+          <PanelSectionRow>
+            <ToggleField
+              label="All ITAD Storefronts"
+              description="Query every digital storefront tracked by IsThereAnyDeal."
+              checked={allEnabled}
+              onChange={(checked) => {
+                updateSettings({
+                  itadShops: checked ? [] : INITIAL_SUBSET_SHOP_IDS,
+                });
+              }}
+            />
+          </PanelSectionRow>
+
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              onClick={() => updateSettings({ itadShops: STEAM_KEY_RETAILER_IDS })}
+            >
+              Preset: Steam Key Retailers Only
+            </ButtonItem>
+          </PanelSectionRow>
+        </PanelSection>
+
+        <PanelSection title={shopsLoading ? "Loading Storefronts..." : "Individual Storefronts"}>
+          {shops.map((shop) => (
+            <PanelSectionRow key={shop.id}>
+              <ToggleField
+                label={shop.title}
+                checked={allEnabled || settings.itadShops.includes(shop.id)}
+                onChange={(checked) => handleToggleShop(shop.id, checked)}
+              />
+            </PanelSectionRow>
+          ))}
+        </PanelSection>
+      </div>
+    );
+  }
+
+  if (view === "settings") {
+    return (
+      <div>
+        <PanelSection title="Wishlist Browser Settings">
+          <PanelSectionRow>
+            <ButtonItem layout="below" onClick={() => setView("main")}>
+              ← Back
+            </ButtonItem>
+          </PanelSectionRow>
+        </PanelSection>
+
+        {/* Section: HLTB & ITAD Integrations */}
+        <PanelSection title="HLTB & IsThereAnyDeal">
+          <PanelSectionRow>
+            <TextField
+              label="IsThereAnyDeal API Key"
+              description="Free key at isthereanydeal.com/dev/app/ for Historical Lows & multi-store prices."
+              value={itadDraft}
+              bIsPassword
+              bShowClearAction
+              onChange={(e) => setItadDraft(e.target.value)}
+            />
+          </PanelSectionRow>
+
+          <PanelSectionRow>
+            <ButtonItem layout="below" disabled={busy} onClick={handleTestItadKey}>
+              Save & Test ITAD Key
+            </ButtonItem>
+          </PanelSectionRow>
+
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              disabled={busy}
+              description="Open a QR link from your phone or PC on the same Wi-Fi to paste the key."
+              onClick={handleOpenQrSetup}
+            >
+              Setup ITAD Key from Phone / PC (QR)
+            </ButtonItem>
+          </PanelSectionRow>
+
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              disabled={busy}
+              description="Pick a .txt file (e.g. itad-key.txt in /home/deck/Downloads) containing your key."
+              onClick={handleImportKeyFromFile}
+            >
+              Import ITAD Key from .txt File
+            </ButtonItem>
+          </PanelSectionRow>
+
+          <PanelSectionRow>
+            <DropdownItem
+              label="ITAD Key / DRM Platform"
+              layout="below"
+              childrenContainerWidth="max"
+              rgOptions={ITAD_DRM_OPTIONS}
+              selectedOption={settings.itadDrmFilter}
+              onChange={(opt) =>
+                opt?.data && updateSettings({ itadDrmFilter: opt.data as ItadDrmFilter })
+              }
+            />
+          </PanelSectionRow>
+
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              description={`Active: ${itadShopSummary}. Choose which storefronts ITAD quotes come from.`}
+              onClick={handleOpenItadShops}
+            >
+              ITAD Storefronts ({itadShopSummary})
+            </ButtonItem>
+          </PanelSectionRow>
+
+          <PanelSectionRow>
+            <DropdownItem
+              label="HLTB Card Display"
+              layout="below"
+              childrenContainerWidth="max"
+              rgOptions={HLTB_OPTIONS}
+              selectedOption={settings.hltbDisplay}
+              onChange={(opt) =>
+                opt?.data && updateSettings({ hltbDisplay: opt.data as HltbDisplayMode })
+              }
+            />
+          </PanelSectionRow>
+
+          <PanelSectionRow>
+            <ToggleField
+              label="Auto-Fetch HLTB Times"
+              description="Fetch HowLongToBeat times lazily for visible wishlist cards."
+              checked={settings.autoFetchHltb}
+              onChange={(val) => updateSettings({ autoFetchHltb: val })}
+            />
+          </PanelSectionRow>
+        </PanelSection>
+
+        {/* Section: Layout & Account */}
+        <PanelSection title="Display & Account">
+          <PanelSectionRow>
+            <DropdownItem
+              label="Cards Per Row"
+              layout="below"
+              childrenContainerWidth="max"
+              rgOptions={CARDS_PER_ROW_OPTIONS}
+              selectedOption={settings.cardsPerRow}
+              onChange={(opt) => opt?.data && updateSettings({ cardsPerRow: Number(opt.data) })}
+            />
+          </PanelSectionRow>
+
+          <PanelSectionRow>
+            <DropdownItem
+              label="Max Price Quick Filter"
+              layout="below"
+              childrenContainerWidth="max"
+              rgOptions={MAX_PRICE_OPTIONS}
+              selectedOption={settings.maxPriceFilter}
+              onChange={(opt) =>
+                opt?.data && updateSettings({ maxPriceFilter: Number(opt.data) })
+              }
+            />
+          </PanelSectionRow>
+
+          <PanelSectionRow>
+            <DropdownItem
+              label="Store Country"
+              layout="below"
+              childrenContainerWidth="max"
+              rgOptions={COUNTRY_OPTIONS}
+              selectedOption={settings.country}
+              onChange={(opt) => opt?.data && updateSettings({ country: String(opt.data) })}
+            />
+          </PanelSectionRow>
+
+          <PanelSectionRow>
+            <TextField
+              label="SteamID64 Override (Optional)"
+              description="Leave blank to use your currently signed-in Steam account."
+              value={steamIdDraft}
+              bShowClearAction
+              onChange={(e) => setSteamIdDraft(e.target.value)}
+            />
+          </PanelSectionRow>
+
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              disabled={busy}
+              onClick={() => updateSettings({ steamIdOverride: steamIdDraft.trim() })}
+            >
+              Save SteamID Override
+            </ButtonItem>
+          </PanelSectionRow>
+        </PanelSection>
+
+        {/* Section: Maintenance */}
+        <PanelSection title="Maintenance">
+          <PanelSectionRow>
+            <ButtonItem layout="below" disabled={busy} onClick={handleClearCache}>
+              Clear Cached Store, ITAD & HLTB Data
+            </ButtonItem>
+          </PanelSectionRow>
+
+          <PanelSectionRow>
+            <ButtonItem layout="below" disabled={busy} onClick={handleResetSettings}>
+              Reset Settings to Defaults
+            </ButtonItem>
+          </PanelSectionRow>
+        </PanelSection>
+      </div>
+    );
+  }
+
   return (
     <div>
-      {/* Section 1: Launch & Status (status kept ABOVE buttons so controller never skips it) */}
-      <PanelSection title="Wishlist Browser">
+      {/* Quick Actions */}
+      <PanelSection title="Quick Actions">
         <PanelSectionRow>
           <Field
             label="Status"
@@ -262,9 +566,10 @@ export const QamPanel: React.FC = () => {
             description={
               <span style={{ display: "block", lineHeight: 1.35 }}>
                 SteamID: {settings.steamIdOverride || detectedSteamId || "Not detected"} · ITAD:{" "}
-                {settings.itadApiKey ? "Key Configured" : "No Key (Steam-only)"} · Cached:{" "}
+                {settings.itadApiKey ? `Key Set (${itadShopSummary})` : "No Key (Steam-only)"} ·
+                Cached:{" "}
                 {diag
-                  ? `${diag.storeCachedCount} store / ${diag.hltbCachedCount} HLTB / ${diag.metacriticCachedCount ?? 0} MC`
+                  ? `${diag.storeCachedCount} store / ${diag.hltbCachedCount} HLTB`
                   : "..."}
               </span>
             }
@@ -273,9 +578,7 @@ export const QamPanel: React.FC = () => {
 
         <PanelSectionRow>
           <ButtonItem layout="below" onClick={handleOpenWishlist}>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
-              <FaHeart /> Open Wishlist Browser
-            </span>
+            Open Wishlist Browser
           </ButtonItem>
         </PanelSectionRow>
 
@@ -284,141 +587,10 @@ export const QamPanel: React.FC = () => {
             {busy ? "Working..." : "Refresh Wishlist Now"}
           </ButtonItem>
         </PanelSectionRow>
-      </PanelSection>
-
-      {/* Section 2: HLTB & ITAD Integrations */}
-      <PanelSection title="HLTB & IsThereAnyDeal">
-        <PanelSectionRow>
-          <TextField
-            label="IsThereAnyDeal API Key"
-            description="Free key at isthereanydeal.com/dev/app/ for Historical Lows & multi-store prices."
-            value={itadDraft}
-            bIsPassword
-            bShowClearAction
-            onChange={(e) => setItadDraft(e.target.value)}
-          />
-        </PanelSectionRow>
 
         <PanelSectionRow>
-          <ButtonItem layout="below" disabled={busy} onClick={handleTestItadKey}>
-            Save & Test ITAD Key
-          </ButtonItem>
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <ButtonItem
-            layout="below"
-            disabled={busy}
-            description="Open a QR link from your phone or PC on the same Wi-Fi to paste the key."
-            onClick={handleOpenQrSetup}
-          >
-            Setup ITAD Key from Phone / PC (QR)
-          </ButtonItem>
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <ButtonItem
-            layout="below"
-            disabled={busy}
-            description="Pick a .txt file (e.g. itad-key.txt in /home/deck/Downloads) containing your key."
-            onClick={handleImportKeyFromFile}
-          >
-            Import ITAD Key from .txt File
-          </ButtonItem>
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <DropdownItem
-            label="HLTB Card Display"
-            layout="below"
-            childrenContainerWidth="max"
-            rgOptions={HLTB_OPTIONS}
-            selectedOption={settings.hltbDisplay}
-            onChange={(opt) =>
-              opt?.data && updateSettings({ hltbDisplay: opt.data as HltbDisplayMode })
-            }
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <ToggleField
-            label="Auto-Fetch HLTB Times"
-            description="Fetch HowLongToBeat times lazily for visible wishlist cards."
-            checked={settings.autoFetchHltb}
-            onChange={(val) => updateSettings({ autoFetchHltb: val })}
-          />
-        </PanelSectionRow>
-      </PanelSection>
-
-      {/* Section 3: Layout & Account */}
-      <PanelSection title="Display & Account">
-        <PanelSectionRow>
-          <DropdownItem
-            label="Cards Per Row"
-            layout="below"
-            childrenContainerWidth="max"
-            rgOptions={CARDS_PER_ROW_OPTIONS}
-            selectedOption={settings.cardsPerRow}
-            onChange={(opt) => opt?.data && updateSettings({ cardsPerRow: Number(opt.data) })}
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <DropdownItem
-            label="Max Price Quick Filter"
-            layout="below"
-            childrenContainerWidth="max"
-            rgOptions={MAX_PRICE_OPTIONS}
-            selectedOption={settings.maxPriceFilter}
-            onChange={(opt) =>
-              opt?.data && updateSettings({ maxPriceFilter: Number(opt.data) })
-            }
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <DropdownItem
-            label="Store Country"
-            layout="below"
-            childrenContainerWidth="max"
-            rgOptions={COUNTRY_OPTIONS}
-            selectedOption={settings.country}
-            onChange={(opt) => opt?.data && updateSettings({ country: String(opt.data) })}
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <TextField
-            label="SteamID64 Override (Optional)"
-            description="Leave blank to use your currently signed-in Steam account."
-            value={steamIdDraft}
-            bShowClearAction
-            onChange={(e) => setSteamIdDraft(e.target.value)}
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <ButtonItem
-            layout="below"
-            disabled={busy}
-            onClick={() => updateSettings({ steamIdOverride: steamIdDraft.trim() })}
-          >
-            Save SteamID Override
-          </ButtonItem>
-        </PanelSectionRow>
-      </PanelSection>
-
-      {/* Section 4: Maintenance */}
-      <PanelSection title="Maintenance">
-        <PanelSectionRow>
-          <ButtonItem layout="below" disabled={busy} onClick={handleClearCache}>
-            Clear Cached Store, ITAD & HLTB Data
-          </ButtonItem>
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <ButtonItem layout="below" disabled={busy} onClick={handleResetSettings}>
-            Reset Settings to Defaults
+          <ButtonItem layout="below" onClick={() => setView("settings")}>
+            Settings
           </ButtonItem>
         </PanelSectionRow>
       </PanelSection>

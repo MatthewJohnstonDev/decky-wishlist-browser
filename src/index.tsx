@@ -11,15 +11,7 @@ export default definePlugin(() => {
 
   return {
     name: "Wishlist Browser",
-    titleView: (
-      <div
-        className={staticClasses.Title}
-        style={{ display: "flex", alignItems: "center", gap: "8px" }}
-      >
-        <FaHeart color="#66c0f4" />
-        <span>Wishlist Browser</span>
-      </div>
-    ),
+    titleView: <div className={staticClasses.Title}>Wishlist Browser</div>,
     content: <QamPanel />,
     icon: <FaHeart />,
     onDismount() {

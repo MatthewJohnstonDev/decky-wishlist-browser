@@ -24,6 +24,7 @@ STORE_CACHE_TTL_SECONDS = 30 * 60          # 30 minutes
 ITAD_ID_CACHE_TTL_SECONDS = 30 * 24 * 3600 # 30 days
 ITAD_MISS_TTL_SECONDS = 24 * 3600          # 24 hours
 ITAD_OVERVIEW_TTL_SECONDS = 60 * 60        # 60 minutes
+ITAD_SHOPS_TTL_SECONDS = 24 * 3600         # 24 hours
 HLTB_CACHE_TTL_SECONDS = 14 * 24 * 3600    # 14 days
 HLTB_ERROR_TTL_SECONDS = 6 * 3600          # 6 hours
 METACRITIC_CACHE_TTL_SECONDS = 14 * 24 * 3600  # 14 days
@@ -36,6 +37,7 @@ HLTB_SCHEMA_VERSION = 2
 
 ALLOWED_HLTB_MODES = ("off", "main", "main_extra", "completionist", "all")
 ALLOWED_MAX_PRICES = (10, 15, 20, 30, 50)
+ALLOWED_ITAD_DRM_FILTERS = ("all", "steam", "steam_gog")
 ALLOWED_SORTS = (
     "priority",
     "discount",
@@ -48,6 +50,22 @@ ALLOWED_SORTS = (
     "release_date",
 )
 
+POPULAR_ITAD_SHOP_IDS = (61, 6, 37, 36, 35, 16, 27, 24, 42, 48, 62, 52)
+DEFAULT_ITAD_SHOPS: List[Dict[str, Any]] = [
+    {"id": 61, "title": "Steam"},
+    {"id": 6, "title": "Fanatical"},
+    {"id": 37, "title": "Humble Store"},
+    {"id": 36, "title": "GreenManGaming"},
+    {"id": 35, "title": "GOG"},
+    {"id": 16, "title": "Epic Games Store"},
+    {"id": 27, "title": "Gamesplanet"},
+    {"id": 24, "title": "GamersGate"},
+    {"id": 42, "title": "IndieGala"},
+    {"id": 48, "title": "Microsoft Store"},
+    {"id": 62, "title": "Ubisoft Store"},
+    {"id": 52, "title": "EA App"},
+]
+
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "itadApiKey": "",
     "country": "AUTO",
@@ -57,6 +75,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "cardsPerRow": 3,
     "maxPriceFilter": 20,
     "defaultSort": "priority",
+    "itadShops": [],
+    "itadDrmFilter": "all",
 }
 
 BLOCK_TAG_RE = re.compile(r"<(?:br\s*/?|/?(?:p|div|li|ul|ol|h[1-6]|tr)[^>]*)>", re.IGNORECASE)
@@ -171,6 +191,38 @@ def normalize_country(country: Optional[str], fallback: str = "US") -> str:
     return fb
 
 
+def matches_itad_drm_filter(offer: Optional[Dict[str, Any]], drm_filter: str) -> bool:
+    """Return True if an ITAD price offer satisfies the configured key/DRM filter."""
+    if drm_filter == "all":
+        return True
+    if not isinstance(offer, dict):
+        return False
+
+    shop_id = _to_int(offer.get("shopId"))
+    drm_list = [str(d).lower() for d in (offer.get("drm") or []) if d]
+
+    if drm_filter == "steam":
+        return shop_id == 61 or any("steam" in d for d in drm_list)
+
+    if drm_filter == "steam_gog":
+        return shop_id in (61, 35) or any(
+            ("steam" in d or "gog" in d or "drm free" in d or "drm-free" in d)
+            for d in drm_list
+        )
+
+    return True
+
+
+def build_itad_cache_scope(country: str, shops: Optional[List[int]], drm_filter: str) -> str:
+    """Build SQLite overview cache key encoding country, selected ITAD shops, and DRM filter."""
+    clean_shops = sorted({int(s) for s in (shops or []) if isinstance(s, int) and s > 0})
+    clean_drm = drm_filter if drm_filter in ALLOWED_ITAD_DRM_FILTERS else "all"
+    if not clean_shops and clean_drm == "all":
+        return country
+    shops_str = ",".join(str(s) for s in clean_shops)
+    return f"{country}|s:{shops_str}|d:{clean_drm}"
+
+
 def validate_settings(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """Sanitize and clamp persisted settings against DEFAULT_SETTINGS."""
     merged = dict(DEFAULT_SETTINGS)
@@ -201,6 +253,19 @@ def validate_settings(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     if default_sort not in ALLOWED_SORTS:
         default_sort = "priority"
 
+    raw_shops = merged.get("itadShops")
+    clean_shop_set = set()
+    if isinstance(raw_shops, list):
+        for entry in raw_shops:
+            sid = _to_int(entry)
+            if sid is not None and 1 <= sid <= 9999:
+                clean_shop_set.add(sid)
+    clean_shops = sorted(clean_shop_set)[:100]
+
+    drm_filter = str(merged.get("itadDrmFilter") or "all").strip().lower()
+    if drm_filter not in ALLOWED_ITAD_DRM_FILTERS:
+        drm_filter = "all"
+
     return {
         "itadApiKey": itad_key,
         "country": country,
@@ -210,6 +275,8 @@ def validate_settings(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "cardsPerRow": cards_per_row,
         "maxPriceFilter": max_price,
         "defaultSort": default_sort,
+        "itadShops": clean_shops,
+        "itadDrmFilter": drm_filter,
     }
 
 
@@ -612,6 +679,7 @@ class Plugin:
         self._ssl_ctx = _build_ssl_context()
         self._hltb_config: Optional[Tuple[str, Optional[str], float]] = None
         self._hltb_token: Optional[Tuple[str, Optional[str], Optional[Any], float]] = None
+        self._itad_shops_cache: Dict[str, Tuple[List[Dict[str, Any]], float]] = {}
         self._hltb_rate_limit_until = 0.0
         self._steam_rate_limit_until = 0.0
         self._last_error: Optional[str] = None
@@ -1161,7 +1229,13 @@ class Plugin:
         return resolved
 
     def _fetch_itad_overview_sync(
-        self, app_to_itad: Dict[int, Optional[str]], country: str, api_key: str, force_refresh: bool
+        self,
+        app_to_itad: Dict[int, Optional[str]],
+        country: str,
+        api_key: str,
+        force_refresh: bool,
+        shops: Optional[List[int]] = None,
+        drm_filter: str = "all",
     ) -> Tuple[Dict[int, Dict[str, Any]], Optional[str]]:
         if not api_key:
             return {}, None
@@ -1170,10 +1244,13 @@ class Plugin:
         if not valid_pairs:
             return {}, None
 
+        clean_shops = sorted({int(s) for s in (shops or []) if isinstance(s, int) and s > 0})
+        cache_scope = build_itad_cache_scope(country, clean_shops, drm_filter)
+
         cached = (
             {}
             if force_refresh
-            else self._read_itad_overview_cache([aid for aid, _ in valid_pairs], country)
+            else self._read_itad_overview_cache([aid for aid, _ in valid_pairs], cache_scope)
         )
         results = dict(cached)
         missing_pairs = [(aid, gid) for aid, gid in valid_pairs if aid not in cached]
@@ -1183,15 +1260,24 @@ class Plugin:
         for idx in range(0, len(missing_pairs), 200):
             chunk = missing_pairs[idx : idx + 200]
             gids = [gid for _, gid in chunk if gid]
+            shops_qs = (
+                f"&shops={urllib.parse.quote(','.join(str(s) for s in clean_shops))}"
+                if clean_shops
+                else ""
+            )
             url = (
                 "https://api.isthereanydeal.com/games/overview/v2"
-                f"?country={urllib.parse.quote(country)}&key={urllib.parse.quote(api_key)}"
+                f"?country={urllib.parse.quote(country)}{shops_qs}&key={urllib.parse.quote(api_key)}"
             )
             try:
                 resp = self._http_post_json(url, gids)
                 chunk_parsed: Dict[int, Dict[str, Any]] = {}
                 for raw_entry in (resp.get("prices") or []) if isinstance(resp, dict) else []:
                     parsed = parse_itad_overview_item(raw_entry)
+                    if drm_filter != "all" and not matches_itad_drm_filter(
+                        parsed.get("current"), drm_filter
+                    ):
+                        parsed["current"] = None
                     gid = parsed.get("itadId")
                     if gid and gid in itad_to_app:
                         aid = itad_to_app[gid]
@@ -1209,7 +1295,7 @@ class Plugin:
                         }
                         chunk_parsed[aid] = empty_entry
                         results[aid] = empty_entry
-                self._write_itad_overview_cache(chunk_parsed, country)
+                self._write_itad_overview_cache(chunk_parsed, cache_scope)
             except urllib.error.HTTPError as exc:
                 if exc.code in (401, 403):
                     itad_error = "Invalid IsThereAnyDeal API key (HTTP 401/403)."
@@ -1477,6 +1563,9 @@ class Plugin:
             )
             store_map.update(fetched_store)
 
+        itad_shops = settings.get("itadShops") or []
+        itad_drm_filter = str(settings.get("itadDrmFilter") or "all")
+
         # 3. Map AppIDs -> ITAD UUIDs (keyless) & optionally fetch ITAD Overview (keyed)
         itad_id_map: Dict[int, Optional[str]] = {}
         itad_overview_map: Dict[int, Dict[str, Any]] = {}
@@ -1490,6 +1579,8 @@ class Plugin:
                     effective_country,
                     itad_key,
                     force_refresh,
+                    itad_shops,
+                    itad_drm_filter,
                 )
         except Exception as exc:
             itad_error = f"ITAD integration warning: {exc}"
@@ -1665,6 +1756,9 @@ class Plugin:
             settings = dict(self._settings)
         effective_country = normalize_country(settings["country"], fallback=country or "US")
         itad_key = settings["itadApiKey"]
+        itad_shops = sorted({int(s) for s in (settings.get("itadShops") or []) if isinstance(s, int) and s > 0})
+        drm_filter = str(settings.get("itadDrmFilter") or "all")
+        cache_scope = build_itad_cache_scope(effective_country, itad_shops, drm_filter)
 
         itad_id: Optional[str] = None
         itad_url: Optional[str] = None
@@ -1675,19 +1769,26 @@ class Plugin:
             id_map = await asyncio.to_thread(self._lookup_itad_ids_sync, [aid])
             itad_id = id_map.get(aid)
             cached_ov = await asyncio.to_thread(
-                self._read_itad_overview_cache, [aid], effective_country
+                self._read_itad_overview_cache, [aid], cache_scope
             )
             if aid in cached_ov:
                 itad_url = cached_ov[aid].get("itadUrl")
 
         if itad_key and itad_id:
+            shops_qs = (
+                f"&shops={urllib.parse.quote(','.join(str(s) for s in itad_shops))}"
+                if itad_shops
+                else ""
+            )
             url = (
                 "https://api.isthereanydeal.com/games/prices/v3"
-                f"?country={urllib.parse.quote(effective_country)}&key={urllib.parse.quote(itad_key)}"
+                f"?country={urllib.parse.quote(effective_country)}{shops_qs}&key={urllib.parse.quote(itad_key)}"
             )
             try:
                 raw_prices = await asyncio.to_thread(self._http_post_json, url, [itad_id])
                 deals = parse_itad_prices_response(raw_prices)
+                if drm_filter != "all":
+                    deals = [d for d in deals if matches_itad_drm_filter(d, drm_filter)]
             except urllib.error.HTTPError as exc:
                 if exc.code in (401, 403):
                     itad_error = "Invalid IsThereAnyDeal API key (HTTP 401/403)."
@@ -1721,6 +1822,43 @@ class Plugin:
             "itadConfigured": bool(itad_key),
             "itadError": itad_error,
         }
+
+    async def get_itad_shops(self, country: str = "US") -> List[Dict[str, Any]]:
+        effective_country = normalize_country(country, fallback="US")
+        now = time.time()
+        cached = self._itad_shops_cache.get(effective_country)
+        if cached is not None and (now - cached[1]) < ITAD_SHOPS_TTL_SECONDS:
+            return [dict(s) for s in cached[0]]
+
+        url = f"https://api.isthereanydeal.com/service/shops/v1?country={urllib.parse.quote(effective_country)}"
+        try:
+            raw = await asyncio.to_thread(self._http_get_json, url)
+            parsed: List[Dict[str, Any]] = []
+            seen_ids = set()
+            if isinstance(raw, list):
+                for entry in raw:
+                    if not isinstance(entry, dict):
+                        continue
+                    sid = _to_int(entry.get("id"))
+                    title = str(entry.get("title") or "").strip()
+                    if sid and sid > 0 and title and sid not in seen_ids:
+                        seen_ids.add(sid)
+                        parsed.append({"id": sid, "title": title})
+            if parsed:
+                priority_map = {sid: idx for idx, sid in enumerate(POPULAR_ITAD_SHOP_IDS)}
+                parsed.sort(
+                    key=lambda item: (
+                        0 if item["id"] in priority_map else 1,
+                        priority_map.get(item["id"], 999),
+                        item["title"].lower(),
+                    )
+                )
+                self._itad_shops_cache[effective_country] = (parsed, now)
+                return [dict(s) for s in parsed]
+        except Exception as exc:
+            decky.logger.info(f"ITAD shops fetch failed, using defaults: {exc}")
+
+        return [dict(s) for s in DEFAULT_ITAD_SHOPS]
 
     async def test_itad_key(self, api_key: str = "") -> Dict[str, Any]:
         key_to_test = str(api_key or "").strip()

@@ -15,6 +15,13 @@ export type SortMode =
 
 export type LengthFilter = "any" | "short" | "medium" | "long";
 
+export type ItadDrmFilter = "all" | "steam" | "steam_gog";
+
+export interface ItadShop {
+  id: number;
+  title: string;
+}
+
 export interface WishlistSettings {
   itadApiKey: string;
   country: string;
@@ -24,6 +31,8 @@ export interface WishlistSettings {
   cardsPerRow: number;
   maxPriceFilter: number;
   defaultSort: SortMode;
+  itadShops: number[];
+  itadDrmFilter: ItadDrmFilter;
 }
 
 export interface HltbData {
