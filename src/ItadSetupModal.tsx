@@ -80,7 +80,7 @@ export const ItadSetupModal: React.FC<ItadSetupModalProps> = ({
       const qr = qrcode(0, "M");
       qr.addData(status.url);
       qr.make();
-      return qr.createSvgTag(4, 2);
+      return qr.createSvgTag(3, 2);
     } catch {
       return null;
     }
@@ -93,9 +93,20 @@ export const ItadSetupModal: React.FC<ItadSetupModalProps> = ({
 
   return (
     <ModalRoot closeModal={handleClose} onCancel={handleClose}>
-      <div style={{ minWidth: "420px", maxWidth: "560px" }}>
+      <div
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          width: "100%",
+          maxWidth: "520px",
+          maxHeight: "min(560px, calc(100vh - 190px))",
+          overflow: "hidden",
+          boxSizing: "border-box",
+        }}
+      >
         <div
           style={{
+            flexShrink: 0,
             fontSize: "18px",
             fontWeight: 700,
             color: "#ffffff",
@@ -105,7 +116,7 @@ export const ItadSetupModal: React.FC<ItadSetupModalProps> = ({
           ITAD API Key — Phone / PC Setup
         </div>
 
-        <DialogBody>
+        <DialogBody style={{ flex: "1 1 auto", minHeight: 0, overflowY: "auto" }}>
           {loading ? (
             <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "18px 0" }}>
               <Spinner />

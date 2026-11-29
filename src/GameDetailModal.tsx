@@ -33,6 +33,62 @@ interface GameDetailModalProps {
   closeModal?: () => void;
 }
 
+const MODAL_CSS = `
+.dwb-detail-modal {
+  width: min(760px, calc(100vw - 80px)) !important;
+  max-width: min(760px, calc(100vw - 80px)) !important;
+  max-height: calc(100vh - 96px) !important;
+  padding: 16px 20px !important;
+  box-sizing: border-box !important;
+  overflow: hidden !important;
+}
+.dwb-detail-modal [class*="DialogContent_InnerWidth"] {
+  max-width: 100% !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+}
+.dwb-modal-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 100%;
+  max-height: min(560px, calc(100vh - 190px));
+  min-height: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+.dwb-modal-scroll {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  padding: 0 4px 4px 0 !important;
+  box-sizing: border-box !important;
+}
+.dwb-modal-footer {
+  flex-shrink: 0 !important;
+  margin-top: 10px !important;
+  padding-top: 10px !important;
+  border-top: 1px solid rgba(255,255,255,0.08);
+}
+.dwb-modal-actions button {
+  width: auto !important;
+  min-width: 0 !important;
+  margin: 0 !important;
+  padding: 8px 10px !important;
+  font-size: 13px !important;
+  line-height: 1.2 !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  box-sizing: border-box !important;
+}
+.dwb-offer-row.gpfocus {
+  outline: 2px solid #ffffff;
+  background: rgba(102, 192, 244, 0.2) !important;
+}
+`;
+
 function formatShortDate(isoOrEpoch: string | number | null | undefined): string {
   if (!isoOrEpoch) return "";
   try {
@@ -99,8 +155,10 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
   const deckInfo = getDeckCompatInfo(game.deckCategory);
   const dealMetrics = computeDealMetrics(game);
   const lowest = game.itad?.lowest ?? null;
-  const itadUrl = dealsResp?.itadUrl || game.itad?.itadUrl || `https://isthereanydeal.com/steam/app/${game.appId}/`;
-  const rangeCurrentCents = dealsResp?.deals?.[0]?.priceCents ?? game.itad?.current?.priceCents ?? game.priceCents;
+  const itadUrl =
+    dealsResp?.itadUrl || game.itad?.itadUrl || `https://isthereanydeal.com/steam/app/${game.appId}/`;
+  const rangeCurrentCents =
+    dealsResp?.deals?.[0]?.priceCents ?? game.itad?.current?.priceCents ?? game.priceCents;
   const rangeRegularCents =
     lowest?.regularCents ?? dealsResp?.deals?.[0]?.regularCents ?? game.originalPriceCents;
   const priceRange = computePriceRangeMetrics(
@@ -112,80 +170,98 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
     lowest?.currency ?? dealsResp?.deals?.[0]?.currency ?? game.itad?.current?.currency ?? country;
 
   return (
-    <ModalRoot closeModal={closeModal} onCancel={closeModal} bAllowFullSize>
-      <div
-        style={{
-          maxWidth: "720px",
-          width: "100%",
-          maxHeight: "calc(100vh - 110px)",
-          overflowY: "auto",
-          paddingRight: "4px",
-        }}
-      >
-        {/* Header Hero */}
+    <ModalRoot
+      closeModal={closeModal}
+      onCancel={closeModal}
+      bAllowFullSize
+      className="dwb-detail-modal"
+    >
+      <div className="dwb-modal-shell">
+        <style>{MODAL_CSS}</style>
+
+        {/* Compact Horizontal Header */}
         <div
           style={{
-            position: "relative",
-            width: "100%",
-            height: "190px",
-            borderRadius: "8px",
-            overflow: "hidden",
-            marginBottom: "14px",
-            backgroundColor: "#141a22",
+            flexShrink: 0,
+            display: "flex",
+            gap: "12px",
+            alignItems: "center",
+            marginBottom: "10px",
           }}
         >
           <img
             src={game.headerImage}
             alt={game.name}
             style={{
-              width: "100%",
-              height: "100%",
+              width: "164px",
+              height: "77px",
+              flexShrink: 0,
+              borderRadius: "6px",
               objectFit: "cover",
               display: "block",
+              backgroundColor: "#141a22",
             }}
           />
-          <div
-            style={{
-              position: "absolute",
-              inset: 0,
-              background:
-                "linear-gradient(180deg, rgba(14,20,27,0.12) 0%, rgba(14,20,27,0.92) 100%)",
-              display: "flex",
-              flexDirection: "column",
-              justifyContent: "flex-end",
-              padding: "14px 16px",
-            }}
-          >
-            <div style={{ fontSize: "20px", fontWeight: 700, color: "#ffffff", lineHeight: 1.2 }}>
+          <div style={{ flex: "1 1 auto", minWidth: 0 }}>
+            <div
+              style={{
+                fontSize: "17px",
+                fontWeight: 700,
+                color: "#ffffff",
+                lineHeight: 1.2,
+                display: "-webkit-box",
+                WebkitLineClamp: 2,
+                WebkitBoxOrient: "vertical",
+                overflow: "hidden",
+              }}
+            >
               {game.name}
             </div>
             <div
               style={{
                 display: "flex",
                 flexWrap: "wrap",
-                gap: "8px",
+                gap: "6px",
                 alignItems: "center",
                 marginTop: "6px",
-                fontSize: "12px",
+                fontSize: "11px",
                 color: "#c6d4df",
               }}
             >
-              {game.developers.length > 0 && <span>{game.developers.join(", ")}</span>}
+              {game.developers.length > 0 && (
+                <span
+                  style={{
+                    maxWidth: "180px",
+                    whiteSpace: "nowrap",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                  }}
+                >
+                  {game.developers.join(", ")}
+                </span>
+              )}
               <span
                 style={{
                   backgroundColor: deckInfo.color,
                   color: "#0b1117",
                   fontWeight: 700,
-                  padding: "2px 7px",
+                  padding: "2px 6px",
                   borderRadius: "4px",
                   fontSize: "11px",
+                  whiteSpace: "nowrap",
                 }}
               >
                 {deckInfo.label}
               </span>
               {game.reviewPercent !== null && (
-                <span style={{ color: getReviewColor(game.reviewPercent), fontWeight: 600 }}>
-                  {game.reviewPercent}% Positive ({formatReviewCount(game.reviewCount)})
+                <span
+                  style={{
+                    color: getReviewColor(game.reviewPercent),
+                    fontWeight: 600,
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {game.reviewPercent}% ({formatReviewCount(game.reviewCount)})
                 </span>
               )}
               {effectiveMcScore !== null && effectiveMcScore !== undefined && (
@@ -194,9 +270,10 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                     backgroundColor: getMetacriticColor(effectiveMcScore),
                     color: "#0b1117",
                     fontWeight: 800,
-                    padding: "2px 7px",
+                    padding: "2px 6px",
                     borderRadius: "4px",
                     fontSize: "11px",
+                    whiteSpace: "nowrap",
                   }}
                 >
                   MC {effectiveMcScore}
@@ -207,10 +284,11 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                   style={{
                     backgroundColor: "#2a475e",
                     color: "#66c0f4",
-                    padding: "2px 7px",
+                    padding: "2px 6px",
                     borderRadius: "4px",
                     fontSize: "11px",
                     fontWeight: 600,
+                    whiteSpace: "nowrap",
                   }}
                 >
                   {game.releaseText || "Coming Soon"}
@@ -220,14 +298,18 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
           </div>
         </div>
 
-        <DialogBody style={{ padding: "0 2px" }}>
+        <DialogBody className="dwb-modal-scroll">
           {game.shortDescription && (
             <div
               style={{
-                fontSize: "13px",
-                lineHeight: 1.45,
+                fontSize: "12px",
+                lineHeight: 1.4,
                 color: "#c6d4df",
-                marginBottom: "14px",
+                marginBottom: "10px",
+                display: "-webkit-box",
+                WebkitLineClamp: 3,
+                WebkitBoxOrient: "vertical",
+                overflow: "hidden",
               }}
             >
               {game.shortDescription}
@@ -239,8 +321,8 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
             style={{
               backgroundColor: "rgba(255,255,255,0.04)",
               borderRadius: "8px",
-              padding: "10px 12px",
-              marginBottom: "12px",
+              padding: "8px 10px",
+              marginBottom: "10px",
               border: "1px solid rgba(255,255,255,0.08)",
             }}
           >
@@ -249,7 +331,7 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                 display: "flex",
                 justifyContent: "space-between",
                 alignItems: "center",
-                marginBottom: "8px",
+                marginBottom: "6px",
               }}
             >
               <span style={{ fontSize: "12px", fontWeight: 700, color: "#66c0f4", letterSpacing: "0.4px" }}>
@@ -258,7 +340,7 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
               {loading && !effectiveHltb && <Spinner style={{ width: "16px", height: "16px" }} />}
             </div>
             {effectiveHltb?.status === "ok" ? (
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "8px" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "8px" }}>
                 {[
                   { label: "Main Story", val: formatHltbHours(effectiveHltb.mainHours) },
                   { label: "Main + Extras", val: formatHltbHours(effectiveHltb.mainExtraHours) },
@@ -269,11 +351,12 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                     style={{
                       backgroundColor: "rgba(0,0,0,0.28)",
                       borderRadius: "6px",
-                      padding: "8px",
+                      padding: "6px",
                       textAlign: "center",
+                      minWidth: 0,
                     }}
                   >
-                    <div style={{ fontSize: "15px", fontWeight: 700, color: "#ffffff" }}>
+                    <div style={{ fontSize: "14px", fontWeight: 700, color: "#ffffff" }}>
                       {stat.val || "—"}
                     </div>
                     <div style={{ fontSize: "11px", color: "#8f98a0", marginTop: "2px" }}>
@@ -294,7 +377,7 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
             style={{
               backgroundColor: "rgba(255,255,255,0.04)",
               borderRadius: "8px",
-              padding: "10px 12px",
+              padding: "8px 10px",
               border: "1px solid rgba(255,255,255,0.08)",
             }}
           >
@@ -312,7 +395,15 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                 ISTHEREANYDEAL PRICES
               </span>
               {lowest && (
-                <span style={{ fontSize: "12px", color: dealMetrics.isHistoricalLow ? "#ffd75e" : "#c6d4df", fontWeight: 600 }}>
+                <span
+                  style={{
+                    fontSize: "12px",
+                    color: dealMetrics.isHistoricalLow ? "#ffd75e" : "#c6d4df",
+                    fontWeight: 600,
+                    minWidth: 0,
+                    wordBreak: "break-word",
+                  }}
+                >
                   {dealMetrics.isHistoricalLow ? "★ All-Time Low Now! " : "Historical Low: "}
                   {formatPrice(lowest.priceCents, lowest.currency)} ({lowest.cut}% off at{" "}
                   {lowest.shopName}
@@ -326,8 +417,8 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                 style={{
                   backgroundColor: "rgba(0,0,0,0.22)",
                   borderRadius: "6px",
-                  padding: "8px 10px",
-                  marginBottom: "10px",
+                  padding: "7px 10px",
+                  marginBottom: "8px",
                   border: "1px solid rgba(255,255,255,0.06)",
                 }}
               >
@@ -339,6 +430,7 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                     fontSize: "11px",
                     marginBottom: "6px",
                     gap: "8px",
+                    flexWrap: "wrap",
                   }}
                 >
                   <span style={{ color: "#ffd75e", fontWeight: 600 }}>
@@ -402,12 +494,11 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                 lows here.
               </div>
             ) : dealsResp && dealsResp.deals.length > 0 ? (
-              <Focusable
-                style={{ display: "flex", flexDirection: "column", gap: "6px", maxHeight: "180px", overflowY: "auto" }}
-              >
+              <Focusable style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                 {dealsResp.deals.slice(0, 6).map((offer, idx) => (
                   <Focusable
                     key={`${offer.shopName}-${idx}`}
+                    className="dwb-offer-row"
                     focusClassName="gpfocus"
                     onActivate={() => offer.url && openWebUrl(offer.url)}
                     onClick={() => offer.url && openWebUrl(offer.url)}
@@ -415,34 +506,47 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                       display: "flex",
                       justifyContent: "space-between",
                       alignItems: "center",
+                      gap: "10px",
                       padding: "7px 10px",
                       borderRadius: "6px",
                       backgroundColor: "rgba(0,0,0,0.32)",
                       cursor: offer.url ? "pointer" : "default",
+                      boxSizing: "border-box",
                     }}
                   >
-                    <div>
+                    <div
+                      style={{
+                        minWidth: 0,
+                        flex: "1 1 auto",
+                        display: "flex",
+                        flexWrap: "wrap",
+                        alignItems: "center",
+                        gap: "6px",
+                      }}
+                    >
                       <span style={{ fontWeight: 600, color: "#ffffff", fontSize: "13px" }}>
                         {offer.shopName}
                       </span>
                       {offer.drm && offer.drm.length > 0 && (
-                        <span style={{ fontSize: "11px", color: "#8f98a0", marginLeft: "8px" }}>
+                        <span style={{ fontSize: "11px", color: "#8f98a0" }}>
                           DRM: {offer.drm.join(", ")}
                         </span>
                       )}
                       {offer.voucher && (
-                        <span
-                          style={{
-                            fontSize: "11px",
-                            color: "#ffd75e",
-                            marginLeft: "8px",
-                          }}
-                        >
+                        <span style={{ fontSize: "11px", color: "#ffd75e" }}>
                           Code: {offer.voucher}
                         </span>
                       )}
                     </div>
-                    <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "8px",
+                        flexShrink: 0,
+                        whiteSpace: "nowrap",
+                      }}
+                    >
                       {offer.cut > 0 && (
                         <span
                           style={{
@@ -476,23 +580,36 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
           </div>
         </DialogBody>
 
-        <DialogFooter style={{ marginTop: "14px" }}>
+        <DialogFooter className="dwb-modal-footer">
           <Focusable
-            style={{ display: "flex", gap: "10px", justifyContent: "flex-end", width: "100%" }}
+            className="dwb-modal-actions"
+            style={{
+              display: "flex",
+              gap: "8px",
+              width: "100%",
+              boxSizing: "border-box",
+            }}
             flow-children="horizontal"
           >
-            <DialogButton onClick={() => closeModal?.()}>Close</DialogButton>
+            <DialogButton style={{ flex: "0.8 1 0" }} onClick={() => closeModal?.()}>
+              Close
+            </DialogButton>
             {effectiveMcUrl && (
-              <DialogButton onClick={() => openWebUrl(effectiveMcUrl)}>Metacritic</DialogButton>
+              <DialogButton style={{ flex: "1 1 0" }} onClick={() => openWebUrl(effectiveMcUrl)}>
+                Metacritic
+              </DialogButton>
             )}
-            <DialogButton onClick={() => openWebUrl(itadUrl)}>View on ITAD</DialogButton>
+            <DialogButton style={{ flex: "0.85 1 0" }} onClick={() => openWebUrl(itadUrl)}>
+              ITAD
+            </DialogButton>
             <DialogButtonPrimary
+              style={{ flex: "1.35 1 0" }}
               onClick={() => {
                 closeModal?.();
                 openSteamStorePage(game.appId);
               }}
             >
-              Open Steam Store Page
+              Steam Store
             </DialogButtonPrimary>
           </Focusable>
         </DialogFooter>
