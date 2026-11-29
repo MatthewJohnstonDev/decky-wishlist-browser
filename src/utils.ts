@@ -1,0 +1,417 @@
+import type {
+  DealMetrics,
+  HltbData,
+  HltbDisplayMode,
+  LengthFilter,
+  SortMode,
+  WishlistFilters,
+  WishlistGame,
+} from "./types";
+
+const CURRENCY_SYMBOLS: Record<string, string> = {
+  USD: "$",
+  CAD: "CA$",
+  AUD: "A$",
+  GBP: "£",
+  EUR: "€",
+  JPY: "¥",
+  BRL: "R$",
+  PLN: "zł ",
+};
+
+export function formatPrice(
+  cents: number | null | undefined,
+  currency: string = "USD",
+  formattedFallback?: string | null
+): string {
+  if (formattedFallback && formattedFallback.trim()) {
+    return formattedFallback.trim();
+  }
+  if (cents === null || cents === undefined || Number.isNaN(cents)) {
+    return "";
+  }
+  if (cents <= 0) {
+    return "Free";
+  }
+  const upperCurr = (currency || "USD").toUpperCase();
+  const sym = CURRENCY_SYMBOLS[upperCurr] ?? `${upperCurr} `;
+  if (upperCurr === "JPY") {
+    return `${sym}${Math.round(cents / 100)}`;
+  }
+  return `${sym}${(cents / 100).toFixed(2)}`;
+}
+
+export function formatHltbHours(hours: number | null | undefined): string {
+  if (hours === null || hours === undefined || !Number.isFinite(hours) || hours <= 0) {
+    return "";
+  }
+  if (hours < 1) {
+    return `${Math.max(1, Math.round(hours * 60))}m`;
+  }
+  if (hours >= 100) {
+    return `${Math.round(hours)}h`;
+  }
+  const rounded = Math.round(hours * 10) / 10;
+  return Number.isInteger(rounded) ? `${rounded}h` : `${rounded.toFixed(1)}h`;
+}
+
+export function formatHltbPill(
+  hltb: HltbData | null | undefined,
+  mode: HltbDisplayMode
+): string | null {
+  if (mode === "off" || !hltb || hltb.status !== "ok") {
+    return null;
+  }
+
+  if (mode === "all") {
+    const parts: string[] = [];
+    const main = formatHltbHours(hltb.mainHours);
+    const extra = formatHltbHours(hltb.mainExtraHours);
+    const comp = formatHltbHours(hltb.completionistHours);
+    if (main) parts.push(`Main ${main}`);
+    if (extra) parts.push(`+Ex ${extra}`);
+    if (comp) parts.push(`100% ${comp}`);
+    return parts.length > 0 ? parts.join(" · ") : null;
+  }
+
+  let value: number | null = null;
+  let prefix = "";
+  if (mode === "main") {
+    value = hltb.mainHours ?? hltb.mainExtraHours ?? hltb.allStylesHours;
+  } else if (mode === "main_extra") {
+    value = hltb.mainExtraHours ?? hltb.mainHours ?? hltb.allStylesHours;
+    prefix = "+Ex ";
+  } else if (mode === "completionist") {
+    value = hltb.completionistHours ?? hltb.mainExtraHours ?? hltb.mainHours;
+    prefix = "100% ";
+  }
+
+  const formatted = formatHltbHours(value);
+  return formatted ? `${prefix}${formatted}` : null;
+}
+
+export function computeDealMetrics(game: WishlistGame): DealMetrics {
+  const steamCents = game.priceCents;
+  const itadCurrent = game.itad?.current ?? null;
+  const itadLowest = game.itad?.lowest ?? null;
+
+  let bestPriceCents = steamCents;
+  let bestShopName = "Steam";
+  let isCheaperElsewhere = false;
+
+  if (
+    itadCurrent &&
+    itadCurrent.priceCents !== null &&
+    itadCurrent.priceCents >= 0
+  ) {
+    if (bestPriceCents === null || itadCurrent.priceCents < bestPriceCents) {
+      bestPriceCents = itadCurrent.priceCents;
+      bestShopName = itadCurrent.shopName || "ITAD";
+      if (
+        steamCents !== null &&
+        itadCurrent.shopId !== 61 &&
+        itadCurrent.priceCents + 10 < steamCents
+      ) {
+        isCheaperElsewhere = true;
+      }
+    }
+  }
+
+  let isHistoricalLow = false;
+  let isNearHistoricalLow = false;
+  let ratioToLow: number | null = null;
+
+  if (
+    bestPriceCents !== null &&
+    bestPriceCents > 0 &&
+    itadLowest &&
+    itadLowest.priceCents !== null &&
+    itadLowest.priceCents > 0
+  ) {
+    ratioToLow = bestPriceCents / itadLowest.priceCents;
+    if (bestPriceCents <= itadLowest.priceCents + 10) {
+      isHistoricalLow = true;
+    } else if (ratioToLow <= 1.15) {
+      isNearHistoricalLow = true;
+    }
+  }
+
+  return {
+    bestPriceCents,
+    bestShopName,
+    isCheaperElsewhere,
+    isHistoricalLow,
+    isNearHistoricalLow,
+    ratioToLow,
+  };
+}
+
+export function getPrimaryHltbHours(game: WishlistGame): number | null {
+  const h = game.hltb;
+  if (!h || h.status !== "ok") {
+    return null;
+  }
+  return h.mainHours ?? h.mainExtraHours ?? h.allStylesHours ?? h.completionistHours;
+}
+
+export function matchesLengthFilter(
+  game: WishlistGame,
+  lengthFilter: LengthFilter
+): boolean {
+  if (lengthFilter === "any") {
+    return true;
+  }
+  const hours = getPrimaryHltbHours(game);
+  if (hours === null || hours <= 0) {
+    return false;
+  }
+  if (lengthFilter === "short") {
+    return hours < 10;
+  }
+  if (lengthFilter === "medium") {
+    return hours >= 10 && hours <= 25;
+  }
+  return hours > 25;
+}
+
+export function filterAndSortWishlist(
+  games: WishlistGame[],
+  filters: WishlistFilters,
+  sortMode: SortMode
+): WishlistGame[] {
+  const query = filters.searchQuery.trim().toLowerCase();
+  const maxCents = Math.max(1, filters.maxPriceDollars) * 100;
+
+  const filtered = games.filter((game) => {
+    const deals = computeDealMetrics(game);
+
+    if (query) {
+      const haystack = `${game.name} ${game.developers.join(" ")} ${game.tags.join(" ")}`.toLowerCase();
+      if (!haystack.includes(query)) {
+        return false;
+      }
+    }
+
+    if (filters.onSaleOnly) {
+      const itadCut = game.itad?.current?.cut ?? 0;
+      if (game.discountPct <= 0 && itadCut <= 0) {
+        return false;
+      }
+    }
+
+    if (filters.historicalLowOnly) {
+      if (!deals.isHistoricalLow && !deals.isNearHistoricalLow) {
+        return false;
+      }
+    }
+
+    if (filters.deckVerifiedOnly) {
+      // 3 = Verified, 2 = Playable
+      if (game.deckCategory < 2) {
+        return false;
+      }
+    }
+
+    if (filters.underMaxPrice) {
+      if (deals.bestPriceCents === null || deals.bestPriceCents > maxCents) {
+        return false;
+      }
+    }
+
+    if (filters.minMetacritic > 0) {
+      if (
+        game.metacriticScore === null ||
+        game.metacriticScore === undefined ||
+        game.metacriticScore < filters.minMetacritic
+      ) {
+        return false;
+      }
+    }
+
+    if (filters.minReviewPercent > 0) {
+      if (
+        game.reviewCount <= 0 ||
+        game.reviewPercent === null ||
+        game.reviewPercent === undefined ||
+        game.reviewPercent < filters.minReviewPercent
+      ) {
+        return false;
+      }
+    }
+
+    if (!matchesLengthFilter(game, filters.lengthFilter)) {
+      return false;
+    }
+
+    return true;
+  });
+
+  const sorted = [...filtered];
+  sorted.sort((a, b) => {
+    if (sortMode === "discount") {
+      const discA = Math.max(a.discountPct, a.itad?.current?.cut ?? 0);
+      const discB = Math.max(b.discountPct, b.itad?.current?.cut ?? 0);
+      if (discB !== discA) return discB - discA;
+      return a.wishlistOrder - b.wishlistOrder;
+    }
+
+    if (sortMode === "price_asc") {
+      const pA = computeDealMetrics(a).bestPriceCents ?? Number.MAX_SAFE_INTEGER;
+      const pB = computeDealMetrics(b).bestPriceCents ?? Number.MAX_SAFE_INTEGER;
+      if (pA !== pB) return pA - pB;
+      return a.wishlistOrder - b.wishlistOrder;
+    }
+
+    if (sortMode === "deal_score") {
+      const dA = computeDealMetrics(a);
+      const dB = computeDealMetrics(b);
+      const rank = (d: DealMetrics, g: WishlistGame): number => {
+        if (d.isHistoricalLow) return 0;
+        if (d.isNearHistoricalLow) return 1;
+        if (Math.max(g.discountPct, g.itad?.current?.cut ?? 0) > 0) return 2;
+        return 3;
+      };
+      const rA = rank(dA, a);
+      const rB = rank(dB, b);
+      if (rA !== rB) return rA - rB;
+      const ratioA = dA.ratioToLow ?? 99;
+      const ratioB = dB.ratioToLow ?? 99;
+      if (ratioA !== ratioB) return ratioA - ratioB;
+      return b.discountPct - a.discountPct;
+    }
+
+    if (sortMode === "reviews") {
+      const sA = a.reviewPercent ?? -1;
+      const sB = b.reviewPercent ?? -1;
+      if (sB !== sA) return sB - sA;
+      return b.reviewCount - a.reviewCount;
+    }
+
+    if (sortMode === "metacritic") {
+      const mA = a.metacriticScore ?? -1;
+      const mB = b.metacriticScore ?? -1;
+      if (mB !== mA) return mB - mA;
+      const rA = a.reviewPercent ?? -1;
+      const rB = b.reviewPercent ?? -1;
+      if (rB !== rA) return rB - rA;
+      return a.wishlistOrder - b.wishlistOrder;
+    }
+
+    if (sortMode === "hltb_asc") {
+      const hA = getPrimaryHltbHours(a) ?? Number.MAX_SAFE_INTEGER;
+      const hB = getPrimaryHltbHours(b) ?? Number.MAX_SAFE_INTEGER;
+      if (hA !== hB) return hA - hB;
+      return a.wishlistOrder - b.wishlistOrder;
+    }
+
+    if (sortMode === "date_added") {
+      if (b.dateAdded !== a.dateAdded) return b.dateAdded - a.dateAdded;
+      return a.wishlistOrder - b.wishlistOrder;
+    }
+
+    if (sortMode === "release_date") {
+      const rA = a.releaseDate ?? 0;
+      const rB = b.releaseDate ?? 0;
+      if (rB !== rA) return rB - rA;
+      return a.wishlistOrder - b.wishlistOrder;
+    }
+
+    // Default: "priority" (wishlist priority > 0 first, then original wishlist order)
+    const prioA = a.priority > 0 ? a.priority : Number.MAX_SAFE_INTEGER;
+    const prioB = b.priority > 0 ? b.priority : Number.MAX_SAFE_INTEGER;
+    if (prioA !== prioB) return prioA - prioB;
+    return a.wishlistOrder - b.wishlistOrder;
+  });
+
+  return sorted;
+}
+
+export function summarizeWishlist(games: WishlistGame[]): {
+  total: number;
+  onSaleCount: number;
+  historicalLowCount: number;
+  verifiedCount: number;
+} {
+  let onSaleCount = 0;
+  let historicalLowCount = 0;
+  let verifiedCount = 0;
+
+  for (const game of games) {
+    if (game.discountPct > 0 || (game.itad?.current?.cut ?? 0) > 0) {
+      onSaleCount += 1;
+    }
+    if (computeDealMetrics(game).isHistoricalLow) {
+      historicalLowCount += 1;
+    }
+    if (game.deckCategory >= 2) {
+      verifiedCount += 1;
+    }
+  }
+
+  return {
+    total: games.length,
+    onSaleCount,
+    historicalLowCount,
+    verifiedCount,
+  };
+}
+
+export function chunkIntoRows<T>(items: T[], columns: number): T[][] {
+  const safeCols = Math.max(1, Math.floor(columns));
+  const rows: T[][] = [];
+  for (let i = 0; i < items.length; i += safeCols) {
+    rows.push(items.slice(i, i + safeCols));
+  }
+  return rows;
+}
+
+export function getDeckCompatInfo(category: number): {
+  label: string;
+  shortLabel: string;
+  color: string;
+} {
+  if (category === 3) {
+    return { label: "Deck Verified", shortLabel: "Verified", color: "#59bf40" };
+  }
+  if (category === 2) {
+    return { label: "Deck Playable", shortLabel: "Playable", color: "#f0b429" };
+  }
+  if (category === 1) {
+    return { label: "Unsupported", shortLabel: "Unsupported", color: "#b34747" };
+  }
+  return { label: "Deck Unknown", shortLabel: "Unknown", color: "#76808c" };
+}
+
+export function getReviewColor(percent: number | null): string {
+  if (percent === null || percent === undefined) {
+    return "#8b929a";
+  }
+  if (percent >= 70) {
+    return "#66c0f4";
+  }
+  if (percent >= 40) {
+    return "#d9a648";
+  }
+  return "#c95b4c";
+}
+
+export function getMetacriticColor(score: number | null | undefined): string {
+  if (score === null || score === undefined) {
+    return "#76808c";
+  }
+  if (score >= 75) {
+    return "#66cc33";
+  }
+  if (score >= 50) {
+    return "#ffcc33";
+  }
+  return "#ff4d4d";
+}
+
+export function formatReviewCount(count: number): string {
+  if (!count || count <= 0) return "";
+  if (count >= 1000) {
+    return `${(count / 1000).toFixed(count >= 10000 ? 0 : 1)}k`;
+  }
+  return String(count);
+}

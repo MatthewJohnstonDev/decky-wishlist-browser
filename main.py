@@ -1,0 +1,1755 @@
+from __future__ import annotations
+
+import asyncio
+import difflib
+import html
+import json
+import re
+import sqlite3
+import ssl
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import decky
+
+STORE_CACHE_TTL_SECONDS = 30 * 60          # 30 minutes
+ITAD_ID_CACHE_TTL_SECONDS = 30 * 24 * 3600 # 30 days
+ITAD_MISS_TTL_SECONDS = 24 * 3600          # 24 hours
+ITAD_OVERVIEW_TTL_SECONDS = 60 * 60        # 60 minutes
+HLTB_CACHE_TTL_SECONDS = 14 * 24 * 3600    # 14 days
+HLTB_ERROR_TTL_SECONDS = 6 * 3600          # 6 hours
+METACRITIC_CACHE_TTL_SECONDS = 14 * 24 * 3600  # 14 days
+METACRITIC_MISS_TTL_SECONDS = 7 * 24 * 3600    # 7 days
+HLTB_CONFIG_TTL_SECONDS = 3600             # 1 hour
+HLTB_TOKEN_TTL_SECONDS = 600               # 10 minutes
+RATE_LIMIT_COOLDOWN_SECONDS = 120          # 2 minutes
+REQUEST_TIMEOUT_SECONDS = 10
+HLTB_SCHEMA_VERSION = 2
+
+ALLOWED_HLTB_MODES = ("off", "main", "main_extra", "completionist", "all")
+ALLOWED_MAX_PRICES = (10, 15, 20, 30, 50)
+ALLOWED_SORTS = (
+    "priority",
+    "discount",
+    "price_asc",
+    "deal_score",
+    "reviews",
+    "metacritic",
+    "hltb_asc",
+    "date_added",
+    "release_date",
+)
+
+DEFAULT_SETTINGS: Dict[str, Any] = {
+    "itadApiKey": "",
+    "country": "AUTO",
+    "steamIdOverride": "",
+    "hltbDisplay": "main",
+    "autoFetchHltb": True,
+    "cardsPerRow": 3,
+    "maxPriceFilter": 20,
+    "defaultSort": "priority",
+}
+
+BLOCK_TAG_RE = re.compile(r"<(?:br\s*/?|/?(?:p|div|li|ul|ol|h[1-6]|tr)[^>]*)>", re.IGNORECASE)
+TAG_RE = re.compile(r"<[^>]+>")
+WHITESPACE_RE = re.compile(r"\s+")
+TRADEMARK_RE = re.compile(r"[®™©]")
+NON_ALNUM_RE = re.compile(r"[^\w\s]", re.UNICODE)
+COUNTRY_RE = re.compile(r"^[A-Z]{2}$")
+STEAMID64_RE = re.compile(r"^\d{17}$")
+NEXT_SCRIPT_RE = re.compile(r'src=["\']([^"\']*\/_next\/static\/chunks\/[^"\']+\.js)["\']')
+HLTB_API_RE = re.compile(
+    r"""fetch\s*\(\s*["'](/api/[a-zA-Z0-9_/-]+)["']\s*,\s*\{\s*method\s*:\s*["']POST["']"""
+)
+HLTB_INIT_RE = re.compile(
+    r"""[`"'](/api/[a-zA-Z0-9_/-]+/init)(?:\?[^`"']*)?[`"']"""
+)
+
+BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+
+def _to_int(value: Any, default: Optional[int] = None) -> Optional[int]:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _to_float(value: Any, default: Optional[float] = None) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def clean_html_text(raw: Optional[str]) -> str:
+    """Decode HTML entities, strip tags, and normalize whitespace."""
+    if not raw:
+        return ""
+    unescaped = html.unescape(str(raw))
+    with_breaks = BLOCK_TAG_RE.sub(" ", unescaped)
+    stripped = TAG_RE.sub("", with_breaks)
+    return WHITESPACE_RE.sub(" ", stripped).strip()
+
+
+def normalize_country(country: Optional[str], fallback: str = "US") -> str:
+    """Normalize a Steam/ITAD 2-letter country code, resolving AUTO via fallback."""
+    fb = (fallback or "US").strip().upper()
+    if not COUNTRY_RE.match(fb):
+        fb = "US"
+    candidate = (country or "").strip().upper()
+    if not candidate or candidate == "AUTO":
+        return fb
+    if COUNTRY_RE.match(candidate):
+        return candidate
+    return fb
+
+
+def validate_settings(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Sanitize and clamp persisted settings against DEFAULT_SETTINGS."""
+    merged = dict(DEFAULT_SETTINGS)
+    if isinstance(raw, dict):
+        merged.update(raw)
+
+    itad_key = str(merged.get("itadApiKey") or "").strip()
+    country_raw = str(merged.get("country") or "AUTO").strip().upper()
+    country = "AUTO" if country_raw == "AUTO" else (
+        country_raw if COUNTRY_RE.match(country_raw) else "AUTO"
+    )
+
+    steam_override_raw = str(merged.get("steamIdOverride") or "").strip()
+    steam_override = steam_override_raw if STEAMID64_RE.match(steam_override_raw) else ""
+
+    hltb_display = str(merged.get("hltbDisplay") or "main")
+    if hltb_display not in ALLOWED_HLTB_MODES:
+        hltb_display = "main"
+
+    cards_per_row = _to_int(merged.get("cardsPerRow"), 3) or 3
+    cards_per_row = max(2, min(4, cards_per_row))
+
+    max_price = _to_int(merged.get("maxPriceFilter"), 20) or 20
+    if max_price not in ALLOWED_MAX_PRICES:
+        max_price = min(ALLOWED_MAX_PRICES, key=lambda x: abs(x - max_price))
+
+    default_sort = str(merged.get("defaultSort") or "priority")
+    if default_sort not in ALLOWED_SORTS:
+        default_sort = "priority"
+
+    return {
+        "itadApiKey": itad_key,
+        "country": country,
+        "steamIdOverride": steam_override,
+        "hltbDisplay": hltb_display,
+        "autoFetchHltb": bool(merged.get("autoFetchHltb", True)),
+        "cardsPerRow": cards_per_row,
+        "maxPriceFilter": max_price,
+        "defaultSort": default_sort,
+    }
+
+
+def normalize_game_title(name: Optional[str]) -> str:
+    """Normalize a game title for HowLongToBeat search and fuzzy matching."""
+    if not name:
+        return ""
+    cleaned = TRADEMARK_RE.sub("", name)
+    cleaned = NON_ALNUM_RE.sub(" ", cleaned)
+    return WHITESPACE_RE.sub(" ", cleaned).strip().lower()
+
+
+def select_best_hltb_match(
+    results: Any, app_id: int, target_title: str
+) -> Optional[Dict[str, Any]]:
+    """Choose the best HLTB result by Steam AppID match first, then title similarity."""
+    if not isinstance(results, list) or not results:
+        return None
+
+    if 0 < app_id < 2147483648:
+        for item in results:
+            if isinstance(item, dict) and item.get("profile_steam") == app_id:
+                return item
+
+    norm_target = normalize_game_title(target_title)
+    if not norm_target:
+        first = results[0]
+        return first if isinstance(first, dict) else None
+
+    best_item: Optional[Dict[str, Any]] = None
+    best_score = 0.0
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        candidate_name = normalize_game_title(str(item.get("game_name") or ""))
+        if not candidate_name:
+            continue
+        if candidate_name == norm_target:
+            return item
+        ratio = difflib.SequenceMatcher(None, norm_target, candidate_name).ratio()
+        if ratio > best_score:
+            best_score = ratio
+            best_item = item
+
+    if best_item is not None and best_score >= 0.62:
+        return best_item
+    return None
+
+
+def _seconds_to_hours(seconds: Any) -> Optional[float]:
+    secs = _to_float(seconds, 0.0) or 0.0
+    if secs <= 0:
+        return None
+    return round(secs / 3600.0, 2)
+
+
+def parse_hltb_entry(entry: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Convert an HLTB search result dict into normalized hour figures."""
+    if not isinstance(entry, dict):
+        return {
+            "status": "not_found",
+            "gameName": None,
+            "mainHours": None,
+            "mainExtraHours": None,
+            "completionistHours": None,
+            "allStylesHours": None,
+            "cached": False,
+        }
+
+    main_h = _seconds_to_hours(entry.get("comp_main"))
+    extra_h = _seconds_to_hours(entry.get("comp_plus"))
+    comp_h = _seconds_to_hours(entry.get("comp_100"))
+    all_h = _seconds_to_hours(entry.get("comp_all"))
+
+    if not any((main_h, extra_h, comp_h, all_h)):
+        return {
+            "status": "not_found",
+            "gameName": str(entry.get("game_name") or "") or None,
+            "mainHours": None,
+            "mainExtraHours": None,
+            "completionistHours": None,
+            "allStylesHours": None,
+            "cached": False,
+        }
+
+    return {
+        "status": "ok",
+        "gameName": str(entry.get("game_name") or "") or None,
+        "mainHours": main_h,
+        "mainExtraHours": extra_h,
+        "completionistHours": comp_h,
+        "allStylesHours": all_h,
+        "cached": False,
+    }
+
+
+def parse_wishlist_response(data: Any) -> List[Dict[str, Any]]:
+    """Parse Steam's IWishlistService/GetWishlist/v1 JSON response."""
+    if not isinstance(data, dict):
+        return []
+    resp = data.get("response")
+    if not isinstance(resp, dict):
+        return []
+    raw_items = resp.get("items")
+    if not isinstance(raw_items, list):
+        return []
+
+    parsed: List[Dict[str, Any]] = []
+    seen: set[int] = set()
+    for entry in raw_items:
+        if not isinstance(entry, dict):
+            continue
+        app_id = _to_int(entry.get("appid"))
+        if app_id is None or app_id <= 0 or app_id in seen:
+            continue
+        seen.add(app_id)
+        parsed.append(
+            {
+                "appId": app_id,
+                "priority": _to_int(entry.get("priority"), 0) or 0,
+                "dateAdded": _to_int(entry.get("date_added"), 0) or 0,
+            }
+        )
+    return parsed
+
+
+def build_steam_asset_url(assets: Any, app_id: int) -> str:
+    """Resolve the best store header artwork URL from Steam StoreBrowse assets."""
+    fallback = (
+        f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{app_id}/header.jpg"
+    )
+    if not isinstance(assets, dict):
+        return fallback
+
+    fmt = str(assets.get("asset_url_format") or "").strip()
+    filename = (
+        assets.get("header")
+        or assets.get("main_capsule")
+        or assets.get("library_capsule_2x")
+        or assets.get("library_capsule")
+    )
+    if fmt and filename:
+        rel_path = fmt.replace("${FILENAME}", str(filename)).lstrip("/")
+        return f"https://shared.fastly.steamstatic.com/store_item_assets/{rel_path}"
+    return fallback
+
+
+def parse_store_browse_item(item: Dict[str, Any], country: str) -> Dict[str, Any]:
+    """Normalize a single IStoreBrowseService/GetItems/v1 item into frontend-ready fields."""
+    app_id = _to_int(item.get("appid") or item.get("id"), 0) or 0
+    name = str(item.get("name") or f"App {app_id}").strip()
+    basic = item.get("basic_info") if isinstance(item.get("basic_info"), dict) else {}
+    short_desc = clean_html_text(basic.get("short_description"))
+
+    developers = [
+        str(d.get("name")).strip()
+        for d in (basic.get("developers") or [])
+        if isinstance(d, dict) and d.get("name")
+    ][:3]
+    publishers = [
+        str(p.get("name")).strip()
+        for p in (basic.get("publishers") or [])
+        if isinstance(p, dict) and p.get("name")
+    ][:2]
+
+    tags: List[str] = []
+    for tag in (item.get("tags") or [])[:5]:
+        if isinstance(tag, dict) and tag.get("name"):
+            tags.append(str(tag["name"]).strip())
+        elif isinstance(tag, str) and tag.strip():
+            tags.append(tag.strip())
+
+    is_free = bool(item.get("is_free", False))
+    bpo = (
+        item.get("best_purchase_option")
+        if isinstance(item.get("best_purchase_option"), dict)
+        else None
+    )
+
+    price_cents: Optional[int] = None
+    original_cents: Optional[int] = None
+    formatted_price = ""
+    formatted_original: Optional[str] = None
+    discount_pct = 0
+    discount_end: Optional[int] = None
+
+    if bpo is not None:
+        price_cents = _to_int(bpo.get("final_price_in_cents"))
+        original_cents = _to_int(bpo.get("original_price_in_cents"))
+        formatted_price = str(bpo.get("formatted_final_price") or "").strip()
+        formatted_original = str(bpo.get("formatted_original_price") or "").strip() or None
+        discount_pct = max(0, min(100, _to_int(bpo.get("discount_pct"), 0) or 0))
+        if original_cents is None and price_cents is not None:
+            original_cents = price_cents
+
+        active_discounts = bpo.get("active_discounts")
+        if isinstance(active_discounts, list) and active_discounts:
+            first_disc = active_discounts[0]
+            if isinstance(first_disc, dict):
+                discount_end = _to_int(first_disc.get("discount_end_date"))
+        if price_cents == 0 and not formatted_price:
+            formatted_price = "Free"
+            is_free = True
+    elif is_free:
+        price_cents = 0
+        original_cents = 0
+        formatted_price = "Free"
+
+    release = item.get("release") if isinstance(item.get("release"), dict) else {}
+    release_date = _to_int(release.get("steam_release_date") or release.get("original_release_date"))
+    is_coming_soon = bool(release.get("is_coming_soon", False))
+    is_early_access = bool(release.get("is_early_access", False))
+    release_text = str(
+        release.get("custom_release_date_message") or ""
+    ).strip() or None
+    if is_coming_soon and not formatted_price and price_cents is None:
+        formatted_price = "Coming Soon"
+
+    platforms = item.get("platforms") if isinstance(item.get("platforms"), dict) else {}
+    deck_category = _to_int(platforms.get("steam_deck_compat_category"), 0) or 0
+
+    reviews_obj = item.get("reviews") if isinstance(item.get("reviews"), dict) else {}
+    summary: Dict[str, Any] = {}
+    for key in ("summary_filtered", "summary_language_specific", "summary_unfiltered"):
+        cand = reviews_obj.get(key)
+        if isinstance(cand, dict):
+            cand_count = max(0, _to_int(cand.get("review_count"), 0) or 0)
+            if cand_count > 0 or not summary:
+                summary = cand
+            if cand_count > 0:
+                break
+
+    review_count = max(0, _to_int(summary.get("review_count"), 0) or 0)
+    review_percent = _to_int(summary.get("percent_positive"))
+    if review_count <= 0:
+        review_percent = None
+    review_score = _to_int(summary.get("review_score"))
+    review_label = str(summary.get("review_score_label") or "").strip() or None
+
+    return {
+        "appId": app_id,
+        "country": country,
+        "name": name,
+        "shortDescription": short_desc,
+        "headerImage": build_steam_asset_url(item.get("assets"), app_id),
+        "developers": developers,
+        "publishers": publishers,
+        "tags": tags,
+        "isFree": is_free,
+        "priceCents": price_cents,
+        "originalPriceCents": original_cents,
+        "formattedPrice": formatted_price,
+        "formattedOriginalPrice": formatted_original,
+        "discountPct": discount_pct,
+        "discountEndDate": discount_end,
+        "deckCategory": deck_category,
+        "releaseDate": release_date,
+        "isComingSoon": is_coming_soon,
+        "isEarlyAccess": is_early_access,
+        "releaseText": release_text,
+        "reviewPercent": review_percent,
+        "reviewCount": review_count,
+        "reviewLabel": review_label,
+        "reviewScore": review_score,
+    }
+
+
+def _parse_itad_money(money: Any) -> Tuple[Optional[float], Optional[int], Optional[str]]:
+    if not isinstance(money, dict):
+        return None, None, None
+    amount = _to_float(money.get("amount"))
+    amount_int = _to_int(money.get("amountInt"))
+    if amount_int is None and amount is not None:
+        amount_int = round(amount * 100)
+    if amount is None and amount_int is not None:
+        amount = round(amount_int / 100.0, 2)
+    currency = str(money.get("currency") or "").strip() or None
+    return amount, amount_int, currency
+
+
+def _parse_itad_deal_summary(deal: Any, include_drm: bool = True) -> Optional[Dict[str, Any]]:
+    if not isinstance(deal, dict):
+        return None
+    price_amount, price_cents, currency = _parse_itad_money(deal.get("price"))
+    if price_cents is None:
+        return None
+    regular_amount, regular_cents, reg_curr = _parse_itad_money(deal.get("regular"))
+    if not currency:
+        currency = reg_curr
+
+    shop = deal.get("shop") if isinstance(deal.get("shop"), dict) else {}
+    shop_id = _to_int(shop.get("id"))
+    shop_name = str(shop.get("name") or "").strip() or "Store"
+
+    out: Dict[str, Any] = {
+        "shopId": shop_id,
+        "shopName": shop_name,
+        "priceAmount": price_amount,
+        "priceCents": price_cents,
+        "regularAmount": regular_amount,
+        "regularCents": regular_cents,
+        "currency": currency or "USD",
+        "cut": max(0, min(100, _to_int(deal.get("cut"), 0) or 0)),
+        "url": str(deal.get("url") or "").strip() or None,
+        "timestamp": str(deal.get("timestamp") or "").strip() or None,
+        "expiry": str(deal.get("expiry") or "").strip() or None,
+        "voucher": str(deal.get("voucher") or "").strip() or None,
+    }
+    if include_drm:
+        drms = [
+            str(d.get("name")).strip()
+            for d in (deal.get("drm") or [])
+            if isinstance(d, dict) and d.get("name")
+        ]
+        out["drm"] = drms
+        store_low_amt, _, _ = _parse_itad_money(deal.get("storeLow"))
+        out["storeLowAmount"] = store_low_amt
+        out["flag"] = str(deal.get("flag") or "").strip() or None
+    return out
+
+
+def parse_itad_overview_item(entry: Any) -> Dict[str, Any]:
+    """Normalize a single entry from IsThereAnyDeal POST /games/overview/v2."""
+    if not isinstance(entry, dict):
+        return {
+            "itadId": None,
+            "itadUrl": None,
+            "bundledCount": 0,
+            "current": None,
+            "lowest": None,
+        }
+
+    urls = entry.get("urls") if isinstance(entry.get("urls"), dict) else {}
+    return {
+        "itadId": str(entry.get("id") or "").strip() or None,
+        "itadUrl": str(urls.get("game") or "").strip() or None,
+        "bundledCount": max(0, _to_int(entry.get("bundled"), 0) or 0),
+        "current": _parse_itad_deal_summary(entry.get("current"), include_drm=True),
+        "lowest": _parse_itad_deal_summary(entry.get("lowest"), include_drm=False),
+    }
+
+
+def parse_itad_prices_response(data: Any) -> List[Dict[str, Any]]:
+    """Normalize IsThereAnyDeal POST /games/prices/v3 response into sorted deal offers."""
+    entries: List[Any] = []
+    if isinstance(data, list):
+        entries = data
+    elif isinstance(data, dict) and isinstance(data.get("deals"), list):
+        entries = [data]
+
+    offers: List[Dict[str, Any]] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        for raw_deal in entry.get("deals") or []:
+            parsed = _parse_itad_deal_summary(raw_deal, include_drm=True)
+            if parsed is not None:
+                offers.append(parsed)
+
+    offers.sort(key=lambda o: (o.get("priceCents") or 10**9, -(o.get("cut") or 0)))
+    return offers
+
+
+def parse_metacritic_response(app_id: int, data: Any) -> Dict[str, Any]:
+    """Extract Metacritic score and URL from Steam appdetails filters=metacritic payload."""
+    if not isinstance(data, dict):
+        return {"score": None, "url": None, "loaded": True}
+    entry = data.get(str(app_id))
+    if not isinstance(entry, dict) or not entry.get("success"):
+        return {"score": None, "url": None, "loaded": True}
+    app_data = entry.get("data")
+    if not isinstance(app_data, dict):
+        return {"score": None, "url": None, "loaded": True}
+    mc = app_data.get("metacritic")
+    if not isinstance(mc, dict):
+        return {"score": None, "url": None, "loaded": True}
+    score = _to_int(mc.get("score"))
+    if score is not None and (score < 0 or score > 100):
+        score = None
+    url = str(mc.get("url") or "").strip() or None
+    return {"score": score, "url": url, "loaded": True}
+
+
+def _build_ssl_context() -> ssl.SSLContext:
+    try:
+        import certifi  # type: ignore
+
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
+class Plugin:
+    """Decky Loader backend for Wishlist Browser."""
+
+    def __init__(self) -> None:
+        self._settings_lock = threading.Lock()
+        self._db_lock = threading.Lock()
+        self._db_conn: Optional[sqlite3.Connection] = None
+        self._ssl_ctx = _build_ssl_context()
+        self._hltb_config: Optional[Tuple[str, Optional[str], float]] = None
+        self._hltb_token: Optional[Tuple[str, Optional[str], Optional[Any], float]] = None
+        self._hltb_rate_limit_until = 0.0
+        self._steam_rate_limit_until = 0.0
+        self._last_error: Optional[str] = None
+        self._settings: Dict[str, Any] = dict(DEFAULT_SETTINGS)
+
+        settings_dir = Path(getattr(decky, "DECKY_PLUGIN_SETTINGS_DIR", "."))
+        runtime_dir = Path(getattr(decky, "DECKY_PLUGIN_RUNTIME_DIR", "."))
+        self.settings_path = settings_dir / "settings.json"
+        self.db_path = runtime_dir / "wishlist_cache.db"
+
+        self._ensure_initialized()
+
+    def _ensure_initialized(self) -> None:
+        self.settings_path.parent.mkdir(parents=True, exist_ok=True)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._load_settings_from_disk()
+        self._init_db()
+
+    def _load_settings_from_disk(self) -> None:
+        if self.settings_path.exists():
+            try:
+                raw = json.loads(self.settings_path.read_text(encoding="utf-8"))
+                self._settings = validate_settings(raw)
+                return
+            except Exception as exc:
+                decky.logger.warning(f"Failed to load settings.json, using defaults: {exc}")
+        self._settings = dict(DEFAULT_SETTINGS)
+
+    def _save_settings_to_disk(self) -> None:
+        self.settings_path.parent.mkdir(parents=True, exist_ok=True)
+        self.settings_path.write_text(
+            json.dumps(self._settings, indent=2),
+            encoding="utf-8",
+        )
+
+    def _init_db(self) -> None:
+        with self._db_lock:
+            if self._db_conn is not None:
+                return
+            conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS store_items (
+                    app_id INTEGER NOT NULL,
+                    country TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    fetched_at REAL NOT NULL,
+                    PRIMARY KEY (app_id, country)
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS itad_ids (
+                    app_id INTEGER PRIMARY KEY,
+                    itad_id TEXT NOT NULL,
+                    fetched_at REAL NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS itad_overview (
+                    app_id INTEGER NOT NULL,
+                    country TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    fetched_at REAL NOT NULL,
+                    PRIMARY KEY (app_id, country)
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS hltb_cache (
+                    app_id INTEGER PRIMARY KEY,
+                    game_name TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    fetched_at REAL NOT NULL,
+                    schema_version INTEGER NOT NULL DEFAULT 2
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS metacritic_cache (
+                    app_id INTEGER PRIMARY KEY,
+                    score INTEGER,
+                    url TEXT,
+                    fetched_at REAL NOT NULL
+                )
+                """
+            )
+            conn.commit()
+            self._db_conn = conn
+
+    async def _main(self) -> None:
+        self._ensure_initialized()
+        decky.logger.info("Wishlist Browser backend initialized.")
+
+    async def _unload(self) -> None:
+        with self._db_lock:
+            if self._db_conn is not None:
+                try:
+                    self._db_conn.close()
+                except Exception:
+                    pass
+                self._db_conn = None
+        decky.logger.info("Wishlist Browser backend unloaded.")
+
+    # ------------------------------------------------------------------
+    # Settings RPCs
+    # ------------------------------------------------------------------
+
+    async def get_settings(self) -> Dict[str, Any]:
+        with self._settings_lock:
+            return dict(self._settings)
+
+    async def save_settings(self, partial: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        with self._settings_lock:
+            merged = dict(self._settings)
+            if isinstance(partial, dict):
+                merged.update(partial)
+            self._settings = validate_settings(merged)
+            self._save_settings_to_disk()
+            return dict(self._settings)
+
+    async def reset_settings(self) -> Dict[str, Any]:
+        with self._settings_lock:
+            self._settings = dict(DEFAULT_SETTINGS)
+            self._save_settings_to_disk()
+            return dict(self._settings)
+
+    # ------------------------------------------------------------------
+    # Low-level HTTP helpers (overridable/mockable in tests)
+    # ------------------------------------------------------------------
+
+    def _http_get_text(
+        self, url: str, headers: Optional[Dict[str, str]] = None
+    ) -> str:
+        req = urllib.request.Request(
+            url,
+            method="GET",
+            headers={
+                "User-Agent": BROWSER_USER_AGENT,
+                "Accept": "*/*",
+                **(headers or {}),
+            },
+        )
+        with urllib.request.urlopen(
+            req,
+            timeout=REQUEST_TIMEOUT_SECONDS,
+            context=self._ssl_ctx,
+        ) as resp:
+            return resp.read().decode("utf-8", errors="replace")
+
+    def _http_get_json(self, url: str, headers: Optional[Dict[str, str]] = None) -> Any:
+        raw = self._http_get_text(
+            url,
+            headers={"Accept": "application/json", **(headers or {})},
+        )
+        return json.loads(raw)
+
+    def _http_post_json(
+        self, url: str, body: Any, headers: Optional[Dict[str, str]] = None
+    ) -> Any:
+        encoded = json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=encoded,
+            method="POST",
+            headers={
+                "User-Agent": BROWSER_USER_AGENT,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                **(headers or {}),
+            },
+        )
+        with urllib.request.urlopen(
+            req,
+            timeout=REQUEST_TIMEOUT_SECONDS,
+            context=self._ssl_ctx,
+        ) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return json.loads(raw)
+
+    # ------------------------------------------------------------------
+    # SQLite Cache Helpers
+    # ------------------------------------------------------------------
+
+    def _read_store_cache(
+        self, app_ids: List[int], country: str
+    ) -> Dict[int, Dict[str, Any]]:
+        if not app_ids:
+            return {}
+        now = time.time()
+        found: Dict[int, Dict[str, Any]] = {}
+        with self._db_lock:
+            if self._db_conn is None:
+                return found
+            placeholders = ",".join("?" for _ in app_ids)
+            rows = self._db_conn.execute(
+                f"SELECT app_id, payload, fetched_at FROM store_items "
+                f"WHERE country = ? AND app_id IN ({placeholders})",
+                [country, *app_ids],
+            ).fetchall()
+            for app_id, payload_str, fetched_at in rows:
+                if (now - float(fetched_at)) <= STORE_CACHE_TTL_SECONDS:
+                    try:
+                        found[int(app_id)] = json.loads(payload_str)
+                    except Exception:
+                        pass
+        return found
+
+    def _write_store_cache(self, items: List[Dict[str, Any]], country: str) -> None:
+        if not items:
+            return
+        now = time.time()
+        with self._db_lock:
+            if self._db_conn is None:
+                return
+            self._db_conn.executemany(
+                """
+                INSERT INTO store_items(app_id, country, payload, fetched_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(app_id, country) DO UPDATE SET
+                    payload = excluded.payload,
+                    fetched_at = excluded.fetched_at
+                """,
+                [(int(item["appId"]), country, json.dumps(item), now) for item in items],
+            )
+            self._db_conn.commit()
+
+    def _read_itad_id_cache(self, app_ids: List[int]) -> Dict[int, Optional[str]]:
+        if not app_ids:
+            return {}
+        now = time.time()
+        found: Dict[int, Optional[str]] = {}
+        with self._db_lock:
+            if self._db_conn is None:
+                return found
+            placeholders = ",".join("?" for _ in app_ids)
+            rows = self._db_conn.execute(
+                f"SELECT app_id, itad_id, fetched_at FROM itad_ids WHERE app_id IN ({placeholders})",
+                app_ids,
+            ).fetchall()
+            for app_id, itad_id, fetched_at in rows:
+                ttl = ITAD_ID_CACHE_TTL_SECONDS if itad_id else ITAD_MISS_TTL_SECONDS
+                if (now - float(fetched_at)) <= ttl:
+                    found[int(app_id)] = itad_id or None
+        return found
+
+    def _write_itad_id_cache(self, mapping: Dict[int, Optional[str]]) -> None:
+        if not mapping:
+            return
+        now = time.time()
+        with self._db_lock:
+            if self._db_conn is None:
+                return
+            self._db_conn.executemany(
+                """
+                INSERT INTO itad_ids(app_id, itad_id, fetched_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(app_id) DO UPDATE SET
+                    itad_id = excluded.itad_id,
+                    fetched_at = excluded.fetched_at
+                """,
+                [(int(aid), str(gid or ""), now) for aid, gid in mapping.items()],
+            )
+            self._db_conn.commit()
+
+    def _read_itad_overview_cache(
+        self, app_ids: List[int], country: str
+    ) -> Dict[int, Dict[str, Any]]:
+        if not app_ids:
+            return {}
+        now = time.time()
+        found: Dict[int, Dict[str, Any]] = {}
+        with self._db_lock:
+            if self._db_conn is None:
+                return found
+            placeholders = ",".join("?" for _ in app_ids)
+            rows = self._db_conn.execute(
+                f"SELECT app_id, payload, fetched_at FROM itad_overview "
+                f"WHERE country = ? AND app_id IN ({placeholders})",
+                [country, *app_ids],
+            ).fetchall()
+            for app_id, payload_str, fetched_at in rows:
+                if (now - float(fetched_at)) <= ITAD_OVERVIEW_TTL_SECONDS:
+                    try:
+                        found[int(app_id)] = json.loads(payload_str)
+                    except Exception:
+                        pass
+        return found
+
+    def _write_itad_overview_cache(
+        self, items: Dict[int, Dict[str, Any]], country: str
+    ) -> None:
+        if not items:
+            return
+        now = time.time()
+        with self._db_lock:
+            if self._db_conn is None:
+                return
+            self._db_conn.executemany(
+                """
+                INSERT INTO itad_overview(app_id, country, payload, fetched_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(app_id, country) DO UPDATE SET
+                    payload = excluded.payload,
+                    fetched_at = excluded.fetched_at
+                """,
+                [(int(aid), country, json.dumps(payload), now) for aid, payload in items.items()],
+            )
+            self._db_conn.commit()
+
+    def _read_hltb_cache_batch(
+        self, app_ids: List[int]
+    ) -> Dict[int, Tuple[Dict[str, Any], bool]]:
+        if not app_ids:
+            return {}
+        now = time.time()
+        result: Dict[int, Tuple[Dict[str, Any], bool]] = {}
+        with self._db_lock:
+            if self._db_conn is None:
+                return result
+            placeholders = ",".join("?" for _ in app_ids)
+            rows = self._db_conn.execute(
+                f"SELECT app_id, payload, fetched_at, schema_version FROM hltb_cache "
+                f"WHERE app_id IN ({placeholders})",
+                app_ids,
+            ).fetchall()
+            for app_id, payload_str, fetched_at, schema_ver in rows:
+                if int(schema_ver or 0) != HLTB_SCHEMA_VERSION:
+                    continue
+                try:
+                    parsed = json.loads(payload_str)
+                except Exception:
+                    continue
+                ttl = (
+                    HLTB_CACHE_TTL_SECONDS
+                    if parsed.get("status") == "ok"
+                    else HLTB_ERROR_TTL_SECONDS
+                )
+                is_fresh = (now - float(fetched_at)) <= ttl
+                parsed["cached"] = True
+                result[int(app_id)] = (parsed, is_fresh)
+        return result
+
+    def _write_hltb_cache(
+        self, app_id: int, game_name: str, payload: Dict[str, Any]
+    ) -> None:
+        if app_id <= 0:
+            return
+        now = time.time()
+        to_store = dict(payload)
+        to_store["cached"] = True
+        with self._db_lock:
+            if self._db_conn is None:
+                return
+            self._db_conn.execute(
+                """
+                INSERT INTO hltb_cache(app_id, game_name, payload, fetched_at, schema_version)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(app_id) DO UPDATE SET
+                    game_name = excluded.game_name,
+                    payload = excluded.payload,
+                    fetched_at = excluded.fetched_at,
+                    schema_version = excluded.schema_version
+                """,
+                (app_id, game_name, json.dumps(to_store), now, HLTB_SCHEMA_VERSION),
+            )
+            self._db_conn.commit()
+
+    def _read_metacritic_cache_batch(
+        self, app_ids: List[int]
+    ) -> Dict[int, Dict[str, Any]]:
+        if not app_ids:
+            return {}
+        now = time.time()
+        found: Dict[int, Dict[str, Any]] = {}
+        with self._db_lock:
+            if self._db_conn is None:
+                return found
+            placeholders = ",".join("?" for _ in app_ids)
+            rows = self._db_conn.execute(
+                f"SELECT app_id, score, url, fetched_at FROM metacritic_cache "
+                f"WHERE app_id IN ({placeholders})",
+                app_ids,
+            ).fetchall()
+            for app_id, score, url, fetched_at in rows:
+                ttl = (
+                    METACRITIC_CACHE_TTL_SECONDS
+                    if score is not None
+                    else METACRITIC_MISS_TTL_SECONDS
+                )
+                if (now - float(fetched_at)) <= ttl:
+                    found[int(app_id)] = {
+                        "score": int(score) if score is not None else None,
+                        "url": str(url) if url else None,
+                        "loaded": True,
+                    }
+        return found
+
+    def _write_metacritic_cache(
+        self, app_id: int, score: Optional[int], url: Optional[str]
+    ) -> None:
+        if app_id <= 0:
+            return
+        now = time.time()
+        with self._db_lock:
+            if self._db_conn is None:
+                return
+            self._db_conn.execute(
+                """
+                INSERT INTO metacritic_cache(app_id, score, url, fetched_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(app_id) DO UPDATE SET
+                    score = excluded.score,
+                    url = excluded.url,
+                    fetched_at = excluded.fetched_at
+                """,
+                (app_id, score, url, now),
+            )
+            self._db_conn.commit()
+
+    def _fetch_metacritic_sync(self, app_id: int) -> Dict[str, Any]:
+        if app_id <= 0 or time.time() < self._steam_rate_limit_until:
+            return {"score": None, "url": None, "loaded": False}
+        url = (
+            f"https://store.steampowered.com/api/appdetails"
+            f"?appids={app_id}&filters=metacritic"
+        )
+        try:
+            data = self._http_get_json(url)
+            parsed = parse_metacritic_response(app_id, data)
+            self._write_metacritic_cache(app_id, parsed["score"], parsed["url"])
+            return parsed
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429:
+                self._steam_rate_limit_until = time.time() + RATE_LIMIT_COOLDOWN_SECONDS
+                return {"score": None, "url": None, "loaded": False}
+            if exc.code in (400, 404):
+                self._write_metacritic_cache(app_id, None, None)
+                return {"score": None, "url": None, "loaded": True}
+            return {"score": None, "url": None, "loaded": False}
+        except Exception as exc:
+            decky.logger.info(f"Metacritic lookup failed for app {app_id}: {exc}")
+            return {"score": None, "url": None, "loaded": False}
+
+    # ------------------------------------------------------------------
+    # Steam Wishlist & StoreBrowse Fetchers
+    # ------------------------------------------------------------------
+
+    def _fetch_steam_wishlist_sync(self, steam_id: str) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+        if not STEAMID64_RE.match(steam_id):
+            return [], "Invalid or missing SteamID64"
+        url = (
+            "https://api.steampowered.com/IWishlistService/GetWishlist/v1/"
+            f"?steamid={urllib.parse.quote(steam_id)}"
+        )
+        try:
+            data = self._http_get_json(url)
+            return parse_wishlist_response(data), None
+        except urllib.error.HTTPError as exc:
+            return [], f"Steam wishlist HTTP {exc.code}"
+        except Exception as exc:
+            return [], f"Steam wishlist fetch failed: {exc}"
+
+    def _fetch_store_browse_batch_sync(
+        self, app_ids: List[int], country: str
+    ) -> Dict[int, Dict[str, Any]]:
+        results: Dict[int, Dict[str, Any]] = {}
+        for idx in range(0, len(app_ids), 50):
+            chunk = app_ids[idx : idx + 50]
+            input_payload = {
+                "ids": [{"appid": int(aid)} for aid in chunk],
+                "context": {
+                    "language": "english",
+                    "country_code": country,
+                },
+                "data_request": {
+                    "include_assets": True,
+                    "include_release": True,
+                    "include_platforms": True,
+                    "include_reviews": True,
+                    "include_basic_info": True,
+                    "include_tag_count": 5,
+                },
+            }
+            encoded = urllib.parse.quote(json.dumps(input_payload, separators=(",", ":")))
+            url = f"https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json={encoded}"
+            try:
+                resp = self._http_get_json(url)
+                raw_items = (resp.get("response") or {}).get("store_items") or []
+                parsed_chunk: List[Dict[str, Any]] = []
+                for raw_item in raw_items:
+                    if not isinstance(raw_item, dict):
+                        continue
+                    parsed = parse_store_browse_item(raw_item, country)
+                    if parsed["appId"] > 0:
+                        results[parsed["appId"]] = parsed
+                        parsed_chunk.append(parsed)
+                self._write_store_cache(parsed_chunk, country)
+            except Exception as exc:
+                decky.logger.warning(f"IStoreBrowseService batch failed: {exc}")
+        return results
+
+    # ------------------------------------------------------------------
+    # IsThereAnyDeal Fetchers
+    # ------------------------------------------------------------------
+
+    def _lookup_itad_ids_sync(self, app_ids: List[int]) -> Dict[int, Optional[str]]:
+        if not app_ids:
+            return {}
+        cached = self._read_itad_id_cache(app_ids)
+        missing = [aid for aid in app_ids if aid not in cached]
+        resolved = dict(cached)
+
+        for idx in range(0, len(missing), 200):
+            chunk = missing[idx : idx + 200]
+            body = [f"app/{aid}" for aid in chunk]
+            try:
+                resp = self._http_post_json(
+                    "https://api.isthereanydeal.com/lookup/id/shop/61/v1",
+                    body,
+                )
+                chunk_map: Dict[int, Optional[str]] = {}
+                if isinstance(resp, dict):
+                    for aid in chunk:
+                        val = resp.get(f"app/{aid}")
+                        gid = str(val).strip() if val else None
+                        chunk_map[aid] = gid
+                        resolved[aid] = gid
+                    self._write_itad_id_cache(chunk_map)
+            except Exception as exc:
+                decky.logger.info(f"ITAD lookup failed: {exc}")
+
+        return resolved
+
+    def _fetch_itad_overview_sync(
+        self, app_to_itad: Dict[int, Optional[str]], country: str, api_key: str, force_refresh: bool
+    ) -> Tuple[Dict[int, Dict[str, Any]], Optional[str]]:
+        if not api_key:
+            return {}, None
+
+        valid_pairs = [(aid, gid) for aid, gid in app_to_itad.items() if gid]
+        if not valid_pairs:
+            return {}, None
+
+        cached = (
+            {}
+            if force_refresh
+            else self._read_itad_overview_cache([aid for aid, _ in valid_pairs], country)
+        )
+        results = dict(cached)
+        missing_pairs = [(aid, gid) for aid, gid in valid_pairs if aid not in cached]
+        itad_to_app = {gid: aid for aid, gid in missing_pairs if gid}
+
+        itad_error: Optional[str] = None
+        for idx in range(0, len(missing_pairs), 200):
+            chunk = missing_pairs[idx : idx + 200]
+            gids = [gid for _, gid in chunk if gid]
+            url = (
+                "https://api.isthereanydeal.com/games/overview/v2"
+                f"?country={urllib.parse.quote(country)}&key={urllib.parse.quote(api_key)}"
+            )
+            try:
+                resp = self._http_post_json(url, gids)
+                chunk_parsed: Dict[int, Dict[str, Any]] = {}
+                for raw_entry in (resp.get("prices") or []) if isinstance(resp, dict) else []:
+                    parsed = parse_itad_overview_item(raw_entry)
+                    gid = parsed.get("itadId")
+                    if gid and gid in itad_to_app:
+                        aid = itad_to_app[gid]
+                        chunk_parsed[aid] = parsed
+                        results[aid] = parsed
+                # Ensure games returned with no active overview still don't thrash lookups
+                for aid, gid in chunk:
+                    if aid not in chunk_parsed:
+                        empty_entry = {
+                            "itadId": gid,
+                            "itadUrl": None,
+                            "bundledCount": 0,
+                            "current": None,
+                            "lowest": None,
+                        }
+                        chunk_parsed[aid] = empty_entry
+                        results[aid] = empty_entry
+                self._write_itad_overview_cache(chunk_parsed, country)
+            except urllib.error.HTTPError as exc:
+                if exc.code in (401, 403):
+                    itad_error = "Invalid IsThereAnyDeal API key (HTTP 401/403)."
+                    break
+                if exc.code == 429:
+                    itad_error = "IsThereAnyDeal rate limit reached; try again shortly."
+                    break
+                itad_error = f"IsThereAnyDeal error (HTTP {exc.code})."
+            except Exception as exc:
+                itad_error = f"IsThereAnyDeal request failed: {exc}"
+
+        return results, itad_error
+
+    # ------------------------------------------------------------------
+    # HowLongToBeat Fetcher (Dynamic Next.js Endpoint Discovery + Token)
+    # ------------------------------------------------------------------
+
+    def _discover_hltb_config_sync(self, force_refresh: bool = False) -> Tuple[str, Optional[str]]:
+        if not force_refresh and self._hltb_config is not None:
+            search_url, init_url, fetched_at = self._hltb_config
+            if (time.time() - fetched_at) < HLTB_CONFIG_TTL_SECONDS:
+                return search_url, init_url
+
+        discovered_search: Optional[str] = None
+        discovered_init: Optional[str] = None
+
+        try:
+            homepage = self._http_get_text("https://howlongtobeat.com/")
+            chunk_paths = NEXT_SCRIPT_RE.findall(homepage)
+            prioritized = sorted(
+                dict.fromkeys(chunk_paths),
+                key=lambda p: 0 if ("_app" in p or "layout" in p) else 1,
+            )[:25]
+
+            for chunk in prioritized:
+                chunk_url = chunk if chunk.startswith("http") else f"https://howlongtobeat.com{chunk}"
+                try:
+                    js = self._http_get_text(
+                        chunk_url,
+                        headers={"Referer": "https://howlongtobeat.com/"},
+                    )
+                except Exception:
+                    continue
+
+                init_match = HLTB_INIT_RE.search(js)
+                if init_match:
+                    discovered_init = init_match.group(1)
+
+                api_match = HLTB_API_RE.search(js)
+                if api_match:
+                    candidate = api_match.group(1).rstrip("/")
+                    if not candidate.endswith("/init"):
+                        discovered_search = candidate
+
+                if discovered_search is None and discovered_init is not None:
+                    discovered_search = discovered_init[: -len("/init")]
+
+                if discovered_search is not None and discovered_init is not None:
+                    break
+        except Exception as exc:
+            decky.logger.info(f"HLTB config discovery fallback to default: {exc}")
+
+        search_path = discovered_search or "/api/search/site"
+        init_path = discovered_init or f"{search_path}/init"
+        search_url = f"https://howlongtobeat.com{search_path}"
+        init_url = f"https://howlongtobeat.com{init_path}"
+
+        self._hltb_config = (search_url, init_url, time.time())
+        return search_url, init_url
+
+    def _get_hltb_auth_sync(
+        self, init_url: str, force_refresh: bool = False
+    ) -> Optional[Tuple[str, Optional[str], Optional[Any]]]:
+        if not force_refresh and self._hltb_token is not None:
+            token, hp_key, hp_val, fetched_at = self._hltb_token
+            if (time.time() - fetched_at) < HLTB_TOKEN_TTL_SECONDS:
+                return token, hp_key, hp_val
+
+        try:
+            init_raw = self._http_get_text(
+                f"{init_url}?t={int(time.time() * 1000)}",
+                headers={
+                    "Referer": "https://howlongtobeat.com/",
+                    "Origin": "https://howlongtobeat.com",
+                    "Accept": "application/json",
+                },
+            )
+            init_json = json.loads(init_raw)
+            if isinstance(init_json, dict) and init_json.get("token"):
+                token = str(init_json["token"])
+                hp_key = str(init_json["hpKey"]) if init_json.get("hpKey") else None
+                hp_val = init_json.get("hpVal")
+                self._hltb_token = (token, hp_key, hp_val, time.time())
+                return token, hp_key, hp_val
+        except Exception:
+            pass
+        return None
+
+    def _query_hltb_sync(self, app_id: int, game_name: str) -> Dict[str, Any]:
+        terms = [t for t in normalize_game_title(game_name).split(" ") if t]
+        if not terms:
+            return parse_hltb_entry(None)
+
+        if time.time() < self._hltb_rate_limit_until:
+            return {
+                "status": "error",
+                "gameName": None,
+                "mainHours": None,
+                "mainExtraHours": None,
+                "completionistHours": None,
+                "allStylesHours": None,
+                "cached": False,
+            }
+
+        for attempt in range(2):
+            force = attempt > 0
+            search_url, init_url = self._discover_hltb_config_sync(force_refresh=force)
+            extra_headers: Dict[str, str] = {
+                "Origin": "https://howlongtobeat.com",
+                "Referer": "https://howlongtobeat.com/",
+            }
+            payload: Dict[str, Any] = {
+                "searchType": "games",
+                "searchTerms": terms,
+                "searchPage": 1,
+                "size": 20,
+                "searchOptions": {
+                    "games": {
+                        "userId": 0,
+                        "platform": "",
+                        "sortCategory": "popular",
+                        "rangeCategory": "main",
+                        "rangeTime": {"min": None, "max": None},
+                        "gameplay": {
+                            "perspective": "",
+                            "flow": "",
+                            "genre": "",
+                        },
+                        "year": "",
+                        "modifier": "",
+                    },
+                    "users": {"sortCategory": "postcount"},
+                    "lists": {"sortCategory": "follows"},
+                    "filter": "",
+                    "sort": 0,
+                    "randomizer": 0,
+                },
+                "useCache": True,
+            }
+
+            if init_url:
+                auth = self._get_hltb_auth_sync(init_url, force_refresh=force)
+                if auth is not None:
+                    token, hp_key, hp_val = auth
+                    extra_headers["x-auth-token"] = token
+                    if hp_key and hp_val is not None:
+                        extra_headers["x-hp-key"] = hp_key
+                        extra_headers["x-hp-val"] = str(hp_val)
+                        payload[hp_key] = hp_val
+
+            try:
+                res = self._http_post_json(search_url, payload, headers=extra_headers)
+                best = select_best_hltb_match((res or {}).get("data"), app_id, game_name)
+                return parse_hltb_entry(best)
+            except urllib.error.HTTPError as exc:
+                if exc.code in (403, 404) and attempt == 0:
+                    self._hltb_config = None
+                    self._hltb_token = None
+                    continue
+                if exc.code == 429:
+                    self._hltb_rate_limit_until = time.time() + RATE_LIMIT_COOLDOWN_SECONDS
+                raise
+
+        return parse_hltb_entry(None)
+
+    # ------------------------------------------------------------------
+    # Public RPCs
+    # ------------------------------------------------------------------
+
+    async def get_wishlist(
+        self,
+        steam_id: str = "",
+        country: str = "US",
+        client_app_ids: Optional[List[int]] = None,
+        force_refresh: bool = False,
+    ) -> Dict[str, Any]:
+        with self._settings_lock:
+            settings = dict(self._settings)
+
+        effective_steam_id = settings["steamIdOverride"] or str(steam_id or "").strip()
+        effective_country = normalize_country(settings["country"], fallback=country or "US")
+        itad_key = settings["itadApiKey"]
+
+        # 1. Fetch wishlist entries (public Steam Web API + optional client DynamicStore list)
+        wishlist_entries, steam_err = await asyncio.to_thread(
+            self._fetch_steam_wishlist_sync,
+            effective_steam_id,
+        )
+
+        clean_client_ids: List[int] = []
+        if isinstance(client_app_ids, list):
+            for raw_id in client_app_ids:
+                aid = _to_int(raw_id)
+                if aid is not None and aid > 0:
+                    clean_client_ids.append(aid)
+
+        source = "steam_api" if wishlist_entries else "none"
+        merged_map: Dict[int, Dict[str, Any]] = {}
+        for idx, entry in enumerate(wishlist_entries):
+            merged_map[entry["appId"]] = {
+                "appId": entry["appId"],
+                "priority": entry["priority"] or (idx + 1),
+                "dateAdded": entry["dateAdded"],
+            }
+
+        if clean_client_ids:
+            before_len = len(merged_map)
+            for aid in clean_client_ids:
+                if aid not in merged_map:
+                    merged_map[aid] = {
+                        "appId": aid,
+                        "priority": len(merged_map) + 1,
+                        "dateAdded": 0,
+                    }
+            if before_len == 0:
+                source = "client_store"
+            elif len(merged_map) > before_len:
+                source = "merged"
+
+        if not merged_map:
+            hint = (
+                "No wishlist items found. Make sure your Steam Profile -> Game Details "
+                "privacy is set to Public, or enter your 17-digit SteamID64 in plugin settings."
+            )
+            if steam_err:
+                self._last_error = steam_err
+            return {
+                "status": "private_or_empty",
+                "items": [],
+                "totalCount": 0,
+                "steamId": effective_steam_id,
+                "country": effective_country,
+                "source": "none",
+                "itadConfigured": bool(itad_key),
+                "itadError": None,
+                "hltbCachedCount": 0,
+                "fetchedAt": time.time(),
+                "message": hint,
+            }
+
+        app_ids = list(merged_map.keys())
+
+        # 2. Fetch Steam store metadata (cache + batched IStoreBrowseService)
+        store_map = (
+            {}
+            if force_refresh
+            else await asyncio.to_thread(self._read_store_cache, app_ids, effective_country)
+        )
+        missing_store_ids = [aid for aid in app_ids if aid not in store_map]
+        if missing_store_ids:
+            fetched_store = await asyncio.to_thread(
+                self._fetch_store_browse_batch_sync,
+                missing_store_ids,
+                effective_country,
+            )
+            store_map.update(fetched_store)
+
+        # 3. Map AppIDs -> ITAD UUIDs (keyless) & optionally fetch ITAD Overview (keyed)
+        itad_id_map: Dict[int, Optional[str]] = {}
+        itad_overview_map: Dict[int, Dict[str, Any]] = {}
+        itad_error: Optional[str] = None
+        try:
+            itad_id_map = await asyncio.to_thread(self._lookup_itad_ids_sync, app_ids)
+            if itad_key and itad_id_map:
+                itad_overview_map, itad_error = await asyncio.to_thread(
+                    self._fetch_itad_overview_sync,
+                    itad_id_map,
+                    effective_country,
+                    itad_key,
+                    force_refresh,
+                )
+        except Exception as exc:
+            itad_error = f"ITAD integration warning: {exc}"
+
+        # 4. Attach cached HLTB and Metacritic rows immediately without network delay
+        hltb_cached = await asyncio.to_thread(self._read_hltb_cache_batch, app_ids)
+        mc_cached = await asyncio.to_thread(self._read_metacritic_cache_batch, app_ids)
+        hltb_cached_count = 0
+
+        combined: List[Dict[str, Any]] = []
+        for idx, aid in enumerate(app_ids):
+            wish_meta = merged_map[aid]
+            store = store_map.get(aid) or {
+                "appId": aid,
+                "country": effective_country,
+                "name": f"App {aid}",
+                "shortDescription": "",
+                "headerImage": build_steam_asset_url(None, aid),
+                "developers": [],
+                "publishers": [],
+                "tags": [],
+                "isFree": False,
+                "priceCents": None,
+                "originalPriceCents": None,
+                "formattedPrice": "",
+                "formattedOriginalPrice": None,
+                "discountPct": 0,
+                "discountEndDate": None,
+                "deckCategory": 0,
+                "releaseDate": None,
+                "isComingSoon": False,
+                "isEarlyAccess": False,
+                "releaseText": None,
+                "reviewPercent": None,
+                "reviewCount": 0,
+                "reviewLabel": None,
+                "reviewScore": None,
+            }
+
+            hltb_entry: Optional[Dict[str, Any]] = None
+            if aid in hltb_cached:
+                hltb_entry, _ = hltb_cached[aid]
+                if hltb_entry.get("status") == "ok":
+                    hltb_cached_count += 1
+
+            mc_entry = mc_cached.get(aid)
+            combined.append(
+                {
+                    **store,
+                    "wishlistOrder": idx,
+                    "priority": wish_meta["priority"],
+                    "dateAdded": wish_meta["dateAdded"],
+                    "itadId": itad_id_map.get(aid),
+                    "itad": itad_overview_map.get(aid),
+                    "hltb": hltb_entry,
+                    "metacriticScore": mc_entry["score"] if mc_entry else None,
+                    "metacriticUrl": mc_entry["url"] if mc_entry else None,
+                    "metacriticLoaded": bool(mc_entry and mc_entry.get("loaded")),
+                }
+            )
+
+        self._last_error = itad_error
+        return {
+            "status": "ok",
+            "items": combined,
+            "totalCount": len(combined),
+            "steamId": effective_steam_id,
+            "country": effective_country,
+            "source": source,
+            "itadConfigured": bool(itad_key),
+            "itadError": itad_error,
+            "hltbCachedCount": hltb_cached_count,
+            "fetchedAt": time.time(),
+            "message": None,
+        }
+
+    def _fetch_hltb_batch_sync(self, games: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+        capped = games[:10]
+        clean_games: List[Tuple[int, str]] = []
+        for g in capped:
+            if not isinstance(g, dict):
+                continue
+            aid = _to_int(g.get("appId"))
+            name = str(g.get("name") or "").strip()
+            if aid and aid > 0 and name:
+                clean_games.append((aid, name))
+
+        if not clean_games:
+            return {}
+
+        cached_map = self._read_hltb_cache_batch([aid for aid, _ in clean_games])
+        out: Dict[str, Dict[str, Any]] = {}
+        live_count = 0
+
+        for aid, name in clean_games:
+            cached = cached_map.get(aid)
+            if cached is not None and cached[1]:
+                out[str(aid)] = cached[0]
+                continue
+
+            if live_count > 0:
+                time.sleep(0.25)
+            live_count += 1
+
+            try:
+                parsed = self._query_hltb_sync(aid, name)
+                self._write_hltb_cache(aid, name, parsed)
+                out[str(aid)] = parsed
+            except Exception as exc:
+                decky.logger.info(f"HLTB lookup failed for '{name}': {exc}")
+                if cached is not None:
+                    out[str(aid)] = cached[0]
+                else:
+                    err_entry = {
+                        "status": "error",
+                        "gameName": None,
+                        "mainHours": None,
+                        "mainExtraHours": None,
+                        "completionistHours": None,
+                        "allStylesHours": None,
+                        "cached": False,
+                    }
+                    self._write_hltb_cache(aid, name, err_entry)
+                    out[str(aid)] = err_entry
+
+        return out
+
+    async def fetch_hltb_batch(self, games: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+        if not isinstance(games, list) or not games:
+            return {"results": {}}
+        results = await asyncio.to_thread(self._fetch_hltb_batch_sync, games)
+        return {"results": results}
+
+    def _fetch_metacritic_batch_sync(self, app_ids: List[int]) -> Dict[str, Dict[str, Any]]:
+        clean_ids: List[int] = []
+        seen: set[int] = set()
+        for raw_id in app_ids[:10]:
+            aid = _to_int(raw_id)
+            if aid and aid > 0 and aid not in seen:
+                seen.add(aid)
+                clean_ids.append(aid)
+        if not clean_ids:
+            return {}
+
+        cached = self._read_metacritic_cache_batch(clean_ids)
+        out: Dict[str, Dict[str, Any]] = {}
+        live_count = 0
+
+        for aid in clean_ids:
+            if aid in cached:
+                out[str(aid)] = cached[aid]
+                continue
+            if live_count > 0:
+                time.sleep(0.15)
+            live_count += 1
+            out[str(aid)] = self._fetch_metacritic_sync(aid)
+
+        return out
+
+    async def fetch_metacritic_batch(
+        self, app_ids: Optional[List[int]] = None
+    ) -> Dict[str, Any]:
+        if not isinstance(app_ids, list) or not app_ids:
+            return {"results": {}}
+        results = await asyncio.to_thread(self._fetch_metacritic_batch_sync, app_ids)
+        return {"results": results}
+
+    async def get_game_deals(
+        self, app_id: int, country: str = "US", game_name: str = ""
+    ) -> Dict[str, Any]:
+        aid = _to_int(app_id, 0) or 0
+        with self._settings_lock:
+            settings = dict(self._settings)
+        effective_country = normalize_country(settings["country"], fallback=country or "US")
+        itad_key = settings["itadApiKey"]
+
+        itad_id: Optional[str] = None
+        itad_url: Optional[str] = None
+        deals: List[Dict[str, Any]] = []
+        itad_error: Optional[str] = None
+
+        if aid > 0:
+            id_map = await asyncio.to_thread(self._lookup_itad_ids_sync, [aid])
+            itad_id = id_map.get(aid)
+            cached_ov = await asyncio.to_thread(
+                self._read_itad_overview_cache, [aid], effective_country
+            )
+            if aid in cached_ov:
+                itad_url = cached_ov[aid].get("itadUrl")
+
+        if itad_key and itad_id:
+            url = (
+                "https://api.isthereanydeal.com/games/prices/v3"
+                f"?country={urllib.parse.quote(effective_country)}&key={urllib.parse.quote(itad_key)}"
+            )
+            try:
+                raw_prices = await asyncio.to_thread(self._http_post_json, url, [itad_id])
+                deals = parse_itad_prices_response(raw_prices)
+            except urllib.error.HTTPError as exc:
+                if exc.code in (401, 403):
+                    itad_error = "Invalid IsThereAnyDeal API key (HTTP 401/403)."
+                else:
+                    itad_error = f"ITAD prices request failed (HTTP {exc.code})."
+            except Exception as exc:
+                itad_error = f"ITAD prices request failed: {exc}"
+
+        hltb_entry: Optional[Dict[str, Any]] = None
+        if aid > 0 and game_name:
+            batch_res = await self.fetch_hltb_batch([{"appId": aid, "name": game_name}])
+            hltb_entry = (batch_res.get("results") or {}).get(str(aid))
+
+        mc_entry: Dict[str, Any] = {"score": None, "url": None, "loaded": False}
+        if aid > 0:
+            mc_res = await self.fetch_metacritic_batch([aid])
+            mc_entry = (mc_res.get("results") or {}).get(str(aid)) or mc_entry
+
+        if not itad_url and aid > 0:
+            itad_url = f"https://isthereanydeal.com/steam/app/{aid}/"
+
+        return {
+            "appId": aid,
+            "itadId": itad_id,
+            "itadUrl": itad_url,
+            "deals": deals,
+            "hltb": hltb_entry,
+            "metacriticScore": mc_entry.get("score"),
+            "metacriticUrl": mc_entry.get("url"),
+            "metacriticLoaded": bool(mc_entry.get("loaded")),
+            "itadConfigured": bool(itad_key),
+            "itadError": itad_error,
+        }
+
+    async def test_itad_key(self, api_key: str = "") -> Dict[str, Any]:
+        key_to_test = str(api_key or "").strip()
+        if not key_to_test:
+            with self._settings_lock:
+                key_to_test = self._settings["itadApiKey"]
+        if not key_to_test:
+            return {"ok": False, "message": "Enter an IsThereAnyDeal API key first."}
+
+        def _probe() -> Dict[str, Any]:
+            url = (
+                "https://api.isthereanydeal.com/games/overview/v2"
+                f"?country=US&key={urllib.parse.quote(key_to_test)}"
+            )
+            try:
+                data = self._http_post_json(
+                    url,
+                    ["018d937e-f835-710c-b95b-928e277b187e"],
+                )
+                if isinstance(data, dict) and "prices" in data:
+                    return {
+                        "ok": True,
+                        "message": "ITAD API key verified! Historical lows & multi-store deals are active.",
+                    }
+                return {"ok": False, "message": "Unexpected response from IsThereAnyDeal API."}
+            except urllib.error.HTTPError as exc:
+                if exc.code in (401, 403):
+                    return {"ok": False, "message": "Invalid ITAD API key (HTTP 401/403)."}
+                return {"ok": False, "message": f"ITAD returned HTTP {exc.code}."}
+            except Exception as exc:
+                return {"ok": False, "message": f"Connection error: {exc}"}
+
+        return await asyncio.to_thread(_probe)
+
+    async def clear_cache(self) -> Dict[str, Any]:
+        try:
+            with self._db_lock:
+                if self._db_conn is not None:
+                    self._db_conn.execute("DELETE FROM store_items")
+                    self._db_conn.execute("DELETE FROM itad_ids")
+                    self._db_conn.execute("DELETE FROM itad_overview")
+                    self._db_conn.execute("DELETE FROM hltb_cache")
+                    self._db_conn.execute("DELETE FROM metacritic_cache")
+                    self._db_conn.commit()
+            return {"ok": True, "message": "Cleared wishlist, ITAD, HLTB, and Metacritic caches."}
+        except Exception as exc:
+            decky.logger.error(f"Failed to clear cache: {exc}")
+            return {"ok": False, "message": str(exc)}
+
+    async def get_diagnostics(self) -> Dict[str, Any]:
+        store_count = 0
+        itad_id_count = 0
+        itad_overview_count = 0
+        hltb_count = 0
+        mc_count = 0
+        size_bytes = 0
+        try:
+            with self._db_lock:
+                if self._db_conn is not None:
+                    store_count = int(
+                        (self._db_conn.execute("SELECT COUNT(*) FROM store_items").fetchone() or [0])[0]
+                    )
+                    itad_id_count = int(
+                        (self._db_conn.execute("SELECT COUNT(*) FROM itad_ids").fetchone() or [0])[0]
+                    )
+                    itad_overview_count = int(
+                        (self._db_conn.execute("SELECT COUNT(*) FROM itad_overview").fetchone() or [0])[0]
+                    )
+                    hltb_count = int(
+                        (self._db_conn.execute("SELECT COUNT(*) FROM hltb_cache").fetchone() or [0])[0]
+                    )
+                    mc_count = int(
+                        (self._db_conn.execute("SELECT COUNT(*) FROM metacritic_cache").fetchone() or [0])[0]
+                    )
+            if self.db_path.exists():
+                size_bytes = self.db_path.stat().st_size
+        except Exception as exc:
+            decky.logger.warning(f"Failed to read diagnostics: {exc}")
+
+        with self._settings_lock:
+            settings = dict(self._settings)
+
+        return {
+            "storeCachedCount": store_count,
+            "itadIdCount": itad_id_count,
+            "itadOverviewCount": itad_overview_count,
+            "hltbCachedCount": hltb_count,
+            "metacriticCachedCount": mc_count,
+            "dbSizeBytes": size_bytes,
+            "itadConfigured": bool(settings["itadApiKey"]),
+            "country": settings["country"],
+            "lastError": self._last_error,
+        }

@@ -1,0 +1,11 @@
+{
+  "name": "Wishlist Browser",
+  "author": "matth",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": ["wishlist", "deals", "hltb", "isthereanydeal", "store", "ui"],
+    "description": "Controller-friendly Steam Wishlist browser with filters, sorting, HowLongToBeat times, and IsThereAnyDeal historical lows & multi-store price comparisons.",
+    "image": ""
+  }
+}

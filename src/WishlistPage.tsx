@@ -1,0 +1,1052 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { call } from "@decky/api";
+import {
+  DialogButton,
+  Dropdown,
+  Focusable,
+  Navigation,
+  showModal,
+  Spinner,
+} from "@decky/ui";
+import {
+  FaArrowLeft,
+  FaClock,
+  FaExternalLinkAlt,
+  FaFilter,
+  FaHeart,
+  FaSearch,
+  FaSync,
+  FaTag,
+} from "react-icons/fa";
+import { GameDetailModal } from "./GameDetailModal";
+import { SearchModal } from "./SearchModal";
+import {
+  detectCountryCode,
+  detectCurrentSteamId,
+  openSteamStorePage,
+  readClientWishlistAppIds,
+} from "./steamClient";
+import type {
+  HltbData,
+  LengthFilter,
+  SortMode,
+  WishlistFilters,
+  WishlistGame,
+  WishlistResponse,
+  WishlistSettings,
+} from "./types";
+import {
+  chunkIntoRows,
+  computeDealMetrics,
+  formatHltbPill,
+  formatPrice,
+  formatReviewCount,
+  filterAndSortWishlist,
+  getDeckCompatInfo,
+  getMetacriticColor,
+  getReviewColor,
+  summarizeWishlist,
+} from "./utils";
+
+const PAGE_SIZE = 30;
+const HLTB_BATCH_SIZE = 6;
+const MC_BATCH_SIZE = 8;
+const MC_CYCLE = [0, 70, 80, 85, 90];
+const REVIEW_CYCLE = [0, 70, 80, 90, 95];
+
+const DEFAULT_SETTINGS: WishlistSettings = {
+  itadApiKey: "",
+  country: "AUTO",
+  steamIdOverride: "",
+  hltbDisplay: "main",
+  autoFetchHltb: true,
+  cardsPerRow: 3,
+  maxPriceFilter: 20,
+  defaultSort: "priority",
+};
+
+const SORT_OPTIONS: { data: SortMode; label: string }[] = [
+  { data: "priority", label: "Sort: Wishlist Priority" },
+  { data: "discount", label: "Sort: Biggest Discount" },
+  { data: "price_asc", label: "Sort: Price (Low → High)" },
+  { data: "deal_score", label: "Sort: Best vs Historical Low" },
+  { data: "reviews", label: "Sort: Highest Rated" },
+  { data: "metacritic", label: "Sort: Highest Metacritic" },
+  { data: "hltb_asc", label: "Sort: Shortest to Beat (HLTB)" },
+  { data: "date_added", label: "Sort: Recently Added" },
+  { data: "release_date", label: "Sort: Release Date" },
+];
+
+const LENGTH_CYCLE: LengthFilter[] = ["any", "short", "medium", "long"];
+const LENGTH_LABELS: Record<LengthFilter, string> = {
+  any: "Length: Any",
+  short: "Length: <10h",
+  medium: "Length: 10–25h",
+  long: "Length: 25h+",
+};
+
+const PAGE_CSS = `
+  .dwb-card {
+    background: rgba(24, 34, 48, 0.92);
+    border: 2px solid rgba(255, 255, 255, 0.08);
+    border-radius: 10px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+    cursor: pointer;
+  }
+  .dwb-card.dwb-focused,
+  .dwb-card.gpfocus {
+    transform: translateY(-2px) scale(1.015);
+    border-color: #66c0f4 !important;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), 0 0 0 2px rgba(102, 192, 244, 0.35);
+    outline: none;
+  }
+  .dwb-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 12px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    background: rgba(255, 255, 255, 0.08);
+    color: #c6d4df;
+    border: 2px solid transparent;
+    cursor: pointer;
+    user-select: none;
+  }
+  .dwb-chip.dwb-chip-active {
+    background: rgba(102, 192, 244, 0.22);
+    color: #ffffff;
+    border-color: rgba(102, 192, 244, 0.65);
+  }
+  .dwb-chip.dwb-focused,
+  .dwb-chip.gpfocus {
+    border-color: #ffffff !important;
+    box-shadow: 0 0 0 2px rgba(102, 192, 244, 0.5);
+    outline: none;
+  }
+`;
+
+export const WishlistPage: React.FC = () => {
+  const [settings, setSettings] = useState<WishlistSettings>(DEFAULT_SETTINGS);
+  const [games, setGames] = useState<WishlistGame[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [country, setCountry] = useState("US");
+  const [itadConfigured, setItadConfigured] = useState(false);
+  const [itadError, setItadError] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [sortMode, setSortMode] = useState<SortMode>("priority");
+  const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
+
+  const [filters, setFilters] = useState<WishlistFilters>({
+    onSaleOnly: false,
+    historicalLowOnly: false,
+    deckVerifiedOnly: false,
+    underMaxPrice: false,
+    maxPriceDollars: 20,
+    minMetacritic: 0,
+    minReviewPercent: 0,
+    lengthFilter: "any",
+    searchQuery: "",
+  });
+
+  const hltbInflightRef = useRef<Set<number>>(new Set());
+  const mcInflightRef = useRef<Set<number>>(new Set());
+  const loadGenRef = useRef(0);
+
+  const loadWishlist = useCallback(async (forceRefresh: boolean = false) => {
+    const gen = ++loadGenRef.current;
+    if (forceRefresh) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
+    setStatusMessage(null);
+    hltbInflightRef.current.clear();
+    mcInflightRef.current.clear();
+
+    try {
+      const [loadedSettings, detectedCountry] = await Promise.all([
+        call<[], WishlistSettings>("get_settings").catch(() => DEFAULT_SETTINGS),
+        detectCountryCode(),
+      ]);
+      if (gen !== loadGenRef.current) return;
+
+      setSettings(loadedSettings);
+      setSortMode((prev) => (forceRefresh ? prev : loadedSettings.defaultSort || "priority"));
+      setFilters((prev) => ({
+        ...prev,
+        maxPriceDollars: loadedSettings.maxPriceFilter || 20,
+      }));
+
+      const steamId = detectCurrentSteamId();
+      const clientIds = readClientWishlistAppIds();
+
+      const resp = await call<
+        [string, string, number[], boolean],
+        WishlistResponse
+      >("get_wishlist", steamId, detectedCountry, clientIds, forceRefresh);
+
+      if (gen !== loadGenRef.current) return;
+
+      setCountry(resp.country || detectedCountry || "US");
+      setItadConfigured(Boolean(resp.itadConfigured));
+      setItadError(resp.itadError || null);
+
+      if (resp.status === "ok") {
+        setGames(resp.items || []);
+        setStatusMessage(null);
+      } else {
+        setGames([]);
+        setStatusMessage(resp.message || "Could not load wishlist.");
+      }
+    } catch (err) {
+      if (gen !== loadGenRef.current) return;
+      setGames([]);
+      setStatusMessage(`Failed to load wishlist: ${String(err)}`);
+    } finally {
+      if (gen === loadGenRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    loadWishlist(false);
+    return () => {
+      loadGenRef.current += 1;
+    };
+  }, [loadWishlist]);
+
+  // Reset pagination when filters or sort change
+  useEffect(() => {
+    setVisibleLimit(PAGE_SIZE);
+  }, [filters, sortMode]);
+
+  const filteredGames = useMemo(
+    () => filterAndSortWishlist(games, filters, sortMode),
+    [games, filters, sortMode]
+  );
+
+  const visibleGames = useMemo(
+    () => filteredGames.slice(0, visibleLimit),
+    [filteredGames, visibleLimit]
+  );
+
+  const rows = useMemo(
+    () => chunkIntoRows(visibleGames, settings.cardsPerRow),
+    [visibleGames, settings.cardsPerRow]
+  );
+
+  const summary = useMemo(() => summarizeWishlist(games), [games]);
+
+  const mergeHltbUpdates = useCallback((updates: Record<string, HltbData>) => {
+    setGames((prev) =>
+      prev.map((g) => {
+        const next = updates[String(g.appId)];
+        return next ? { ...g, hltb: next } : g;
+      })
+    );
+  }, []);
+
+  const mergeMetacriticUpdates = useCallback(
+    (updates: Record<string, { score: number | null; url: string | null; loaded: boolean }>) => {
+      setGames((prev) =>
+        prev.map((g) => {
+          const next = updates[String(g.appId)];
+          return next
+            ? {
+                ...g,
+                metacriticScore: next.score,
+                metacriticUrl: next.url,
+                metacriticLoaded: next.loaded,
+              }
+            : g;
+        })
+      );
+    },
+    []
+  );
+
+  // Polite background HLTB fetching for visible cards lacking HLTB data
+  useEffect(() => {
+    if (!settings.autoFetchHltb || settings.hltbDisplay === "off" || loading) {
+      return;
+    }
+
+    const candidates = visibleGames
+      .filter(
+        (g) =>
+          g.appId > 0 &&
+          g.name &&
+          g.hltb === null &&
+          !g.isComingSoon &&
+          !hltbInflightRef.current.has(g.appId)
+      )
+      .slice(0, HLTB_BATCH_SIZE);
+
+    if (candidates.length === 0) return;
+
+    let cancelled = false;
+    const gen = loadGenRef.current;
+    for (const c of candidates) {
+      hltbInflightRef.current.add(c.appId);
+    }
+
+    const payload = candidates.map((c) => ({ appId: c.appId, name: c.name }));
+    call<[{ appId: number; name: string }[]], { results: Record<string, HltbData> }>(
+      "fetch_hltb_batch",
+      payload
+    )
+      .then((res) => {
+        if (cancelled || gen !== loadGenRef.current) return;
+        if (res && res.results && Object.keys(res.results).length > 0) {
+          mergeHltbUpdates(res.results);
+        }
+      })
+      .catch(() => {
+        // Ignore non-fatal background HLTB error
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [visibleGames, settings.autoFetchHltb, settings.hltbDisplay, loading, mergeHltbUpdates]);
+
+  const releasedGames = useMemo(
+    () => games.filter((g) => g.appId > 0 && !g.isComingSoon),
+    [games]
+  );
+  const mcLoadedReleasedCount = useMemo(
+    () => releasedGames.filter((g) => g.metacriticLoaded).length,
+    [releasedGames]
+  );
+
+  // Polite background Metacritic fetching: visible games first, full list when MC filter/sort is active
+  useEffect(() => {
+    if (loading || games.length === 0) {
+      return;
+    }
+
+    const visibleCandidates = visibleGames
+      .filter(
+        (g) =>
+          g.appId > 0 &&
+          !g.isComingSoon &&
+          !g.metacriticLoaded &&
+          !mcInflightRef.current.has(g.appId)
+      )
+      .map((g) => g.appId);
+
+    const needsFullScan = filters.minMetacritic > 0 || sortMode === "metacritic";
+    const fullScanCandidates = needsFullScan
+      ? releasedGames
+          .filter((g) => !g.metacriticLoaded && !mcInflightRef.current.has(g.appId))
+          .map((g) => g.appId)
+      : [];
+
+    const batchIds = (visibleCandidates.length > 0 ? visibleCandidates : fullScanCandidates).slice(
+      0,
+      MC_BATCH_SIZE
+    );
+    if (batchIds.length === 0) return;
+
+    let cancelled = false;
+    const gen = loadGenRef.current;
+    for (const id of batchIds) {
+      mcInflightRef.current.add(id);
+    }
+
+    call<
+      [number[]],
+      { results: Record<string, { score: number | null; url: string | null; loaded: boolean }> }
+    >("fetch_metacritic_batch", batchIds)
+      .then((res) => {
+        if (cancelled || gen !== loadGenRef.current) return;
+        if (res && res.results && Object.keys(res.results).length > 0) {
+          mergeMetacriticUpdates(res.results);
+        }
+      })
+      .catch(() => {
+        // Ignore non-fatal background Metacritic error
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    visibleGames,
+    releasedGames,
+    games.length,
+    filters.minMetacritic,
+    sortMode,
+    loading,
+    mergeMetacriticUpdates,
+  ]);
+
+  const handleOpenSearch = () => {
+    showModal(
+      <SearchModal
+        initialQuery={filters.searchQuery}
+        onApply={(q) => setFilters((prev) => ({ ...prev, searchQuery: q }))}
+      />
+    );
+  };
+
+  const handleOpenDetails = (game: WishlistGame) => {
+    showModal(
+      <GameDetailModal
+        game={game}
+        country={country}
+        onHltbLoaded={(appId, hltb) => mergeHltbUpdates({ [String(appId)]: hltb })}
+        onMetacriticLoaded={(appId, mc) => mergeMetacriticUpdates({ [String(appId)]: mc })}
+      />
+    );
+  };
+
+  const handleCycleLength = () => {
+    const idx = LENGTH_CYCLE.indexOf(filters.lengthFilter);
+    const next = LENGTH_CYCLE[(idx + 1) % LENGTH_CYCLE.length];
+    setFilters((prev) => ({ ...prev, lengthFilter: next }));
+  };
+
+  const handleCycleMetacritic = () => {
+    const idx = MC_CYCLE.indexOf(filters.minMetacritic);
+    const next = MC_CYCLE[(idx + 1) % MC_CYCLE.length];
+    setFilters((prev) => ({ ...prev, minMetacritic: next }));
+  };
+
+  const handleCycleReviews = () => {
+    const idx = REVIEW_CYCLE.indexOf(filters.minReviewPercent);
+    const next = REVIEW_CYCLE[(idx + 1) % REVIEW_CYCLE.length];
+    setFilters((prev) => ({ ...prev, minReviewPercent: next }));
+  };
+
+  const hasActiveFilters =
+    filters.onSaleOnly ||
+    filters.historicalLowOnly ||
+    filters.deckVerifiedOnly ||
+    filters.underMaxPrice ||
+    filters.minMetacritic > 0 ||
+    filters.minReviewPercent > 0 ||
+    filters.lengthFilter !== "any" ||
+    filters.searchQuery.trim().length > 0;
+
+  const resetFilters = () => {
+    setFilters({
+      onSaleOnly: false,
+      historicalLowOnly: false,
+      deckVerifiedOnly: false,
+      underMaxPrice: false,
+      maxPriceDollars: settings.maxPriceFilter || 20,
+      minMetacritic: 0,
+      minReviewPercent: 0,
+      lengthFilter: "any",
+      searchQuery: "",
+    });
+  };
+
+  return (
+    <div
+      style={{
+        position: "fixed",
+        inset: 0,
+        background: "linear-gradient(180deg, #131b26 0%, #0d1219 100%)",
+        color: "#ffffff",
+      }}
+    >
+      <style>{PAGE_CSS}</style>
+      <Focusable
+        style={{
+          position: "absolute",
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: "48px",
+          overflowY: "auto",
+          overflowX: "hidden",
+          scrollPaddingTop: "60px",
+          scrollPaddingBottom: "32px",
+          padding: "54px 28px 36px",
+          boxSizing: "border-box",
+        }}
+      >
+
+      {/* Top Header */}
+      <Focusable
+        flow-children="horizontal"
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: "12px",
+          marginBottom: "14px",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+          <DialogButton
+            onClick={() => Navigation.NavigateBack()}
+            style={{
+              width: "auto",
+              minWidth: "90px",
+              padding: "8px 14px",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "8px",
+            }}
+          >
+            <FaArrowLeft size={12} /> Back
+          </DialogButton>
+
+          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+            <FaHeart color="#66c0f4" size={20} />
+            <span style={{ fontSize: "24px", fontWeight: 800, letterSpacing: "0.2px" }}>
+              Wishlist Browser
+            </span>
+          </div>
+
+          {games.length > 0 && (
+            <span
+              style={{
+                fontSize: "12px",
+                color: "#c6d4df",
+                backgroundColor: "rgba(255,255,255,0.07)",
+                padding: "4px 10px",
+                borderRadius: "999px",
+              }}
+            >
+              {summary.total} games · {summary.onSaleCount} on sale
+              {itadConfigured ? ` · ${summary.historicalLowCount} at all-time low` : ""}
+              {` · ${country}`}
+              {(filters.minMetacritic > 0 || sortMode === "metacritic") &&
+              mcLoadedReleasedCount < releasedGames.length
+                ? ` · Scanning MC ${mcLoadedReleasedCount}/${releasedGames.length}`
+                : ""}
+            </span>
+          )}
+        </div>
+
+        <DialogButton
+          onClick={() => loadWishlist(true)}
+          disabled={refreshing || loading}
+          style={{
+            width: "auto",
+            minWidth: "120px",
+            padding: "8px 14px",
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "8px",
+          }}
+        >
+          <FaSync size={12} /> {refreshing ? "Refreshing..." : "Refresh"}
+        </DialogButton>
+      </Focusable>
+
+      {/* Optional Setup / Warning Strips */}
+      {!loading && !itadConfigured && games.length > 0 && (
+        <div
+          style={{
+            backgroundColor: "rgba(102, 192, 244, 0.1)",
+            border: "1px solid rgba(102, 192, 244, 0.3)",
+            borderRadius: "8px",
+            padding: "8px 14px",
+            marginBottom: "12px",
+            fontSize: "12px",
+            color: "#c6d4df",
+          }}
+        >
+          Tip: Add a free IsThereAnyDeal API key (from isthereanydeal.com/dev/app/) in Quick Access
+          Menu → Wishlist Browser to unlock <strong>Historical Lows</strong> and multi-store deal
+          comparisons.
+        </div>
+      )}
+
+      {itadError && (
+        <div
+          style={{
+            backgroundColor: "rgba(229, 115, 115, 0.14)",
+            border: "1px solid rgba(229, 115, 115, 0.4)",
+            borderRadius: "8px",
+            padding: "8px 14px",
+            marginBottom: "12px",
+            fontSize: "12px",
+            color: "#ffb4b4",
+          }}
+        >
+          {itadError}
+        </div>
+      )}
+
+      {/* Filter & Sort Toolbar */}
+      <Focusable
+        flow-children="horizontal"
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: "10px",
+          backgroundColor: "rgba(0,0,0,0.26)",
+          borderRadius: "10px",
+          padding: "10px 12px",
+          marginBottom: "18px",
+          border: "1px solid rgba(255,255,255,0.06)",
+        }}
+      >
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
+          <Focusable
+            className={`dwb-chip ${filters.onSaleOnly ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={() => setFilters((p) => ({ ...p, onSaleOnly: !p.onSaleOnly }))}
+            onClick={() => setFilters((p) => ({ ...p, onSaleOnly: !p.onSaleOnly }))}
+          >
+            <FaTag size={11} /> On Sale
+          </Focusable>
+
+          {itadConfigured && (
+            <Focusable
+              className={`dwb-chip ${filters.historicalLowOnly ? "dwb-chip-active" : ""}`}
+              focusClassName="dwb-focused"
+              onActivate={() =>
+                setFilters((p) => ({ ...p, historicalLowOnly: !p.historicalLowOnly }))
+              }
+              onClick={() =>
+                setFilters((p) => ({ ...p, historicalLowOnly: !p.historicalLowOnly }))
+              }
+            >
+              ★ Historical Low
+            </Focusable>
+          )}
+
+          <Focusable
+            className={`dwb-chip ${filters.deckVerifiedOnly ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={() =>
+              setFilters((p) => ({ ...p, deckVerifiedOnly: !p.deckVerifiedOnly }))
+            }
+            onClick={() =>
+              setFilters((p) => ({ ...p, deckVerifiedOnly: !p.deckVerifiedOnly }))
+            }
+          >
+            Deck Verified+
+          </Focusable>
+
+          <Focusable
+            className={`dwb-chip ${filters.underMaxPrice ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={() => setFilters((p) => ({ ...p, underMaxPrice: !p.underMaxPrice }))}
+            onClick={() => setFilters((p) => ({ ...p, underMaxPrice: !p.underMaxPrice }))}
+          >
+            ≤ {formatPrice(settings.maxPriceFilter * 100, country)}
+          </Focusable>
+
+          <Focusable
+            className={`dwb-chip ${filters.minMetacritic > 0 ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={handleCycleMetacritic}
+            onClick={handleCycleMetacritic}
+          >
+            {filters.minMetacritic > 0 ? `MC ${filters.minMetacritic}+` : "MC: Any"}
+          </Focusable>
+
+          <Focusable
+            className={`dwb-chip ${filters.minReviewPercent > 0 ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={handleCycleReviews}
+            onClick={handleCycleReviews}
+          >
+            {filters.minReviewPercent > 0
+              ? `Reviews ${filters.minReviewPercent}%+`
+              : "Reviews: Any"}
+          </Focusable>
+
+          <Focusable
+            className={`dwb-chip ${filters.lengthFilter !== "any" ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={handleCycleLength}
+            onClick={handleCycleLength}
+          >
+            <FaClock size={11} /> {LENGTH_LABELS[filters.lengthFilter]}
+          </Focusable>
+
+          <Focusable
+            className={`dwb-chip ${filters.searchQuery ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={handleOpenSearch}
+            onClick={handleOpenSearch}
+          >
+            <FaSearch size={11} />{" "}
+            {filters.searchQuery ? `"${filters.searchQuery}"` : "Search"}
+          </Focusable>
+
+          {hasActiveFilters && (
+            <Focusable
+              className="dwb-chip"
+              focusClassName="dwb-focused"
+              onActivate={resetFilters}
+              onClick={resetFilters}
+            >
+              <FaFilter size={11} /> Clear
+            </Focusable>
+          )}
+        </div>
+
+        <div style={{ minWidth: "235px" }}>
+          <Dropdown
+            rgOptions={SORT_OPTIONS}
+            selectedOption={sortMode}
+            onChange={(opt) => opt?.data && setSortMode(opt.data as SortMode)}
+          />
+        </div>
+      </Focusable>
+
+      {/* Main Content */}
+      {loading ? (
+        <div
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "80px 20px",
+            gap: "14px",
+            color: "#c6d4df",
+          }}
+        >
+          <Spinner style={{ width: "36px", height: "36px" }} />
+          <div style={{ fontSize: "15px" }}>Loading your Steam Wishlist & deals...</div>
+        </div>
+      ) : statusMessage ? (
+        <div
+          style={{
+            backgroundColor: "rgba(255,255,255,0.04)",
+            border: "1px solid rgba(255,255,255,0.1)",
+            borderRadius: "10px",
+            padding: "28px",
+            maxWidth: "620px",
+            margin: "40px auto",
+            textAlign: "center",
+          }}
+        >
+          <div style={{ fontSize: "17px", fontWeight: 700, marginBottom: "8px" }}>
+            Wishlist Unavailable
+          </div>
+          <div style={{ fontSize: "13px", color: "#c6d4df", lineHeight: 1.5, marginBottom: "18px" }}>
+            {statusMessage}
+          </div>
+          <Focusable style={{ display: "inline-flex", gap: "10px" }} flow-children="horizontal">
+            <DialogButton onClick={() => loadWishlist(true)}>Retry</DialogButton>
+          </Focusable>
+        </div>
+      ) : filteredGames.length === 0 ? (
+        <div
+          style={{
+            backgroundColor: "rgba(255,255,255,0.04)",
+            border: "1px solid rgba(255,255,255,0.1)",
+            borderRadius: "10px",
+            padding: "28px",
+            maxWidth: "560px",
+            margin: "40px auto",
+            textAlign: "center",
+          }}
+        >
+          <div style={{ fontSize: "16px", fontWeight: 700, marginBottom: "8px" }}>
+            No games match the current filters
+          </div>
+          <div style={{ fontSize: "13px", color: "#8f98a0", marginBottom: "16px" }}>
+            {games.length} total games are on your wishlist.
+          </div>
+          <DialogButton onClick={resetFilters}>Reset Filters</DialogButton>
+        </div>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+          {rows.map((rowGames, rowIdx) => (
+            <Focusable
+              key={`row-${rowIdx}`}
+              flow-children="horizontal"
+              style={{
+                display: "grid",
+                gridTemplateColumns: `repeat(${settings.cardsPerRow}, minmax(0, 1fr))`,
+                gap: "16px",
+              }}
+            >
+              {rowGames.map((game) => {
+                const deck = getDeckCompatInfo(game.deckCategory);
+                const deals = computeDealMetrics(game);
+                const hltbText = formatHltbPill(game.hltb, settings.hltbDisplay);
+                const steamPriceStr = game.isFree
+                  ? "Free"
+                  : formatPrice(game.priceCents, country, game.formattedPrice) ||
+                    (game.isComingSoon ? game.releaseText || "Coming Soon" : "TBA");
+                const lowest = game.itad?.lowest;
+
+                return (
+                  <Focusable
+                    key={game.appId}
+                    className="dwb-card"
+                    focusClassName="dwb-focused"
+                    onActivate={() => handleOpenDetails(game)}
+                    onClick={() => handleOpenDetails(game)}
+                  >
+                    {/* Cover Image */}
+                    <div
+                      style={{
+                        position: "relative",
+                        width: "100%",
+                        aspectRatio: "460 / 215",
+                        backgroundColor: "#101720",
+                        overflow: "hidden",
+                      }}
+                    >
+                      <img
+                        src={game.headerImage}
+                        alt={game.name}
+                        loading="lazy"
+                        style={{
+                          width: "100%",
+                          height: "100%",
+                          objectFit: "cover",
+                          display: "block",
+                        }}
+                      />
+
+                      {/* Top-left Deck badge */}
+                      {game.deckCategory > 0 && (
+                        <span
+                          style={{
+                            position: "absolute",
+                            top: "8px",
+                            left: "8px",
+                            backgroundColor: "rgba(11, 17, 23, 0.86)",
+                            color: deck.color,
+                            border: `1px solid ${deck.color}`,
+                            fontSize: "10px",
+                            fontWeight: 700,
+                            padding: "2px 6px",
+                            borderRadius: "4px",
+                          }}
+                        >
+                          {deck.shortLabel}
+                        </span>
+                      )}
+
+                      {/* Top-right Discount & Historical Low badges */}
+                      <div
+                        style={{
+                          position: "absolute",
+                          top: "8px",
+                          right: "8px",
+                          display: "flex",
+                          gap: "4px",
+                          alignItems: "center",
+                        }}
+                      >
+                        {deals.isHistoricalLow && (
+                          <span
+                            style={{
+                              backgroundColor: "#ffd75e",
+                              color: "#1a1400",
+                              fontSize: "10px",
+                              fontWeight: 800,
+                              padding: "2px 6px",
+                              borderRadius: "4px",
+                            }}
+                          >
+                            ★ ALL-TIME LOW
+                          </span>
+                        )}
+                        {!deals.isHistoricalLow && deals.isNearHistoricalLow && (
+                          <span
+                            style={{
+                              backgroundColor: "rgba(255, 215, 94, 0.88)",
+                              color: "#1a1400",
+                              fontSize: "10px",
+                              fontWeight: 700,
+                              padding: "2px 6px",
+                              borderRadius: "4px",
+                            }}
+                          >
+                            NEAR LOW
+                          </span>
+                        )}
+                        {game.discountPct > 0 && (
+                          <span
+                            style={{
+                              backgroundColor: "#4c6b22",
+                              color: "#beee11",
+                              fontSize: "11px",
+                              fontWeight: 800,
+                              padding: "2px 6px",
+                              borderRadius: "4px",
+                            }}
+                          >
+                            -{game.discountPct}%
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Body */}
+                    <div
+                      style={{
+                        padding: "10px 12px 12px",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "6px",
+                        flex: 1,
+                        justifyContent: "space-between",
+                      }}
+                    >
+                      <div
+                        style={{
+                          fontSize: "14px",
+                          fontWeight: 700,
+                          color: "#ffffff",
+                          lineHeight: 1.25,
+                          display: "-webkit-box",
+                          WebkitLineClamp: 2,
+                          WebkitBoxOrient: "vertical",
+                          overflow: "hidden",
+                        }}
+                      >
+                        {game.name}
+                      </div>
+
+                      {/* Price & ITAD row */}
+                      <div>
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "baseline",
+                            gap: "8px",
+                          }}
+                        >
+                          <div style={{ display: "flex", alignItems: "baseline", gap: "6px" }}>
+                            <span style={{ fontSize: "15px", fontWeight: 800, color: "#ffffff" }}>
+                              {steamPriceStr}
+                            </span>
+                            {game.discountPct > 0 && game.formattedOriginalPrice && (
+                              <span
+                                style={{
+                                  fontSize: "11px",
+                                  color: "#76808c",
+                                  textDecoration: "line-through",
+                                }}
+                              >
+                                {game.formattedOriginalPrice}
+                              </span>
+                            )}
+                          </div>
+
+                          {lowest && lowest.priceCents !== null && (
+                            <span style={{ fontSize: "11px", color: "#8f98a0" }}>
+                              Low: {formatPrice(lowest.priceCents, lowest.currency)}
+                            </span>
+                          )}
+                        </div>
+
+                        {deals.isCheaperElsewhere && game.itad?.current && (
+                          <div
+                            style={{
+                              marginTop: "4px",
+                              fontSize: "11px",
+                              fontWeight: 700,
+                              color: "#beee11",
+                            }}
+                          >
+                            Best: {formatPrice(game.itad.current.priceCents, game.itad.current.currency)} at{" "}
+                            {game.itad.current.shopName} (-{game.itad.current.cut}%)
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Footer Metadata: Reviews + HLTB */}
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: "6px",
+                          paddingTop: "6px",
+                          borderTop: "1px solid rgba(255,255,255,0.06)",
+                          fontSize: "11px",
+                        }}
+                      >
+                        <span style={{ color: getReviewColor(game.reviewPercent), fontWeight: 600 }}>
+                          {game.reviewPercent !== null
+                            ? `${game.reviewPercent}% (${formatReviewCount(game.reviewCount)})`
+                            : game.isComingSoon
+                              ? game.releaseText || "Upcoming"
+                              : "No reviews"}
+                        </span>
+
+                        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                          {game.metacriticScore !== null && game.metacriticScore !== undefined && (
+                            <span
+                              style={{
+                                backgroundColor: "rgba(0, 0, 0, 0.35)",
+                                color: getMetacriticColor(game.metacriticScore),
+                                border: `1px solid ${getMetacriticColor(game.metacriticScore)}`,
+                                padding: "1px 5px",
+                                borderRadius: "4px",
+                                fontWeight: 700,
+                              }}
+                            >
+                              MC {game.metacriticScore}
+                            </span>
+                          )}
+                          {hltbText && (
+                            <span
+                              style={{
+                                backgroundColor: "rgba(102, 192, 244, 0.16)",
+                                color: "#9fd6f9",
+                                padding: "2px 6px",
+                                borderRadius: "4px",
+                                fontWeight: 600,
+                              }}
+                            >
+                              ⏱ {hltbText}
+                            </span>
+                          )}
+                          <span
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openSteamStorePage(game.appId);
+                            }}
+                            style={{ color: "#8f98a0", display: "inline-flex" }}
+                            title="Steam Store"
+                          >
+                            <FaExternalLinkAlt size={10} />
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </Focusable>
+                );
+              })}
+            </Focusable>
+          ))}
+
+          {filteredGames.length > visibleGames.length && (
+            <Focusable style={{ display: "flex", justifyContent: "center", marginTop: "8px" }}>
+              <DialogButton
+                onClick={() => setVisibleLimit((prev) => prev + PAGE_SIZE)}
+                style={{ width: "auto", minWidth: "240px", padding: "10px 22px" }}
+              >
+                Load More ({visibleGames.length} of {filteredGames.length})
+              </DialogButton>
+            </Focusable>
+          )}
+        </div>
+      )}
+      </Focusable>
+    </div>
+  );
+};

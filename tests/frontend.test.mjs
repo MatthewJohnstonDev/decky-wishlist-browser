@@ -1,0 +1,241 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  chunkIntoRows,
+  computeDealMetrics,
+  filterAndSortWishlist,
+  formatHltbHours,
+  formatHltbPill,
+  formatPrice,
+  getDeckCompatInfo,
+  getMetacriticColor,
+  summarizeWishlist,
+} from "../src/utils.ts";
+
+function makeGame(overrides = {}) {
+  return {
+    appId: 100,
+    country: "US",
+    name: "Sample Game",
+    shortDescription: "Great game",
+    headerImage: "https://example.com/header.jpg",
+    developers: ["Studio"],
+    publishers: ["Pub"],
+    tags: ["RPG"],
+    isFree: false,
+    priceCents: 1999,
+    originalPriceCents: 1999,
+    formattedPrice: "$19.99",
+    formattedOriginalPrice: null,
+    discountPct: 0,
+    discountEndDate: null,
+    deckCategory: 3,
+    releaseDate: 1700000000,
+    isComingSoon: false,
+    isEarlyAccess: false,
+    releaseText: null,
+    reviewPercent: 92,
+    reviewCount: 5400,
+    reviewLabel: "Very Positive",
+    reviewScore: 8,
+    wishlistOrder: 0,
+    priority: 1,
+    dateAdded: 1710000000,
+    itadId: "gid-1",
+    itad: null,
+    hltb: null,
+    metacriticScore: null,
+    metacriticUrl: null,
+    ...overrides,
+  };
+}
+
+test("formatPrice formats currencies and fallback strings", () => {
+  assert.equal(formatPrice(1499, "USD"), "$14.99");
+  assert.equal(formatPrice(0, "USD"), "Free");
+  assert.equal(formatPrice(null, "USD", "Coming Soon"), "Coming Soon");
+  assert.equal(formatPrice(250000, "JPY"), "¥2500");
+});
+
+test("formatHltbHours and formatHltbPill handle modes cleanly", () => {
+  assert.equal(formatHltbHours(0.5), "30m");
+  assert.equal(formatHltbHours(14.25), "14.3h");
+  assert.equal(formatHltbHours(124.6), "125h");
+
+  const hltb = {
+    status: "ok",
+    gameName: "Hades",
+    mainHours: 22.5,
+    mainExtraHours: 47.0,
+    completionistHours: 95.0,
+    allStylesHours: 38.0,
+  };
+  assert.equal(formatHltbPill(hltb, "off"), null);
+  assert.equal(formatHltbPill(hltb, "main"), "22.5h");
+  assert.equal(formatHltbPill(hltb, "main_extra"), "+Ex 47h");
+  assert.equal(formatHltbPill(hltb, "completionist"), "100% 95h");
+  assert.equal(formatHltbPill(hltb, "all"), "Main 22.5h · +Ex 47h · 100% 95h");
+});
+
+test("computeDealMetrics detects historical lows and cheaper third-party stores", () => {
+  const cheaperAtGog = makeGame({
+    priceCents: 1499,
+    discountPct: 25,
+    itad: {
+      itadId: "gid-1",
+      itadUrl: "https://itad.example/1",
+      bundledCount: 0,
+      current: {
+        shopId: 35,
+        shopName: "GOG",
+        priceAmount: 9.99,
+        priceCents: 999,
+        regularAmount: 19.99,
+        regularCents: 1999,
+        currency: "USD",
+        cut: 50,
+        url: "https://gog.example",
+        timestamp: null,
+        expiry: null,
+        voucher: null,
+      },
+      lowest: {
+        shopId: 35,
+        shopName: "GOG",
+        priceAmount: 9.99,
+        priceCents: 999,
+        regularAmount: 19.99,
+        regularCents: 1999,
+        currency: "USD",
+        cut: 50,
+        timestamp: null,
+      },
+    },
+  });
+
+  const metrics = computeDealMetrics(cheaperAtGog);
+  assert.equal(metrics.bestPriceCents, 999);
+  assert.equal(metrics.bestShopName, "GOG");
+  assert.equal(metrics.isCheaperElsewhere, true);
+  assert.equal(metrics.isHistoricalLow, true);
+});
+
+test("filterAndSortWishlist applies filters and sorts accurately", () => {
+  const games = [
+    makeGame({
+      appId: 1,
+      name: "Short Sale Verified",
+      priceCents: 799,
+      discountPct: 60,
+      deckCategory: 3,
+      reviewPercent: 96,
+      metacriticScore: 88,
+      wishlistOrder: 2,
+      priority: 5,
+      hltb: { status: "ok", gameName: "A", mainHours: 6.5, mainExtraHours: 9, completionistHours: 14, allStylesHours: 7 },
+    }),
+    makeGame({
+      appId: 2,
+      name: "Long Full Price Unsupported",
+      priceCents: 3999,
+      discountPct: 0,
+      deckCategory: 1,
+      reviewPercent: 78,
+      metacriticScore: 72,
+      wishlistOrder: 0,
+      priority: 1,
+      hltb: { status: "ok", gameName: "B", mainHours: 52, mainExtraHours: 80, completionistHours: 120, allStylesHours: 60 },
+    }),
+    makeGame({
+      appId: 3,
+      name: "Medium Indie Gem",
+      priceCents: 1499,
+      discountPct: 25,
+      deckCategory: 2,
+      reviewPercent: 99,
+      metacriticScore: 93,
+      wishlistOrder: 1,
+      priority: 2,
+      hltb: { status: "ok", gameName: "C", mainHours: 15, mainExtraHours: 22, completionistHours: 35, allStylesHours: 18 },
+    }),
+  ];
+
+  const baseFilters = {
+    onSaleOnly: false,
+    historicalLowOnly: false,
+    deckVerifiedOnly: false,
+    underMaxPrice: false,
+    maxPriceDollars: 20,
+    minMetacritic: 0,
+    minReviewPercent: 0,
+    lengthFilter: "any",
+    searchQuery: "",
+  };
+
+  assert.deepEqual(
+    filterAndSortWishlist(games, { ...baseFilters, onSaleOnly: true, deckVerifiedOnly: true }, "discount").map(
+      (g) => g.appId
+    ),
+    [1, 3]
+  );
+
+  assert.deepEqual(
+    filterAndSortWishlist(games, { ...baseFilters, minMetacritic: 85 }, "metacritic").map((g) => g.appId),
+    [3, 1]
+  );
+
+  assert.deepEqual(
+    filterAndSortWishlist(games, { ...baseFilters, minReviewPercent: 80 }, "priority").map((g) => g.appId),
+    [3, 1]
+  );
+
+  assert.deepEqual(
+    filterAndSortWishlist(games, { ...baseFilters, minReviewPercent: 98 }, "priority").map((g) => g.appId),
+    [3]
+  );
+
+  assert.equal(getMetacriticColor(88), "#66cc33");
+  assert.equal(getMetacriticColor(65), "#ffcc33");
+  assert.equal(getMetacriticColor(42), "#ff4d4d");
+
+  assert.deepEqual(
+    filterAndSortWishlist(games, { ...baseFilters, lengthFilter: "short" }, "priority").map((g) => g.appId),
+    [1]
+  );
+
+  assert.deepEqual(
+    filterAndSortWishlist(games, { ...baseFilters, searchQuery: "indie" }, "priority").map((g) => g.appId),
+    [3]
+  );
+
+  assert.deepEqual(
+    filterAndSortWishlist(games, baseFilters, "reviews").map((g) => g.appId),
+    [3, 1, 2]
+  );
+
+  assert.deepEqual(
+    filterAndSortWishlist(games, baseFilters, "hltb_asc").map((g) => g.appId),
+    [1, 3, 2]
+  );
+});
+
+test("summarizeWishlist, chunkIntoRows, and getDeckCompatInfo", () => {
+  const summary = summarizeWishlist([
+    makeGame({ discountPct: 50, deckCategory: 3 }),
+    makeGame({ discountPct: 0, deckCategory: 1 }),
+  ]);
+  assert.deepEqual(summary, {
+    total: 2,
+    onSaleCount: 1,
+    historicalLowCount: 0,
+    verifiedCount: 1,
+  });
+
+  assert.deepEqual(chunkIntoRows([1, 2, 3, 4, 5], 3), [
+    [1, 2, 3],
+    [4, 5],
+  ]);
+  assert.equal(getDeckCompatInfo(3).shortLabel, "Verified");
+  assert.equal(getDeckCompatInfo(2).shortLabel, "Playable");
+});

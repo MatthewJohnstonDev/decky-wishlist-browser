@@ -1,0 +1,159 @@
+export const WISHLIST_ROUTE = "/wishlist-browser";
+
+export type HltbDisplayMode = "off" | "main" | "main_extra" | "completionist" | "all";
+
+export type SortMode =
+  | "priority"
+  | "discount"
+  | "price_asc"
+  | "deal_score"
+  | "reviews"
+  | "metacritic"
+  | "hltb_asc"
+  | "date_added"
+  | "release_date";
+
+export type LengthFilter = "any" | "short" | "medium" | "long";
+
+export interface WishlistSettings {
+  itadApiKey: string;
+  country: string;
+  steamIdOverride: string;
+  hltbDisplay: HltbDisplayMode;
+  autoFetchHltb: boolean;
+  cardsPerRow: number;
+  maxPriceFilter: number;
+  defaultSort: SortMode;
+}
+
+export interface HltbData {
+  status: "ok" | "not_found" | "error";
+  gameName: string | null;
+  mainHours: number | null;
+  mainExtraHours: number | null;
+  completionistHours: number | null;
+  allStylesHours: number | null;
+  cached?: boolean;
+}
+
+export interface ItadPriceSummary {
+  shopId: number | null;
+  shopName: string;
+  priceAmount: number | null;
+  priceCents: number | null;
+  regularAmount: number | null;
+  regularCents: number | null;
+  currency: string;
+  cut: number;
+  url: string | null;
+  timestamp: string | null;
+  expiry: string | null;
+  voucher: string | null;
+  drm?: string[];
+  storeLowAmount?: number | null;
+  flag?: string | null;
+}
+
+export interface ItadOverview {
+  itadId: string | null;
+  itadUrl: string | null;
+  bundledCount: number;
+  current: ItadPriceSummary | null;
+  lowest: ItadPriceSummary | null;
+}
+
+export interface WishlistGame {
+  appId: number;
+  country: string;
+  name: string;
+  shortDescription: string;
+  headerImage: string;
+  developers: string[];
+  publishers: string[];
+  tags: string[];
+  isFree: boolean;
+  priceCents: number | null;
+  originalPriceCents: number | null;
+  formattedPrice: string;
+  formattedOriginalPrice: string | null;
+  discountPct: number;
+  discountEndDate: number | null;
+  deckCategory: number;
+  releaseDate: number | null;
+  isComingSoon: boolean;
+  isEarlyAccess: boolean;
+  releaseText: string | null;
+  reviewPercent: number | null;
+  reviewCount: number;
+  reviewLabel: string | null;
+  reviewScore: number | null;
+  wishlistOrder: number;
+  priority: number;
+  dateAdded: number;
+  itadId: string | null;
+  itad: ItadOverview | null;
+  hltb: HltbData | null;
+  metacriticScore: number | null;
+  metacriticUrl: string | null;
+  metacriticLoaded?: boolean;
+}
+
+export interface WishlistResponse {
+  status: "ok" | "private_or_empty" | "error";
+  items: WishlistGame[];
+  totalCount: number;
+  steamId: string;
+  country: string;
+  source: "steam_api" | "client_store" | "merged" | "none";
+  itadConfigured: boolean;
+  itadError: string | null;
+  hltbCachedCount: number;
+  fetchedAt: number;
+  message: string | null;
+}
+
+export interface WishlistFilters {
+  onSaleOnly: boolean;
+  historicalLowOnly: boolean;
+  deckVerifiedOnly: boolean;
+  underMaxPrice: boolean;
+  maxPriceDollars: number;
+  minMetacritic: number;
+  minReviewPercent: number;
+  lengthFilter: LengthFilter;
+  searchQuery: string;
+}
+
+export interface DealMetrics {
+  bestPriceCents: number | null;
+  bestShopName: string;
+  isCheaperElsewhere: boolean;
+  isHistoricalLow: boolean;
+  isNearHistoricalLow: boolean;
+  ratioToLow: number | null;
+}
+
+export interface GameDealsResponse {
+  appId: number;
+  itadId: string | null;
+  itadUrl: string | null;
+  deals: ItadPriceSummary[];
+  hltb: HltbData | null;
+  metacriticScore?: number | null;
+  metacriticUrl?: string | null;
+  metacriticLoaded?: boolean;
+  itadConfigured: boolean;
+  itadError: string | null;
+}
+
+export interface DiagnosticsResponse {
+  storeCachedCount: number;
+  itadIdCount: number;
+  itadOverviewCount: number;
+  hltbCachedCount: number;
+  metacriticCachedCount?: number;
+  dbSizeBytes: number;
+  itadConfigured: boolean;
+  country: string;
+  lastError: string | null;
+}

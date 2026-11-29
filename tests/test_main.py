@@ -1,0 +1,462 @@
+import asyncio
+import io
+import json
+import sys
+import tempfile
+import types
+import unittest
+import urllib.error
+from pathlib import Path
+from unittest import mock
+
+# Provide a lightweight mock `decky` module before importing main
+_temp_root = tempfile.TemporaryDirectory()
+_mock_decky = types.ModuleType("decky")
+_mock_decky.DECKY_PLUGIN_SETTINGS_DIR = str(Path(_temp_root.name) / "settings")
+_mock_decky.DECKY_PLUGIN_RUNTIME_DIR = str(Path(_temp_root.name) / "runtime")
+
+
+class _Logger:
+    def info(self, msg):
+        pass
+
+    def warning(self, msg):
+        pass
+
+    def error(self, msg):
+        pass
+
+
+_mock_decky.logger = _Logger()
+sys.modules["decky"] = _mock_decky
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+import main  # noqa: E402
+
+
+class PureHelpersTest(unittest.TestCase):
+    def test_validate_settings_clamps_and_sanitizes(self):
+        cleaned = main.validate_settings(
+            {
+                "itadApiKey": "  secret-key  ",
+                "country": "gb",
+                "steamIdOverride": "76561198000000001",
+                "hltbDisplay": "completionist",
+                "cardsPerRow": 9,
+                "maxPriceFilter": 18,
+                "defaultSort": "unknown_sort",
+            }
+        )
+        self.assertEqual(cleaned["itadApiKey"], "secret-key")
+        self.assertEqual(cleaned["country"], "GB")
+        self.assertEqual(cleaned["steamIdOverride"], "76561198000000001")
+        self.assertEqual(cleaned["hltbDisplay"], "completionist")
+        self.assertEqual(cleaned["cardsPerRow"], 4)
+        self.assertEqual(cleaned["maxPriceFilter"], 20)
+        self.assertEqual(cleaned["defaultSort"], "priority")
+
+        invalid_steam = main.validate_settings({"steamIdOverride": "not-an-id", "country": "USA"})
+        self.assertEqual(invalid_steam["steamIdOverride"], "")
+        self.assertEqual(invalid_steam["country"], "AUTO")
+
+    def test_normalize_country(self):
+        self.assertEqual(main.normalize_country("AUTO", "de"), "DE")
+        self.assertEqual(main.normalize_country("ca", "us"), "CA")
+        self.assertEqual(main.normalize_country("invalid", "uk"), "UK")
+        self.assertEqual(main.normalize_country("", "invalid"), "US")
+
+    def test_parse_wishlist_response(self):
+        raw = {
+            "response": {
+                "items": [
+                    {"appid": 413150, "priority": 2, "date_added": 1700000000},
+                    {"appid": 413150, "priority": 3, "date_added": 1700000001},  # duplicate
+                    {"appid": 1245620, "priority": 1, "date_added": 1700000100},
+                    {"appid": "bad"},
+                ]
+            }
+        }
+        items = main.parse_wishlist_response(raw)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["appId"], 413150)
+        self.assertEqual(items[1]["appId"], 1245620)
+
+    def test_parse_store_browse_item_full(self):
+        raw_item = {
+            "appid": 413150,
+            "name": "Stardew Valley",
+            "assets": {
+                "asset_url_format": "steam/apps/413150/${FILENAME}",
+                "header": "header.jpg?t=123",
+            },
+            "basic_info": {
+                "short_description": "<p>You've inherited your <b>grandfather's</b> old farm plot.</p>",
+                "developers": [{"name": "ConcernedApe"}],
+                "publishers": [{"name": "ConcernedApe"}],
+            },
+            "tags": [{"name": "Farming Sim"}, {"name": "Pixel Graphics"}],
+            "best_purchase_option": {
+                "final_price_in_cents": "749",
+                "original_price_in_cents": "1499",
+                "formatted_final_price": "$7.49",
+                "formatted_original_price": "$14.99",
+                "discount_pct": 50,
+                "active_discounts": [{"discount_end_date": 1799999999}],
+            },
+            "platforms": {"steam_deck_compat_category": 3},
+            "release": {"steam_release_date": 1456444800, "is_coming_soon": False},
+            "reviews": {
+                "summary_filtered": {
+                    "review_count": 700000,
+                    "percent_positive": 98,
+                    "review_score": 9,
+                    "review_score_label": "Overwhelmingly Positive",
+                }
+            },
+        }
+        parsed = main.parse_store_browse_item(raw_item, "US")
+        self.assertEqual(parsed["appId"], 413150)
+        self.assertEqual(parsed["name"], "Stardew Valley")
+        self.assertEqual(
+            parsed["shortDescription"],
+            "You've inherited your grandfather's old farm plot.",
+        )
+        self.assertEqual(
+            parsed["headerImage"],
+            "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/413150/header.jpg?t=123",
+        )
+        self.assertEqual(parsed["priceCents"], 749)
+        self.assertEqual(parsed["originalPriceCents"], 1499)
+        self.assertEqual(parsed["discountPct"], 50)
+        self.assertEqual(parsed["deckCategory"], 3)
+        self.assertEqual(parsed["reviewPercent"], 98)
+        self.assertEqual(parsed["reviewCount"], 700000)
+        self.assertEqual(parsed["developers"], ["ConcernedApe"])
+
+    def test_parse_store_browse_reviews_unfiltered_fallback_and_metacritic(self):
+        item = {
+            "appid": 999,
+            "name": "Fallback Reviews Game",
+            "reviews": {
+                "summary_filtered": {"review_count": 0},
+                "summary_unfiltered": {
+                    "review_count": 420,
+                    "percent_positive": 88,
+                    "review_score_label": "Very Positive",
+                },
+            },
+        }
+        parsed = main.parse_store_browse_item(item, "US")
+        self.assertEqual(parsed["reviewPercent"], 88)
+        self.assertEqual(parsed["reviewCount"], 420)
+        self.assertEqual(parsed["reviewLabel"], "Very Positive")
+
+        mc = main.parse_metacritic_response(
+            413150,
+            {
+                "413150": {
+                    "success": True,
+                    "data": {
+                        "metacritic": {
+                            "score": 89,
+                            "url": "https://www.metacritic.com/game/pc/stardew-valley",
+                        }
+                    },
+                }
+            },
+        )
+        self.assertEqual(mc["score"], 89)
+        self.assertIn("stardew-valley", mc["url"])
+        self.assertTrue(mc["loaded"])
+
+        mc_empty = main.parse_metacritic_response(413150, {"413150": {"success": True, "data": []}})
+        self.assertIsNone(mc_empty["score"])
+        self.assertTrue(mc_empty["loaded"])
+
+    def test_parse_itad_overview_and_prices(self):
+        overview = main.parse_itad_overview_item(
+            {
+                "id": "uuid-1",
+                "bundled": 2,
+                "urls": {"game": "https://isthereanydeal.com/game/hades/info/"},
+                "current": {
+                    "shop": {"id": 35, "name": "GOG"},
+                    "price": {"amount": 8.74, "amountInt": 874, "currency": "USD"},
+                    "regular": {"amount": 24.99, "amountInt": 2499, "currency": "USD"},
+                    "cut": 65,
+                    "drm": [{"name": "DRM-Free"}],
+                    "url": "https://itad.example/gog",
+                },
+                "lowest": {
+                    "shop": {"id": 61, "name": "Steam"},
+                    "price": {"amount": 8.49, "amountInt": 849, "currency": "USD"},
+                    "regular": {"amount": 24.99, "amountInt": 2499, "currency": "USD"},
+                    "cut": 66,
+                    "timestamp": "2025-11-20T00:00:00Z",
+                },
+            }
+        )
+        self.assertEqual(overview["itadId"], "uuid-1")
+        self.assertEqual(overview["bundledCount"], 2)
+        self.assertEqual(overview["current"]["shopName"], "GOG")
+        self.assertEqual(overview["current"]["priceCents"], 874)
+        self.assertEqual(overview["lowest"]["priceCents"], 849)
+
+        offers = main.parse_itad_prices_response(
+            [
+                {
+                    "id": "uuid-1",
+                    "deals": [
+                        {
+                            "shop": {"id": 61, "name": "Steam"},
+                            "price": {"amountInt": 1249, "currency": "USD"},
+                            "regular": {"amountInt": 2499, "currency": "USD"},
+                            "cut": 50,
+                        },
+                        {
+                            "shop": {"id": 16, "name": "Fanatical"},
+                            "price": {"amountInt": 999, "currency": "USD"},
+                            "regular": {"amountInt": 2499, "currency": "USD"},
+                            "cut": 60,
+                            "voucher": "FANATICAL10",
+                        },
+                    ],
+                }
+            ]
+        )
+        self.assertEqual(len(offers), 2)
+        self.assertEqual(offers[0]["shopName"], "Fanatical")
+        self.assertEqual(offers[0]["voucher"], "FANATICAL10")
+
+    def test_hltb_matching_and_parsing(self):
+        results = [
+            {"game_id": 1, "game_name": "Hades II", "profile_steam": 1145350, "comp_main": 72000},
+            {"game_id": 2, "game_name": "Hades", "profile_steam": 1145360, "comp_main": 81000, "comp_plus": 169200},
+        ]
+        matched = main.select_best_hltb_match(results, 1145360, "Hades")
+        self.assertIsNotNone(matched)
+        self.assertEqual(matched["game_name"], "Hades")
+        parsed = main.parse_hltb_entry(matched)
+        self.assertEqual(parsed["status"], "ok")
+        self.assertEqual(parsed["mainHours"], 22.5)
+        self.assertEqual(parsed["mainExtraHours"], 47.0)
+
+
+class PluginEndToEndTest(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        _mock_decky.DECKY_PLUGIN_SETTINGS_DIR = str(Path(self.tmpdir.name) / "settings")
+        _mock_decky.DECKY_PLUGIN_RUNTIME_DIR = str(Path(self.tmpdir.name) / "runtime")
+        self.plugin = main.Plugin()
+
+    def tearDown(self):
+        asyncio.run(self.plugin._unload())
+        self.tmpdir.cleanup()
+
+    def test_wishlist_fetch_caching_and_itad_integration(self):
+        asyncio.run(self.plugin.save_settings({"itadApiKey": "valid-key"}))
+        calls = {"store": 0, "itad_lookup": 0, "itad_overview": 0}
+
+        def fake_get_json(url, headers=None):
+            if "IWishlistService/GetWishlist" in url:
+                return {
+                    "response": {
+                        "items": [
+                            {"appid": 1145360, "priority": 1, "date_added": 1700000000},
+                        ]
+                    }
+                }
+            if "IStoreBrowseService/GetItems" in url:
+                calls["store"] += 1
+                return {
+                    "response": {
+                        "store_items": [
+                            {
+                                "appid": 1145360,
+                                "name": "Hades",
+                                "best_purchase_option": {
+                                    "final_price_in_cents": 999,
+                                    "original_price_in_cents": 2499,
+                                    "formatted_final_price": "$9.99",
+                                    "formatted_original_price": "$24.99",
+                                    "discount_pct": 60,
+                                },
+                                "platforms": {"steam_deck_compat_category": 3},
+                                "reviews": {
+                                    "summary_filtered": {
+                                        "review_count": 250000,
+                                        "percent_positive": 98,
+                                    }
+                                },
+                            }
+                        ]
+                    }
+                }
+            raise AssertionError(f"Unexpected GET URL: {url}")
+
+        def fake_post_json(url, body, headers=None):
+            if "/lookup/id/shop/61/v1" in url:
+                calls["itad_lookup"] += 1
+                return {"app/1145360": "gid-hades"}
+            if "/games/overview/v2" in url:
+                calls["itad_overview"] += 1
+                return {
+                    "prices": [
+                        {
+                            "id": "gid-hades",
+                            "bundled": 0,
+                            "urls": {"game": "https://isthereanydeal.com/game/hades/"},
+                            "current": {
+                                "shop": {"id": 61, "name": "Steam"},
+                                "price": {"amountInt": 999, "currency": "USD"},
+                                "regular": {"amountInt": 2499, "currency": "USD"},
+                                "cut": 60,
+                            },
+                            "lowest": {
+                                "shop": {"id": 61, "name": "Steam"},
+                                "price": {"amountInt": 999, "currency": "USD"},
+                                "regular": {"amountInt": 2499, "currency": "USD"},
+                                "cut": 60,
+                            },
+                        }
+                    ]
+                }
+            raise AssertionError(f"Unexpected POST URL: {url}")
+
+        with mock.patch.object(self.plugin, "_http_get_json", side_effect=fake_get_json), \
+             mock.patch.object(self.plugin, "_http_post_json", side_effect=fake_post_json):
+            res1 = asyncio.run(
+                self.plugin.get_wishlist("76561198000000001", "US", [], False)
+            )
+            self.assertEqual(res1["status"], "ok")
+            self.assertEqual(res1["totalCount"], 1)
+            self.assertEqual(res1["items"][0]["name"], "Hades")
+            self.assertEqual(res1["items"][0]["itad"]["lowest"]["priceCents"], 999)
+            self.assertEqual(calls, {"store": 1, "itad_lookup": 1, "itad_overview": 1})
+
+            # Second call uses SQLite caches for store, itad_id, and itad_overview
+            res2 = asyncio.run(
+                self.plugin.get_wishlist("76561198000000001", "US", [], False)
+            )
+            self.assertEqual(res2["totalCount"], 1)
+            self.assertEqual(calls, {"store": 1, "itad_lookup": 1, "itad_overview": 1})
+
+    def test_private_wishlist_fallback_from_client_ids_and_invalid_itad_key(self):
+        asyncio.run(self.plugin.save_settings({"itadApiKey": "bad-key"}))
+
+        def fake_get_json(url, headers=None):
+            if "IWishlistService/GetWishlist" in url:
+                return {"response": {}}  # Private profile returns empty
+            if "IStoreBrowseService/GetItems" in url:
+                return {
+                    "response": {
+                        "store_items": [
+                            {"appid": 413150, "name": "Stardew Valley"}
+                        ]
+                    }
+                }
+            return {}
+
+        def fake_post_json(url, body, headers=None):
+            if "/lookup/id/shop/61/v1" in url:
+                return {"app/413150": "gid-stardew"}
+            if "/games/overview/v2" in url:
+                raise urllib.error.HTTPError(url, 401, "Unauthorized", {}, io.BytesIO(b""))
+            return {}
+
+        with mock.patch.object(self.plugin, "_http_get_json", side_effect=fake_get_json), \
+             mock.patch.object(self.plugin, "_http_post_json", side_effect=fake_post_json):
+            res = asyncio.run(
+                self.plugin.get_wishlist("76561198000000001", "US", [413150], False)
+            )
+            self.assertEqual(res["status"], "ok")
+            self.assertEqual(res["source"], "client_store")
+            self.assertEqual(res["items"][0]["name"], "Stardew Valley")
+            self.assertIn("Invalid IsThereAnyDeal API key", res["itadError"])
+
+    def test_hltb_batch_get_deals_and_clear_cache(self):
+        asyncio.run(self.plugin.save_settings({"itadApiKey": "good-key"}))
+
+        with mock.patch.object(
+            self.plugin,
+            "_query_hltb_sync",
+            return_value={
+                "status": "ok",
+                "gameName": "Celeste",
+                "mainHours": 8.0,
+                "mainExtraHours": 14.0,
+                "completionistHours": 38.5,
+                "allStylesHours": 11.5,
+                "cached": False,
+            },
+        ) as hltb_mock, mock.patch.object(
+            self.plugin,
+            "_http_post_json",
+            side_effect=lambda url, body, headers=None: (
+                {"app/504230": "gid-celeste"}
+                if "/lookup/id/shop/61/v1" in url
+                else [
+                    {
+                        "id": "gid-celeste",
+                        "deals": [
+                            {
+                                "shop": {"id": 61, "name": "Steam"},
+                                "price": {"amountInt": 499, "currency": "USD"},
+                                "regular": {"amountInt": 1999, "currency": "USD"},
+                                "cut": 75,
+                            }
+                        ],
+                    }
+                ]
+            ),
+        ):
+            batch = asyncio.run(
+                self.plugin.fetch_hltb_batch([{"appId": 504230, "name": "Celeste"}])
+            )
+            self.assertEqual(batch["results"]["504230"]["mainHours"], 8.0)
+
+            deals = asyncio.run(self.plugin.get_game_deals(504230, "US", "Celeste"))
+            self.assertEqual(deals["deals"][0]["priceCents"], 499)
+            self.assertEqual(deals["hltb"]["mainHours"], 8.0)
+            # Second HLTB read should hit cache
+            self.assertEqual(hltb_mock.call_count, 1)
+
+            cleared = asyncio.run(self.plugin.clear_cache())
+            self.assertTrue(cleared["ok"])
+            diag = asyncio.run(self.plugin.get_diagnostics())
+            self.assertEqual(diag["hltbCachedCount"], 0)
+            self.assertEqual(diag["itadIdCount"], 0)
+
+    def test_fetch_metacritic_batch_caching(self):
+        with mock.patch.object(
+            self.plugin,
+            "_http_get_json",
+            return_value={
+                "504230": {
+                    "success": True,
+                    "data": {
+                        "metacritic": {
+                            "score": 94,
+                            "url": "https://www.metacritic.com/game/pc/celeste",
+                        }
+                    },
+                }
+            },
+        ) as http_mock:
+            res1 = asyncio.run(self.plugin.fetch_metacritic_batch([504230]))
+            self.assertEqual(res1["results"]["504230"]["score"], 94)
+            self.assertTrue(res1["results"]["504230"]["loaded"])
+
+            res2 = asyncio.run(self.plugin.fetch_metacritic_batch([504230]))
+            self.assertEqual(res2["results"]["504230"]["score"], 94)
+            self.assertEqual(http_mock.call_count, 1)
+
+            diag = asyncio.run(self.plugin.get_diagnostics())
+            self.assertEqual(diag["metacriticCachedCount"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
