@@ -13,7 +13,6 @@ import {
   FaArrowLeft,
   FaCalendarAlt,
   FaClock,
-  FaCompass,
   FaExternalLinkAlt,
   FaFilter,
   FaHeart,
@@ -22,7 +21,6 @@ import {
   FaSync,
   FaTag,
 } from "react-icons/fa";
-import { DiscoveryQueueTab } from "./DiscoveryQueueTab";
 import { GameDetailModal } from "./GameDetailModal";
 import { ReleaseCalendarTab } from "./ReleaseCalendarTab";
 import { SearchModal } from "./SearchModal";
@@ -142,7 +140,6 @@ const PAGE_CSS = `
 
 export const WishlistPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<BrowserTab>(() => uiStateCache.activeTab);
-  const [addedWishlistIds, setAddedWishlistIds] = useState<Set<number>>(() => new Set());
   const [settings, setSettings] = useState<WishlistSettings>(DEFAULT_SETTINGS);
   const [games, setGames] = useState<WishlistGame[]>(() => uiStateCache.games);
   const [loading, setLoading] = useState(() => uiStateCache.games.length === 0);
@@ -160,12 +157,6 @@ export const WishlistPage: React.FC = () => {
   const hltbInflightRef = useRef<Set<number>>(new Set());
   const mcInflightRef = useRef<Set<number>>(new Set());
   const loadGenRef = useRef(0);
-
-  const wishlistedIds = useMemo(() => {
-    const ids = new Set(games.map((g) => g.appId));
-    addedWishlistIds.forEach((id) => ids.add(id));
-    return ids;
-  }, [games, addedWishlistIds]);
 
   const loadWishlist = useCallback(async (forceRefresh: boolean = false) => {
     const gen = ++loadGenRef.current;
@@ -644,15 +635,6 @@ export const WishlistPage: React.FC = () => {
         </Focusable>
 
         <Focusable
-          className={`dwb-chip ${activeTab === "discovery" ? "dwb-chip-active" : ""}`}
-          focusClassName="dwb-focused"
-          onActivate={() => setActiveTab("discovery")}
-          onClick={() => setActiveTab("discovery")}
-        >
-          <FaCompass size={11} /> Discovery Queue
-        </Focusable>
-
-        <Focusable
           className={`dwb-chip ${activeTab === "calendar" ? "dwb-chip-active" : ""}`}
           focusClassName="dwb-focused"
           onActivate={() => setActiveTab("calendar")}
@@ -662,19 +644,7 @@ export const WishlistPage: React.FC = () => {
         </Focusable>
       </Focusable>
 
-      {activeTab === "discovery" ? (
-        <DiscoveryQueueTab
-          wishlistGames={games}
-          country={country}
-          hltbDisplay={settings.hltbDisplay}
-          cardsPerRow={settings.cardsPerRow}
-          wishlistedIds={wishlistedIds}
-          onOpenDetails={handleOpenDetails}
-          onWishlisted={(appId) => {
-            setAddedWishlistIds((prev) => new Set(prev).add(appId));
-          }}
-        />
-      ) : activeTab === "calendar" ? (
+      {activeTab === "calendar" ? (
         loading ? (
           <div
             style={{

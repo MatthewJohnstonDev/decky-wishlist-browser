@@ -27,12 +27,6 @@ export interface UiStateCache {
   fetchedAt: number;
   calendarScope: "all" | "upcoming" | "recent";
   calendarDeckOnly: boolean;
-  discoveryItems: WishlistGame[];
-  discoverySource: "steam_queue" | "wishlist_recs" | null;
-  discoverySubtitle: string | null;
-  discoveryOffset: number;
-  discoveryDeckOnly: boolean;
-  discoveryOnSaleOnly: boolean;
 }
 
 export const uiStateCache: UiStateCache = {
@@ -49,12 +43,6 @@ export const uiStateCache: UiStateCache = {
   fetchedAt: 0,
   calendarScope: "all",
   calendarDeckOnly: false,
-  discoveryItems: [],
-  discoverySource: null,
-  discoverySubtitle: null,
-  discoveryOffset: 0,
-  discoveryDeckOnly: false,
-  discoveryOnSaleOnly: false,
 };
 
 export function createResetFilters(maxPriceDollars: number = 20): WishlistFilters {

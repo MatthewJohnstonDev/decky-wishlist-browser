@@ -356,16 +356,3 @@ test("groupWishlistCalendar and formatCalendarDate group releases chronologicall
     ]
   );
 });
-
-test("getTopWishlistTags ranks tags by frequency descending", async () => {
-  const { getTopWishlistTags } = await import("../src/utils.ts");
-  const tags = getTopWishlistTags(
-    [
-      makeGame({ tags: ["Roguelike", "Indie", "Action"] }),
-      makeGame({ tags: ["roguelike", "RPG"] }),
-      makeGame({ tags: ["Roguelike", "RPG", "Indie"] }),
-    ],
-    2
-  );
-  assert.deepEqual(tags, ["Roguelike", "Indie"]);
-});

@@ -4,9 +4,8 @@ Browse your Steam Wishlist in a native, controller-friendly Gaming Mode view wit
 
 ## Features
 - **Quick Access Menu Launch**: Open your full-screen browser directly from **Quick Access Menu → Decky → Wishlist Browser → Open Wishlist Browser**, with configuration tucked under **Settings**.
-- **Three Built-In Tabs**:
-  - **Wishlist**: Filter, sort, and compare deals across your Steam Wishlist.
-  - **Discovery Queue**: Multi-column Discovery grid (matching Wishlist cards, lowest-first Steam/ITAD pricing, and controller actions) using Steam's Gaming Mode session queue when available or automatic Wishlist-taste-matched Steam recommendations, plus an **Open Steam Queue Web** button.
+- **Two Built-In Tabs**:
+  - **Wishlist**: Filter, sort, and compare deals across your Steam Wishlist (your active tab, filters, sort order, and scroll position persist when viewing store pages and pressing Back).
   - **Release Calendar**: Chronological timeline of your **Recently Released (Last 30 Days)**, **Upcoming Month-by-Month**, and **Coming Soon / TBA** wishlist games, plus a one-click **Open Steam Personal Calendar** shortcut.
 - **Controller-First Card Actions**: Press **A** on any game for **Deals & Details**, or press **X** directly on a card to jump straight to its **Steam Store** page.
 - **Filter & Sort with a Controller**:
