@@ -36,7 +36,6 @@ REQUEST_TIMEOUT_SECONDS = 10
 HLTB_SCHEMA_VERSION = 2
 
 ALLOWED_HLTB_MODES = ("off", "main", "main_extra", "completionist", "all")
-ALLOWED_MAX_PRICES = (10, 15, 20, 30, 50)
 ALLOWED_ITAD_DRM_FILTERS = ("all", "steam", "steam_gog")
 ALLOWED_SORTS = (
     "priority",
@@ -73,7 +72,6 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "hltbDisplay": "main",
     "autoFetchHltb": True,
     "cardsPerRow": 3,
-    "maxPriceFilter": 20,
     "defaultSort": "priority",
     "itadShops": [],
     "itadDrmFilter": "all",
@@ -245,10 +243,6 @@ def validate_settings(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     cards_per_row = _to_int(merged.get("cardsPerRow"), 3) or 3
     cards_per_row = max(2, min(4, cards_per_row))
 
-    max_price = _to_int(merged.get("maxPriceFilter"), 20) or 20
-    if max_price not in ALLOWED_MAX_PRICES:
-        max_price = min(ALLOWED_MAX_PRICES, key=lambda x: abs(x - max_price))
-
     default_sort = str(merged.get("defaultSort") or "priority")
     if default_sort not in ALLOWED_SORTS:
         default_sort = "priority"
@@ -273,7 +267,6 @@ def validate_settings(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "hltbDisplay": hltb_display,
         "autoFetchHltb": bool(merged.get("autoFetchHltb", True)),
         "cardsPerRow": cards_per_row,
-        "maxPriceFilter": max_price,
         "defaultSort": default_sort,
         "itadShops": clean_shops,
         "itadDrmFilter": drm_filter,

@@ -20,6 +20,47 @@ const CURRENCY_SYMBOLS: Record<string, string> = {
   PLN: "zł ",
 };
 
+const COUNTRY_TO_CURRENCY: Record<string, string> = {
+  US: "USD",
+  CA: "CAD",
+  AU: "AUD",
+  GB: "GBP",
+  UK: "GBP",
+  JP: "JPY",
+  BR: "BRL",
+  PL: "PLN",
+  DE: "EUR",
+  FR: "EUR",
+  ES: "EUR",
+  IT: "EUR",
+  NL: "EUR",
+  BE: "EUR",
+  AT: "EUR",
+  PT: "EUR",
+  FI: "EUR",
+  IE: "EUR",
+  GR: "EUR",
+  SK: "EUR",
+  SI: "EUR",
+  EE: "EUR",
+  LV: "EUR",
+  LT: "EUR",
+  LU: "EUR",
+  MT: "EUR",
+  CY: "EUR",
+  HR: "EUR",
+};
+
+export function formatPriceFilterLabel(maxPrice: number, countryOrCurrency: string = "US"): string {
+  if (!maxPrice || maxPrice <= 0) {
+    return "Price: Any";
+  }
+  const code = (countryOrCurrency || "US").toUpperCase();
+  const currency = CURRENCY_SYMBOLS[code] ? code : COUNTRY_TO_CURRENCY[code] || "USD";
+  const sym = CURRENCY_SYMBOLS[currency] ?? "$";
+  return `Price: ≤ ${sym}${maxPrice}`;
+}
+
 export function formatPrice(
   cents: number | null | undefined,
   currency: string = "USD",
@@ -199,15 +240,29 @@ export function matchesLengthFilter(
   return hours > 25;
 }
 
+export function isUnreleasedGame(
+  game: WishlistGame,
+  nowEpochSec = Date.now() / 1000
+): boolean {
+  const releaseDate = game.releaseDate;
+  return game.isComingSoon ||
+    (releaseDate !== null && Number.isFinite(releaseDate) && releaseDate > nowEpochSec);
+}
+
 export function filterAndSortWishlist(
   games: WishlistGame[],
   filters: WishlistFilters,
-  sortMode: SortMode
+  sortMode: SortMode,
+  nowEpochSec = Date.now() / 1000
 ): WishlistGame[] {
   const query = filters.searchQuery.trim().toLowerCase();
-  const maxCents = Math.max(1, filters.maxPriceDollars) * 100;
+  const maxCents = filters.maxPrice > 0 ? filters.maxPrice * 100 : 0;
 
   const filtered = games.filter((game) => {
+    if (isUnreleasedGame(game, nowEpochSec)) {
+      return false;
+    }
+
     const deals = computeDealMetrics(game);
 
     if (query) {
@@ -237,18 +292,8 @@ export function filterAndSortWishlist(
       }
     }
 
-    if (filters.underMaxPrice) {
+    if (maxCents > 0) {
       if (deals.bestPriceCents === null || deals.bestPriceCents > maxCents) {
-        return false;
-      }
-    }
-
-    if (filters.hideComingSoon) {
-      const unpricedNonFree =
-        !game.isFree &&
-        (game.priceCents === null || game.priceCents <= 0) &&
-        !game.itad?.current;
-      if (game.isComingSoon || unpricedNonFree) {
         return false;
       }
     }
@@ -544,7 +589,7 @@ export function groupWishlistCalendar(
   const now =
     typeof nowEpochSec === "number" && Number.isFinite(nowEpochSec)
       ? nowEpochSec
-      : Math.floor(Date.now() / 1000);
+      : Date.now() / 1000;
   const thirtyDaysAgo = now - 30 * 86400;
 
   const recent: WishlistGame[] = [];
@@ -555,7 +600,11 @@ export function groupWishlistCalendar(
     const rd = game.releaseDate;
     const hasDate = typeof rd === "number" && Number.isFinite(rd) && rd > 0;
 
-    if (hasDate && rd > now) {
+    if (!isUnreleasedGame(game, now)) {
+      if (hasDate && rd >= thirtyDaysAgo) {
+        recent.push(game);
+      }
+    } else if (hasDate && rd > now) {
       const dt = new Date(rd * 1000);
       const year = dt.getUTCFullYear();
       const monthIdx = dt.getUTCMonth();
@@ -569,15 +618,7 @@ export function groupWishlistCalendar(
           items: [game],
         });
       }
-      continue;
-    }
-
-    if (!game.isComingSoon && hasDate && rd >= thirtyDaysAgo && rd <= now) {
-      recent.push(game);
-      continue;
-    }
-
-    if (game.isComingSoon && (!hasDate || rd <= now)) {
+    } else {
       tba.push(game);
     }
   }

@@ -1,12 +1,10 @@
-import type { BrowserTab, SortMode, WishlistFilters, WishlistGame } from "./types";
+import type { BrowserTab, SortMode, WishlistFilters, WishlistGame, WishlistSettings } from "./types";
 
 export const DEFAULT_FILTERS: WishlistFilters = {
   onSaleOnly: false,
   historicalLowOnly: false,
   deckVerifiedOnly: false,
-  hideComingSoon: false,
-  underMaxPrice: false,
-  maxPriceDollars: 20,
+  maxPrice: 0,
   minMetacritic: 0,
   minReviewPercent: 0,
   lengthFilter: "any",
@@ -25,6 +23,7 @@ export interface UiStateCache {
   itadConfigured: boolean;
   itadError: string | null;
   fetchedAt: number;
+  requestKey: string | null;
   calendarScope: "all" | "upcoming" | "recent";
   calendarDeckOnly: boolean;
 }
@@ -41,13 +40,30 @@ export const uiStateCache: UiStateCache = {
   itadConfigured: false,
   itadError: null,
   fetchedAt: 0,
+  requestKey: null,
   calendarScope: "all",
   calendarDeckOnly: false,
 };
 
-export function createResetFilters(maxPriceDollars: number = 20): WishlistFilters {
+export function getWishlistRequestKey(
+  settings: WishlistSettings,
+  steamId: string,
+  detectedCountry: string,
+  clientIds: number[]
+): string {
+  return JSON.stringify([
+    steamId,
+    settings.steamIdOverride || steamId,
+    settings.country === "AUTO" ? detectedCountry : settings.country,
+    clientIds,
+    settings.itadApiKey,
+    [...settings.itadShops].sort((a, b) => a - b),
+    settings.itadDrmFilter,
+  ]);
+}
+
+export function createResetFilters(): WishlistFilters {
   return {
     ...DEFAULT_FILTERS,
-    maxPriceDollars,
   };
 }

@@ -16,6 +16,7 @@ import {
 
 interface ReleaseCalendarTabProps {
   games: WishlistGame[];
+  nowEpochSec: number;
   country: string;
   hltbDisplay: HltbDisplayMode;
   cardsPerRow: number;
@@ -26,6 +27,7 @@ type CalendarScope = "all" | "upcoming" | "recent";
 
 export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
   games,
+  nowEpochSec,
   country,
   hltbDisplay,
   cardsPerRow,
@@ -47,7 +49,10 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
     [games, deckOnly]
   );
 
-  const allSections = useMemo(() => groupWishlistCalendar(filteredGames), [filteredGames]);
+  const allSections = useMemo(
+    () => groupWishlistCalendar(filteredGames, nowEpochSec),
+    [filteredGames, nowEpochSec]
+  );
 
   const visibleSections = useMemo(() => {
     if (scope === "upcoming") {
@@ -208,7 +213,7 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
                     const steamPriceStr = game.isFree
                       ? "Free"
                       : formatPrice(game.priceCents, country, game.formattedPrice) ||
-                        (game.isComingSoon ? "Coming Soon" : "TBA");
+                        "Price unavailable";
                     const primaryPriceStr =
                       deals.bestPriceSource === "itad" && game.itad?.current
                         ? formatPrice(game.itad.current.priceCents, game.itad.current.currency)

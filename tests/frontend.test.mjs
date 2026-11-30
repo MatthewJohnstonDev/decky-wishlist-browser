@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { getWishlistRequestKey } from "../src/uiStateCache.ts";
 
 import {
   chunkIntoRows,
@@ -8,6 +9,7 @@ import {
   formatHltbHours,
   formatHltbPill,
   formatPrice,
+  formatPriceFilterLabel,
   getDeckCompatInfo,
   getMetacriticColor,
   summarizeWishlist,
@@ -56,6 +58,15 @@ test("formatPrice formats currencies and fallback strings", () => {
   assert.equal(formatPrice(0, "USD"), "Free");
   assert.equal(formatPrice(null, "USD", "Coming Soon"), "Coming Soon");
   assert.equal(formatPrice(250000, "JPY"), "¥2500");
+});
+
+test("formatPriceFilterLabel formats cycling price filter labels by country", () => {
+  assert.equal(formatPriceFilterLabel(0, "US"), "Price: Any");
+  assert.equal(formatPriceFilterLabel(5, "US"), "Price: ≤ $5");
+  assert.equal(formatPriceFilterLabel(20, "DE"), "Price: ≤ €20");
+  assert.equal(formatPriceFilterLabel(15, "GB"), "Price: ≤ £15");
+  assert.equal(formatPriceFilterLabel(30, "CA"), "Price: ≤ CA$30");
+  assert.equal(formatPriceFilterLabel(50, "EUR"), "Price: ≤ €50");
 });
 
 test("formatHltbHours and formatHltbPill handle modes cleanly", () => {
@@ -208,14 +219,27 @@ test("filterAndSortWishlist applies filters and sorts accurately", () => {
     onSaleOnly: false,
     historicalLowOnly: false,
     deckVerifiedOnly: false,
-    hideComingSoon: false,
-    underMaxPrice: false,
-    maxPriceDollars: 20,
+    maxPrice: 0,
     minMetacritic: 0,
     minReviewPercent: 0,
     lengthFilter: "any",
     searchQuery: "",
   };
+
+  assert.deepEqual(
+    filterAndSortWishlist(games, { ...baseFilters, maxPrice: 10 }, "priority").map((g) => g.appId),
+    [1]
+  );
+
+  assert.deepEqual(
+    filterAndSortWishlist(games, { ...baseFilters, maxPrice: 20 }, "priority").map((g) => g.appId),
+    [3, 1]
+  );
+
+  assert.deepEqual(
+    filterAndSortWishlist(games, { ...baseFilters, maxPrice: 50 }, "priority").map((g) => g.appId),
+    [2, 3, 1]
+  );
 
   assert.deepEqual(
     filterAndSortWishlist(games, { ...baseFilters, onSaleOnly: true, deckVerifiedOnly: true }, "discount").map(
@@ -284,23 +308,28 @@ test("summarizeWishlist, chunkIntoRows, and getDeckCompatInfo", () => {
   assert.equal(getDeckCompatInfo(2).shortLabel, "Playable");
 });
 
-test("hideComingSoon filter and computePriceRangeMetrics", async () => {
-  const { computePriceRangeMetrics } = await import("../src/utils.ts");
+test("unreleased games are excluded from Wishlist and computePriceRangeMetrics", async () => {
+  const { computePriceRangeMetrics, isUnreleasedGame } = await import("../src/utils.ts");
 
+  const now = 1800000000;
   const withComingSoon = [
     makeGame({ appId: 10, name: "Released", priceCents: 1999, isComingSoon: false }),
     makeGame({ appId: 11, name: "TBA Game", priceCents: 0, isComingSoon: true }),
-    makeGame({ appId: 12, name: "Unpriced TBA", priceCents: 0, isFree: false, isComingSoon: false, itad: undefined }),
+    makeGame({ appId: 12, name: "Missing Metadata", priceCents: null, releaseDate: null }),
     makeGame({ appId: 13, name: "Released Free Game", priceCents: 0, isFree: true, isComingSoon: false }),
+    makeGame({ appId: 14, name: "Priced Preorder", releaseDate: now + 86400 }),
+    makeGame({ appId: 15, name: "Released Without a Price", priceCents: null, releaseDate: now }),
   ];
+
+  assert.deepEqual(withComingSoon.map((game) => isUnreleasedGame(game, now)), [
+    false, true, false, false, true, false,
+  ]);
 
   const baseFilters = {
     onSaleOnly: false,
     historicalLowOnly: false,
     deckVerifiedOnly: false,
-    hideComingSoon: true,
-    underMaxPrice: false,
-    maxPriceDollars: 20,
+    maxPrice: 0,
     minMetacritic: 0,
     minReviewPercent: 0,
     lengthFilter: "any",
@@ -308,7 +337,18 @@ test("hideComingSoon filter and computePriceRangeMetrics", async () => {
   };
 
   assert.deepEqual(
-    filterAndSortWishlist(withComingSoon, baseFilters, "priority").map((g) => g.appId),
+    filterAndSortWishlist(withComingSoon, baseFilters, "priority", now).map((g) => g.appId),
+    [10, 12, 13, 15]
+  );
+
+  // A price cap includes free games and requires a known price.
+  assert.deepEqual(
+    filterAndSortWishlist(
+      withComingSoon,
+      { ...baseFilters, maxPrice: 20 },
+      "priority",
+      now
+    ).map((g) => g.appId),
     [10, 13]
   );
 
@@ -337,11 +377,12 @@ test("groupWishlistCalendar and formatCalendarDate group releases chronologicall
 
   const calendar = groupWishlistCalendar(
     [
-      makeGame({ appId: 1, name: "Recent Drop", releaseDate: recentRelease, isComingSoon: false }),
+      makeGame({ appId: 1, name: "Recent Drop", releaseDate: recentRelease, priceCents: null }),
       makeGame({ appId: 2, name: "Old Game", releaseDate: oldRelease, isComingSoon: false }),
       makeGame({ appId: 3, name: "Jan Launch", releaseDate: janRelease, isComingSoon: true }),
-      makeGame({ appId: 4, name: "Dec Launch", releaseDate: decRelease, isComingSoon: true }),
+      makeGame({ appId: 4, name: "Dec Preorder", releaseDate: decRelease, isComingSoon: false }),
       makeGame({ appId: 5, name: "Unannounced Date", releaseDate: null, isComingSoon: true, priority: 1 }),
+      makeGame({ appId: 6, name: "Missing Metadata", releaseDate: null, priceCents: null }),
     ],
     now
   );
@@ -354,5 +395,34 @@ test("groupWishlistCalendar and formatCalendarDate group releases chronologicall
       { key: "2027-01", ids: [3] },
       { key: "tba", ids: [5] },
     ]
+  );
+});
+
+test("wishlist cache key tracks request inputs and ignores display settings", () => {
+  const settings = {
+    country: "AUTO",
+    steamIdOverride: "",
+    itadApiKey: "test-key",
+    itadShops: [6, 61],
+    itadDrmFilter: "all",
+    cardsPerRow: 3,
+  };
+  const key = getWishlistRequestKey(settings, "account", "US", [1, 2]);
+
+  for (const change of [
+    { country: "GB" },
+    { steamIdOverride: "other-account" },
+    { itadApiKey: "" },
+    { itadShops: [61] },
+    { itadDrmFilter: "steam" },
+  ]) {
+    assert.notEqual(getWishlistRequestKey({ ...settings, ...change }, "account", "US", [1, 2]), key);
+  }
+  assert.notEqual(getWishlistRequestKey(settings, "other-account", "US", [1, 2]), key);
+  assert.notEqual(getWishlistRequestKey(settings, "account", "GB", [1, 2]), key);
+  assert.notEqual(getWishlistRequestKey(settings, "account", "US", [1, 3]), key);
+  assert.equal(
+    getWishlistRequestKey({ ...settings, cardsPerRow: 4, itadShops: [61, 6] }, "account", "US", [1, 2]),
+    key
   );
 });

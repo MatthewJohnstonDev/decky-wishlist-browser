@@ -40,23 +40,26 @@ import type {
   WishlistResponse,
   WishlistSettings,
 } from "./types";
-import { createResetFilters, uiStateCache } from "./uiStateCache";
+import { createResetFilters, getWishlistRequestKey, uiStateCache } from "./uiStateCache";
 import {
   chunkIntoRows,
   computeDealMetrics,
   formatHltbPill,
   formatPrice,
+  formatPriceFilterLabel,
   formatReviewCount,
   filterAndSortWishlist,
   getDeckCompatInfo,
   getMetacriticColor,
   getReviewColor,
+  isUnreleasedGame,
   summarizeWishlist,
 } from "./utils";
 
 const PAGE_SIZE = 30;
 const HLTB_BATCH_SIZE = 6;
 const MC_BATCH_SIZE = 8;
+const PRICE_CYCLE = [0, 5, 10, 15, 20, 30, 50];
 const MC_CYCLE = [0, 70, 80, 85, 90];
 const REVIEW_CYCLE = [0, 70, 80, 90, 95];
 
@@ -67,7 +70,6 @@ const DEFAULT_SETTINGS: WishlistSettings = {
   hltbDisplay: "main",
   autoFetchHltb: true,
   cardsPerRow: 3,
-  maxPriceFilter: 20,
   defaultSort: "priority",
   itadShops: [],
   itadDrmFilter: "all",
@@ -146,8 +148,8 @@ const PAGE_CSS = `
 export const WishlistPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<BrowserTab>(() => uiStateCache.activeTab);
   const [settings, setSettings] = useState<WishlistSettings>(DEFAULT_SETTINGS);
-  const [games, setGames] = useState<WishlistGame[]>(() => uiStateCache.games);
-  const [loading, setLoading] = useState(() => uiStateCache.games.length === 0);
+  const [games, setGames] = useState<WishlistGame[]>([]);
+  const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [country, setCountry] = useState(() => uiStateCache.country);
   const [itadConfigured, setItadConfigured] = useState(() => uiStateCache.itadConfigured);
@@ -159,20 +161,16 @@ export const WishlistPage: React.FC = () => {
   const [filters, setFilters] = useState<WishlistFilters>(() => ({ ...uiStateCache.filters }));
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const initialScrollTopRef = useRef(uiStateCache.scrollTop);
   const hltbInflightRef = useRef<Set<number>>(new Set());
   const mcInflightRef = useRef<Set<number>>(new Set());
   const loadGenRef = useRef(0);
 
   const loadWishlist = useCallback(async (forceRefresh: boolean = false) => {
     const gen = ++loadGenRef.current;
-    const hasWarmCache =
-      !forceRefresh &&
-      uiStateCache.games.length > 0 &&
-      Date.now() - uiStateCache.fetchedAt < 5 * 60 * 1000;
-
     if (forceRefresh) {
       setRefreshing(true);
-    } else if (!hasWarmCache) {
+    } else {
       setLoading(true);
     }
     setStatusMessage(null);
@@ -180,29 +178,37 @@ export const WishlistPage: React.FC = () => {
     mcInflightRef.current.clear();
 
     try {
-      const [loadedSettings, detectedCountry] = await Promise.all([
-        call<[], WishlistSettings>("get_settings").catch(() => DEFAULT_SETTINGS),
+      const [savedSettings, detectedCountry] = await Promise.all([
+        call<[], WishlistSettings>("get_settings").catch(() => null),
         detectCountryCode(),
       ]);
       if (gen !== loadGenRef.current) return;
 
+      const loadedSettings = savedSettings ?? DEFAULT_SETTINGS;
       setSettings(loadedSettings);
       if (!forceRefresh && !uiStateCache.sortCustomized) {
         const nextDefaultSort = loadedSettings.defaultSort || "priority";
         uiStateCache.sortMode = nextDefaultSort;
         setSortMode(nextDefaultSort);
       }
-      setFilters((prev) => ({
-        ...prev,
-        maxPriceDollars: loadedSettings.maxPriceFilter || 20,
-      }));
-
-      if (hasWarmCache) {
-        return;
-      }
 
       const steamId = detectCurrentSteamId();
       const clientIds = readClientWishlistAppIds();
+      const requestKey = savedSettings
+        ? getWishlistRequestKey(savedSettings, steamId, detectedCountry, clientIds)
+        : null;
+      if (
+        !forceRefresh &&
+        requestKey !== null &&
+        requestKey === uiStateCache.requestKey &&
+        Date.now() - uiStateCache.fetchedAt < 5 * 60 * 1000
+      ) {
+        setGames(uiStateCache.games);
+        setCountry(uiStateCache.country);
+        setItadConfigured(uiStateCache.itadConfigured);
+        setItadError(uiStateCache.itadError);
+        return;
+      }
 
       const resp = await call<
         [string, string, number[], boolean],
@@ -227,20 +233,20 @@ export const WishlistPage: React.FC = () => {
         const nextItems = resp.items || [];
         uiStateCache.games = nextItems;
         uiStateCache.fetchedAt = Date.now();
+        uiStateCache.requestKey = requestKey;
         setGames(nextItems);
         setStatusMessage(null);
       } else {
         uiStateCache.games = [];
         uiStateCache.fetchedAt = 0;
+        uiStateCache.requestKey = null;
         setGames([]);
         setStatusMessage(resp.message || "Could not load wishlist.");
       }
     } catch (err) {
       if (gen !== loadGenRef.current) return;
-      if (!hasWarmCache) {
-        setGames([]);
-        setStatusMessage(`Failed to load wishlist: ${String(err)}`);
-      }
+      setGames([]);
+      setStatusMessage(`Failed to load wishlist: ${String(err)}`);
     } finally {
       if (gen === loadGenRef.current) {
         setLoading(false);
@@ -279,15 +285,16 @@ export const WishlistPage: React.FC = () => {
   }, [games]);
 
   useEffect(() => {
-    if (scrollContainerRef.current && uiStateCache.scrollTop > 0) {
-      const savedTop = uiStateCache.scrollTop;
-      window.requestAnimationFrame(() => {
-        if (scrollContainerRef.current) {
-          scrollContainerRef.current.scrollTop = savedTop;
-        }
-      });
-    }
-  }, []);
+    if (loading || initialScrollTopRef.current <= 0) return;
+    const savedTop = initialScrollTopRef.current;
+    const frame = window.requestAnimationFrame(() => {
+      initialScrollTopRef.current = 0;
+      if (scrollContainerRef.current) {
+        scrollContainerRef.current.scrollTop = savedTop;
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [loading]);
 
   // Reset pagination only when filters or sort change after mount
   const prevFilterSortKeyRef = useRef(JSON.stringify({ filters, sortMode }));
@@ -299,9 +306,17 @@ export const WishlistPage: React.FC = () => {
     }
   }, [filters, sortMode]);
 
+  const nowEpochSec = useMemo(() => Date.now() / 1000, [games]);
+  const releasedGames = useMemo(
+    () => games.filter((g) => !isUnreleasedGame(g, nowEpochSec)),
+    [games, nowEpochSec]
+  );
+
+  const unreleasedCount = games.length - releasedGames.length;
+
   const filteredGames = useMemo(
-    () => filterAndSortWishlist(games, filters, sortMode),
-    [games, filters, sortMode]
+    () => filterAndSortWishlist(games, filters, sortMode, nowEpochSec),
+    [games, filters, sortMode, nowEpochSec]
   );
 
   const visibleGames = useMemo(
@@ -389,13 +404,13 @@ export const WishlistPage: React.FC = () => {
     };
   }, [visibleGames, settings.autoFetchHltb, settings.hltbDisplay, loading, mergeHltbUpdates]);
 
-  const releasedGames = useMemo(
-    () => games.filter((g) => g.appId > 0 && !g.isComingSoon),
-    [games]
+  const mcTrackableReleasedGames = useMemo(
+    () => releasedGames.filter((g) => g.appId > 0),
+    [releasedGames]
   );
   const mcLoadedReleasedCount = useMemo(
-    () => releasedGames.filter((g) => g.metacriticLoaded).length,
-    [releasedGames]
+    () => mcTrackableReleasedGames.filter((g) => g.metacriticLoaded).length,
+    [mcTrackableReleasedGames]
   );
 
   // Polite background Metacritic fetching: visible games first, full list when MC filter/sort is active
@@ -416,7 +431,7 @@ export const WishlistPage: React.FC = () => {
 
     const needsFullScan = filters.minMetacritic > 0 || sortMode === "metacritic";
     const fullScanCandidates = needsFullScan
-      ? releasedGames
+      ? mcTrackableReleasedGames
           .filter((g) => !g.metacriticLoaded && !mcInflightRef.current.has(g.appId))
           .map((g) => g.appId)
       : [];
@@ -452,7 +467,7 @@ export const WishlistPage: React.FC = () => {
     };
   }, [
     visibleGames,
-    releasedGames,
+    mcTrackableReleasedGames,
     games.length,
     filters.minMetacritic,
     sortMode,
@@ -480,6 +495,12 @@ export const WishlistPage: React.FC = () => {
     );
   };
 
+  const handleCyclePrice = () => {
+    const idx = PRICE_CYCLE.indexOf(filters.maxPrice);
+    const next = PRICE_CYCLE[(idx + 1) % PRICE_CYCLE.length];
+    setFilters((prev) => ({ ...prev, maxPrice: next }));
+  };
+
   const handleCycleLength = () => {
     const idx = LENGTH_CYCLE.indexOf(filters.lengthFilter);
     const next = LENGTH_CYCLE[(idx + 1) % LENGTH_CYCLE.length];
@@ -502,8 +523,7 @@ export const WishlistPage: React.FC = () => {
     filters.onSaleOnly ||
     filters.historicalLowOnly ||
     filters.deckVerifiedOnly ||
-    filters.hideComingSoon ||
-    filters.underMaxPrice ||
+    filters.maxPrice > 0 ||
     filters.minMetacritic > 0 ||
     filters.minReviewPercent > 0 ||
     filters.lengthFilter !== "any" ||
@@ -511,7 +531,7 @@ export const WishlistPage: React.FC = () => {
 
   const resetFilters = () => {
     uiStateCache.scrollTop = 0;
-    setFilters(createResetFilters(settings.maxPriceFilter || 20));
+    setFilters(createResetFilters());
   };
 
   return (
@@ -595,8 +615,8 @@ export const WishlistPage: React.FC = () => {
               {itadConfigured ? ` · ${summary.historicalLowCount} at all-time low` : ""}
               {` · ${country}`}
               {(filters.minMetacritic > 0 || sortMode === "metacritic") &&
-              mcLoadedReleasedCount < releasedGames.length
-                ? ` · Scanning MC ${mcLoadedReleasedCount}/${releasedGames.length}`
+              mcLoadedReleasedCount < mcTrackableReleasedGames.length
+                ? ` · Scanning MC ${mcLoadedReleasedCount}/${mcTrackableReleasedGames.length}`
                 : ""}
             </span>
           )}
@@ -636,7 +656,7 @@ export const WishlistPage: React.FC = () => {
           onActivate={() => setActiveTab("wishlist")}
           onClick={() => setActiveTab("wishlist")}
         >
-          <FaHeart size={11} /> Wishlist ({games.length})
+          <FaHeart size={11} /> Wishlist ({releasedGames.length})
         </Focusable>
 
         <Focusable
@@ -646,6 +666,7 @@ export const WishlistPage: React.FC = () => {
           onClick={() => setActiveTab("calendar")}
         >
           <FaCalendarAlt size={11} /> Release Calendar
+          {unreleasedCount > 0 ? ` (${unreleasedCount})` : ""}
         </Focusable>
       </Focusable>
 
@@ -668,6 +689,7 @@ export const WishlistPage: React.FC = () => {
         ) : (
           <ReleaseCalendarTab
             games={games}
+            nowEpochSec={nowEpochSec}
             country={country}
             hltbDisplay={settings.hltbDisplay}
             cardsPerRow={settings.cardsPerRow}
@@ -775,9 +797,9 @@ export const WishlistPage: React.FC = () => {
             )}
           </div>
 
-          {games.length > 0 && (
+          {releasedGames.length > 0 && (
             <span style={{ fontSize: "12px", color: "#9eb4c8", whiteSpace: "nowrap" }}>
-              Showing {filteredGames.length} of {games.length}
+              Showing {filteredGames.length} of {releasedGames.length}
             </span>
           )}
         </Focusable>
@@ -824,32 +846,23 @@ export const WishlistPage: React.FC = () => {
           >
             Deck Verified+
           </Focusable>
-
-          <Focusable
-            className={`dwb-chip ${filters.underMaxPrice ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={() => setFilters((p) => ({ ...p, underMaxPrice: !p.underMaxPrice }))}
-            onClick={() => setFilters((p) => ({ ...p, underMaxPrice: !p.underMaxPrice }))}
-          >
-            ≤ {formatPrice(settings.maxPriceFilter * 100, country)}
-          </Focusable>
-
-          <Focusable
-            className={`dwb-chip ${filters.hideComingSoon ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={() => setFilters((p) => ({ ...p, hideComingSoon: !p.hideComingSoon }))}
-            onClick={() => setFilters((p) => ({ ...p, hideComingSoon: !p.hideComingSoon }))}
-          >
-            Hide Coming Soon
-          </Focusable>
         </Focusable>
 
-        {/* Row 3: Quality & Length */}
+        {/* Row 3: Price, Quality & Length */}
         <Focusable
           flow-children="row"
           navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
           style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}
         >
+          <Focusable
+            className={`dwb-chip ${filters.maxPrice > 0 ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={handleCyclePrice}
+            onClick={handleCyclePrice}
+          >
+            {formatPriceFilterLabel(filters.maxPrice, country)}
+          </Focusable>
+
           <Focusable
             className={`dwb-chip ${filters.minMetacritic > 0 ? "dwb-chip-active" : ""}`}
             focusClassName="dwb-focused"
@@ -931,13 +944,31 @@ export const WishlistPage: React.FC = () => {
             textAlign: "center",
           }}
         >
-          <div style={{ fontSize: "16px", fontWeight: 700, marginBottom: "8px" }}>
-            No games match the current filters
-          </div>
-          <div style={{ fontSize: "13px", color: "#8f98a0", marginBottom: "16px" }}>
-            {games.length} total games are on your wishlist.
-          </div>
-          <DialogButton onClick={resetFilters}>Reset Filters</DialogButton>
+          {releasedGames.length === 0 && unreleasedCount > 0 ? (
+            <>
+              <div style={{ fontSize: "16px", fontWeight: 700, marginBottom: "8px" }}>
+                No released games on your wishlist
+              </div>
+              <div style={{ fontSize: "13px", color: "#8f98a0", marginBottom: "16px" }}>
+                All {unreleasedCount} wishlisted games are upcoming or TBA and can be viewed in the
+                Release Calendar tab.
+              </div>
+              <DialogButton onClick={() => setActiveTab("calendar")}>
+                Open Release Calendar
+              </DialogButton>
+            </>
+          ) : (
+            <>
+              <div style={{ fontSize: "16px", fontWeight: 700, marginBottom: "8px" }}>
+                No games match the current filters
+              </div>
+              <div style={{ fontSize: "13px", color: "#8f98a0", marginBottom: "16px" }}>
+                {releasedGames.length} released games are on your wishlist
+                {unreleasedCount > 0 ? ` (${unreleasedCount} upcoming in Release Calendar)` : ""}.
+              </div>
+              <DialogButton onClick={resetFilters}>Reset Filters</DialogButton>
+            </>
+          )}
         </div>
       ) : (
         <Focusable
@@ -963,7 +994,7 @@ export const WishlistPage: React.FC = () => {
                 const steamPriceStr = game.isFree
                   ? "Free"
                   : formatPrice(game.priceCents, country, game.formattedPrice) ||
-                    (game.isComingSoon ? game.releaseText || "Coming Soon" : "TBA");
+                    "Price unavailable";
                 const lowest = game.itad?.lowest;
 
                 return (

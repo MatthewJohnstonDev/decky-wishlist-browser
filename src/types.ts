@@ -29,7 +29,6 @@ export interface WishlistSettings {
   hltbDisplay: HltbDisplayMode;
   autoFetchHltb: boolean;
   cardsPerRow: number;
-  maxPriceFilter: number;
   defaultSort: SortMode;
   itadShops: number[];
   itadDrmFilter: ItadDrmFilter;
@@ -125,9 +124,7 @@ export interface WishlistFilters {
   onSaleOnly: boolean;
   historicalLowOnly: boolean;
   deckVerifiedOnly: boolean;
-  underMaxPrice: boolean;
-  hideComingSoon: boolean;
-  maxPriceDollars: number;
+  maxPrice: number;
   minMetacritic: number;
   minReviewPercent: number;
   lengthFilter: LengthFilter;

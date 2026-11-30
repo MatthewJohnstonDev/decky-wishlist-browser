@@ -34,7 +34,6 @@ const DEFAULT_SETTINGS: WishlistSettings = {
   hltbDisplay: "main",
   autoFetchHltb: true,
   cardsPerRow: 3,
-  maxPriceFilter: 20,
   defaultSort: "priority",
   itadShops: [],
   itadDrmFilter: "all",
@@ -52,14 +51,6 @@ const CARDS_PER_ROW_OPTIONS = [
   { data: 2, label: "2 Columns (Large)" },
   { data: 3, label: "3 Columns (Balanced)" },
   { data: 4, label: "4 Columns (Compact)" },
-];
-
-const MAX_PRICE_OPTIONS = [
-  { data: 10, label: "$10 / €10" },
-  { data: 15, label: "$15 / €15" },
-  { data: 20, label: "$20 / €20" },
-  { data: 30, label: "$30 / €30" },
-  { data: 50, label: "$50 / €50" },
 ];
 
 const ITAD_DRM_OPTIONS: { data: ItadDrmFilter; label: string }[] = [
@@ -489,19 +480,6 @@ export const QamPanel: React.FC = () => {
               rgOptions={CARDS_PER_ROW_OPTIONS}
               selectedOption={settings.cardsPerRow}
               onChange={(opt) => opt?.data && updateSettings({ cardsPerRow: Number(opt.data) })}
-            />
-          </PanelSectionRow>
-
-          <PanelSectionRow>
-            <DropdownItem
-              label="Max Price Quick Filter"
-              layout="below"
-              childrenContainerWidth="max"
-              rgOptions={MAX_PRICE_OPTIONS}
-              selectedOption={settings.maxPriceFilter}
-              onChange={(opt) =>
-                opt?.data && updateSettings({ maxPriceFilter: Number(opt.data) })
-              }
             />
           </PanelSectionRow>
 

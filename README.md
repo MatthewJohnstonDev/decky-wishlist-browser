@@ -5,11 +5,11 @@ Browse your Steam Wishlist in a native, controller-friendly Gaming Mode view wit
 ## Features
 - **Quick Access Menu Launch**: Open your full-screen browser directly from **Quick Access Menu → Decky → Wishlist Browser → Open Wishlist Browser**, with configuration tucked under **Settings**.
 - **Two Built-In Tabs**:
-  - **Wishlist**: Filter, sort, and compare deals across your Steam Wishlist (your active tab, filters, sort order, and scroll position persist when viewing store pages and pressing Back).
-  - **Release Calendar**: Chronological timeline of your **Recently Released (Last 30 Days)**, **Upcoming Month-by-Month**, and **Coming Soon / TBA** wishlist games, plus a one-click **Open Steam Personal Calendar** shortcut.
+  - **Wishlist**: Filter, sort, and compare deals across released games on your Steam Wishlist (your active tab, filters, sort order, and scroll position persist when viewing store pages and pressing Back).
+  - **Release Calendar**: Dedicated chronological timeline for your **Upcoming Month-by-Month**, **Coming Soon / TBA**, and **Recently Released (Last 30 Days)** wishlist games, plus a one-click **Open Steam Personal Calendar** shortcut.
 - **Controller-First Card Actions**: Press **A** on any game for **Deals & Details**, or press **X** directly on a card to jump straight to its **Steam Store** page.
 - **Filter & Sort with a Controller**:
-  - Filters: **On Sale**, **★ Historical Low**, **Deck Verified+**, **Under Max Price**, **Metacritic (`70+`–`90+`)**, **Steam Reviews (`70%+`–`95%+`)**, **HLTB Length** (`<10h`, `10–25h`, `25h+`), **Hide Coming Soon**, and on-screen keyboard **Search**.
+  - Filters: **On Sale**, **★ Historical Low**, **Deck Verified+**, **Price** (`≤ $5`–`≤ $50`), **Metacritic (`70+`–`90+`)**, **Steam Reviews (`70%+`–`95%+`)**, **HLTB Length** (`<10h`, `10–25h`, `25h+`), and on-screen keyboard **Search**.
   - Sorts: **Wishlist Priority**, **Biggest Discount**, **Price (Low → High)**, **Best vs Historical Low**, **Highest Rated**, **Highest Metacritic**, **Shortest to Beat (HLTB)**, **Recently Added**, and **Release Date**.
 - **HowLongToBeat Integration**: Automatically fetches and caches Main Story, Main + Extras, and Completionist playtimes in SQLite.
 - **IsThereAnyDeal Integration**: With an optional free ITAD API key, displays all-time historical lows, a **visual Price-Range Bar** (**All-Time Low → Now → Regular**), bundle counts, and live store-by-store offers in the Game Detail modal — with configurable **ITAD Storefronts** and **Key / DRM Platform** filtering (`Steam Keys Only`, `Steam & GOG / DRM-Free`, or `All`) inside the QAM **Settings** sub-menu.

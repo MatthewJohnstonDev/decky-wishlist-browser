@@ -468,7 +468,7 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
               <div style={{ fontSize: "12px", color: "#b8bcbf", lineHeight: 1.4 }}>
                 Steam price:{" "}
                 <strong style={{ color: "#ffffff" }}>
-                  {formatPrice(game.priceCents, country, game.formattedPrice) || "TBA"}
+                  {formatPrice(game.priceCents, country, game.formattedPrice) || "Price unavailable"}
                 </strong>
                 {game.discountPct > 0 ? ` (-${game.discountPct}%)` : ""}. Add a free ITAD API key in
                 Wishlist Browser QAM settings to see live prices across 30+ PC stores and historical
@@ -563,7 +563,7 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
               <div style={{ fontSize: "12px", color: "#8f98a0" }}>
                 Steam price:{" "}
                 <strong style={{ color: "#ffffff" }}>
-                  {formatPrice(game.priceCents, country, game.formattedPrice) || "TBA"}
+                  {formatPrice(game.priceCents, country, game.formattedPrice) || "Price unavailable"}
                 </strong>
                 . No other active ITAD deals found right now.
               </div>
