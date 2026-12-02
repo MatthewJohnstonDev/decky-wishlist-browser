@@ -242,7 +242,7 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
                               position: "absolute",
                               top: "8px",
                               left: "8px",
-                              maxWidth: "42%",
+                              maxWidth: "62%",
                               overflow: "hidden",
                               textOverflow: "ellipsis",
                               whiteSpace: "nowrap",
@@ -259,16 +259,23 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
                           </span>
                           {deals.bestDiscountPct > 0 && (
                             <span
+                              title={
+                                deals.bestDiscountSource === "itad"
+                                  ? `Third-party deal (${deals.bestDiscountShopName})`
+                                  : "Steam discount"
+                              }
                               style={{
                                 position: "absolute",
                                 top: "8px",
                                 right: "8px",
-                                maxWidth: "55%",
-                                overflow: "hidden",
                                 backgroundColor:
                                   deals.bestDiscountSource === "itad" ? "#1d5e45" : "#4c6b22",
                                 color:
                                   deals.bestDiscountSource === "itad" ? "#a6ff7a" : "#beee11",
+                                border:
+                                  deals.bestDiscountSource === "itad"
+                                    ? "1px solid rgba(166, 255, 122, 0.45)"
+                                    : "none",
                                 fontSize: "10.5px",
                                 fontWeight: 800,
                                 padding: "2px 6px",
@@ -276,6 +283,7 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
                                 display: "inline-flex",
                                 alignItems: "center",
                                 gap: "4px",
+                                whiteSpace: "nowrap",
                                 boxSizing: "border-box",
                               }}
                             >
@@ -284,19 +292,7 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
                               ) : (
                                 <FaSteam size={9} style={{ flexShrink: 0 }} />
                               )}
-                              <span style={{ flexShrink: 0 }}>-{deals.bestDiscountPct}%</span>
-                              {deals.bestDiscountSource === "itad" && (
-                                <span
-                                  style={{
-                                    minWidth: 0,
-                                    overflow: "hidden",
-                                    textOverflow: "ellipsis",
-                                    whiteSpace: "nowrap",
-                                  }}
-                                >
-                                  {deals.bestDiscountShopName}
-                                </span>
-                              )}
+                              <span>-{deals.bestDiscountPct}%</span>
                             </span>
                           )}
                           <span

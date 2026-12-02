@@ -72,7 +72,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "hltbDisplay": "main",
     "autoFetchHltb": True,
     "cardsPerRow": 3,
-    "defaultSort": "priority",
+    "defaultSort": "discount",
     "itadShops": [],
     "itadDrmFilter": "all",
 }
@@ -243,9 +243,9 @@ def validate_settings(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     cards_per_row = _to_int(merged.get("cardsPerRow"), 3) or 3
     cards_per_row = max(2, min(4, cards_per_row))
 
-    default_sort = str(merged.get("defaultSort") or "priority")
+    default_sort = str(merged.get("defaultSort") or "discount")
     if default_sort not in ALLOWED_SORTS:
-        default_sort = "priority"
+        default_sort = "discount"
 
     raw_shops = merged.get("itadShops")
     clean_shop_set = set()

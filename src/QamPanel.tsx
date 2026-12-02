@@ -23,9 +23,11 @@ import {
   type HltbDisplayMode,
   type ItadDrmFilter,
   type ItadShop,
+  type SortMode,
   type WishlistResponse,
   type WishlistSettings,
 } from "./types";
+import { uiStateCache } from "./uiStateCache";
 
 const DEFAULT_SETTINGS: WishlistSettings = {
   itadApiKey: "",
@@ -34,10 +36,22 @@ const DEFAULT_SETTINGS: WishlistSettings = {
   hltbDisplay: "main",
   autoFetchHltb: true,
   cardsPerRow: 3,
-  defaultSort: "priority",
+  defaultSort: "discount",
   itadShops: [],
   itadDrmFilter: "all",
 };
+
+const DEFAULT_SORT_OPTIONS: { data: SortMode; label: string }[] = [
+  { data: "discount", label: "Biggest Discount" },
+  { data: "priority", label: "Wishlist Priority" },
+  { data: "price_asc", label: "Price (Low → High)" },
+  { data: "deal_score", label: "Best vs Historical Low" },
+  { data: "reviews", label: "Highest Rated" },
+  { data: "metacritic", label: "Highest Metacritic" },
+  { data: "hltb_asc", label: "Shortest to Beat (HLTB)" },
+  { data: "date_added", label: "Recently Added" },
+  { data: "release_date", label: "Release Date" },
+];
 
 const HLTB_OPTIONS: { data: HltbDisplayMode; label: string }[] = [
   { data: "off", label: "Off" },
@@ -306,6 +320,8 @@ export const QamPanel: React.FC = () => {
     try {
       const reset = await call<[], WishlistSettings>("reset_settings");
       setSettings(reset);
+      uiStateCache.sortMode = reset.defaultSort;
+      uiStateCache.sortCustomized = false;
       setItadDraft(reset.itadApiKey || "");
       setSteamIdDraft(reset.steamIdOverride || "");
       toaster.toast({
@@ -472,6 +488,25 @@ export const QamPanel: React.FC = () => {
 
         {/* Section: Layout & Account */}
         <PanelSection title="Display & Account">
+          <PanelSectionRow>
+            <DropdownItem
+              label="Default Sort"
+              description="Initial sort order when opening Wishlist Browser."
+              layout="below"
+              childrenContainerWidth="max"
+              rgOptions={DEFAULT_SORT_OPTIONS}
+              selectedOption={settings.defaultSort}
+              onChange={(opt) => {
+                if (opt?.data) {
+                  const nextSort = opt.data as SortMode;
+                  uiStateCache.sortMode = nextSort;
+                  uiStateCache.sortCustomized = false;
+                  updateSettings({ defaultSort: nextSort });
+                }
+              }}
+            />
+          </PanelSectionRow>
+
           <PanelSectionRow>
             <DropdownItem
               label="Cards Per Row"

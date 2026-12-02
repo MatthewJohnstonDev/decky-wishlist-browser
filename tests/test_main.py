@@ -54,7 +54,10 @@ class PureHelpersTest(unittest.TestCase):
         self.assertEqual(cleaned["steamIdOverride"], "76561198000000001")
         self.assertEqual(cleaned["hltbDisplay"], "completionist")
         self.assertEqual(cleaned["cardsPerRow"], 4)
-        self.assertEqual(cleaned["defaultSort"], "priority")
+        self.assertEqual(cleaned["defaultSort"], "discount")
+
+        custom_sort = main.validate_settings({"defaultSort": "price_asc"})
+        self.assertEqual(custom_sort["defaultSort"], "price_asc")
 
         invalid_steam = main.validate_settings({"steamIdOverride": "not-an-id", "country": "USA"})
         self.assertEqual(invalid_steam["steamIdOverride"], "")

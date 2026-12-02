@@ -57,8 +57,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
+          TAG_NOTES=""
+          if [ "$(git cat-file -t "refs/tags/$TAG" 2>/dev/null)" = "tag" ]; then
+            TAG_NOTES="$(git for-each-ref --format='%(contents)' "refs/tags/$TAG")"
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" build/decky-wishlist-browser.zip --clobber
+            if [ -n "$TAG_NOTES" ]; then
+              gh release edit "$TAG" --notes "$TAG_NOTES"
+            fi
+          elif [ -n "$TAG_NOTES" ]; then
+            gh release create "$TAG" build/decky-wishlist-browser.zip --title "$TAG" --notes "$TAG_NOTES"
           else
             gh release create "$TAG" build/decky-wishlist-browser.zip --title "$TAG" --generate-notes
           fi

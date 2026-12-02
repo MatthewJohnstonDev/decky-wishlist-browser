@@ -70,14 +70,14 @@ const DEFAULT_SETTINGS: WishlistSettings = {
   hltbDisplay: "main",
   autoFetchHltb: true,
   cardsPerRow: 3,
-  defaultSort: "priority",
+  defaultSort: "discount",
   itadShops: [],
   itadDrmFilter: "all",
 };
 
 const SORT_OPTIONS: { data: SortMode; label: string }[] = [
-  { data: "priority", label: "Sort: Wishlist Priority" },
   { data: "discount", label: "Sort: Biggest Discount" },
+  { data: "priority", label: "Sort: Wishlist Priority" },
   { data: "price_asc", label: "Sort: Price (Low → High)" },
   { data: "deal_score", label: "Sort: Best vs Historical Low" },
   { data: "reviews", label: "Sort: Highest Rated" },
@@ -187,7 +187,7 @@ export const WishlistPage: React.FC = () => {
       const loadedSettings = savedSettings ?? DEFAULT_SETTINGS;
       setSettings(loadedSettings);
       if (!forceRefresh && !uiStateCache.sortCustomized) {
-        const nextDefaultSort = loadedSettings.defaultSort || "priority";
+        const nextDefaultSort = loadedSettings.defaultSort || "discount";
         uiStateCache.sortMode = nextDefaultSort;
         setSortMode(nextDefaultSort);
       }
@@ -1030,78 +1030,78 @@ export const WishlistPage: React.FC = () => {
                         }}
                       />
 
-                      {/* Top-left Historical Low badge */}
-                      {(deals.isHistoricalLow || deals.isNearHistoricalLow) && (
-                        <span
-                          style={{
-                            position: "absolute",
-                            top: "8px",
-                            left: "8px",
-                            maxWidth: "38%",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                            backgroundColor: deals.isHistoricalLow
-                              ? "#ffd75e"
-                              : "rgba(255, 215, 94, 0.9)",
-                            color: "#1a1400",
-                            fontSize: "10px",
-                            fontWeight: deals.isHistoricalLow ? 800 : 700,
-                            padding: "2px 6px",
-                            borderRadius: "4px",
-                          }}
-                        >
-                          {deals.isHistoricalLow ? "★ ALL-TIME LOW" : "NEAR LOW"}
-                        </span>
-                      )}
+                      <div
+                        style={{
+                          position: "absolute",
+                          top: "8px",
+                          left: "8px",
+                          right: "8px",
+                          display: "flex",
+                          alignItems: "flex-start",
+                          gap: "6px",
+                        }}
+                      >
+                        {/* Top-left Historical Low badge */}
+                        {(deals.isHistoricalLow || deals.isNearHistoricalLow) && (
+                          <span
+                            style={{
+                              minWidth: 0,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                              backgroundColor: deals.isHistoricalLow
+                                ? "#ffd75e"
+                                : "rgba(255, 215, 94, 0.9)",
+                              color: "#1a1400",
+                              fontSize: "10px",
+                              fontWeight: deals.isHistoricalLow ? 800 : 700,
+                              padding: "2px 6px",
+                              borderRadius: "4px",
+                            }}
+                          >
+                            {deals.isHistoricalLow ? "★ ALL-TIME LOW" : "NEAR LOW"}
+                          </span>
+                        )}
 
-                      {/* Top-right Discount badge */}
-                      {deals.bestDiscountPct > 0 && (
-                        <span
-                          style={{
-                            position: "absolute",
-                            top: "8px",
-                            right: "8px",
-                            maxWidth: "58%",
-                            overflow: "hidden",
-                            backgroundColor:
-                              deals.bestDiscountSource === "itad" ? "#1d5e45" : "#4c6b22",
-                            color:
-                              deals.bestDiscountSource === "itad" ? "#a6ff7a" : "#beee11",
-                            border:
+                        {/* Top-right Discount badge */}
+                        {deals.bestDiscountPct > 0 && (
+                          <span
+                            title={
                               deals.bestDiscountSource === "itad"
-                                ? "1px solid rgba(166, 255, 122, 0.45)"
-                                : "none",
-                            fontSize: "11px",
-                            fontWeight: 800,
-                            padding: "2px 6px",
-                            borderRadius: "4px",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: "4px",
-                            boxSizing: "border-box",
-                          }}
-                        >
-                          {deals.bestDiscountSource === "itad" ? (
-                            <FaTag size={9} style={{ flexShrink: 0 }} />
-                          ) : (
-                            <FaSteam size={10} style={{ flexShrink: 0 }} />
-                          )}
-                          <span style={{ flexShrink: 0 }}>-{deals.bestDiscountPct}%</span>
-                          {deals.bestDiscountSource === "itad" && (
-                            <span
-                              style={{
-                                minWidth: 0,
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                                whiteSpace: "nowrap",
-                              }}
-                            >
-                              {deals.bestDiscountShopName}
-                            </span>
-                          )}
-                        </span>
-                      )}
+                                ? `Third-party deal (${deals.bestDiscountShopName})`
+                                : "Steam discount"
+                            }
+                            style={{
+                              flexShrink: 0,
+                              marginLeft: "auto",
+                              backgroundColor:
+                                deals.bestDiscountSource === "itad" ? "#1d5e45" : "#4c6b22",
+                              color:
+                                deals.bestDiscountSource === "itad" ? "#a6ff7a" : "#beee11",
+                              border:
+                                deals.bestDiscountSource === "itad"
+                                  ? "1px solid rgba(166, 255, 122, 0.45)"
+                                  : "none",
+                              fontSize: "11px",
+                              fontWeight: 800,
+                              padding: "2px 6px",
+                              borderRadius: "4px",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "4px",
+                              whiteSpace: "nowrap",
+                              boxSizing: "border-box",
+                            }}
+                          >
+                            {deals.bestDiscountSource === "itad" ? (
+                              <FaTag size={9} style={{ flexShrink: 0 }} />
+                            ) : (
+                              <FaSteam size={10} style={{ flexShrink: 0 }} />
+                            )}
+                            <span>-{deals.bestDiscountPct}%</span>
+                          </span>
+                        )}
+                      </div>
 
                       {/* Bottom-left Deck badge */}
                       {game.deckCategory > 0 && (

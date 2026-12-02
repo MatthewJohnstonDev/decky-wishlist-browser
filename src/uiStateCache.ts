@@ -31,7 +31,7 @@ export interface UiStateCache {
 export const uiStateCache: UiStateCache = {
   activeTab: "wishlist",
   filters: { ...DEFAULT_FILTERS },
-  sortMode: "priority",
+  sortMode: "discount",
   sortCustomized: false,
   visibleLimit: 30,
   scrollTop: 0,
