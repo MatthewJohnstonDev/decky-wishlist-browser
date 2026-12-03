@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { call } from "@decky/api";
 import {
   DialogBody,
@@ -9,11 +9,11 @@ import {
   ModalRoot,
   Spinner,
 } from "@decky/ui";
-import type { GameDealsResponse, HltbData, WishlistGame } from "./types";
+import { FaSteam, FaTag } from "react-icons/fa";
+import type { GameDealsResponse, HltbData, ItadPriceSummary, WishlistGame } from "./types";
 import { openSteamStorePage, openWebUrl } from "./steamClient";
 import {
   computeDealMetrics,
-  computePriceRangeMetrics,
   formatHltbHours,
   formatPrice,
   formatReviewCount,
@@ -84,25 +84,6 @@ const MODAL_CSS = `
   text-overflow: ellipsis !important;
   box-sizing: border-box !important;
 }
-.dwb-offer-btn {
-  display: flex !important;
-  justify-content: space-between !important;
-  align-items: center !important;
-  gap: 10px !important;
-  width: 100% !important;
-  min-width: 0 !important;
-  margin: 0 !important;
-  padding: 7px 10px !important;
-  border-radius: 6px !important;
-  background: rgba(0, 0, 0, 0.34) !important;
-  text-align: left !important;
-  line-height: 1.25 !important;
-  box-sizing: border-box !important;
-}
-.dwb-offer-btn.gpfocus,
-.dwb-offer-btn:focus {
-  background: rgba(102, 192, 244, 0.24) !important;
-}
 `;
 
 function formatShortDate(isoOrEpoch: string | number | null | undefined): string {
@@ -128,8 +109,6 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
 }) => {
   const [dealsResp, setDealsResp] = useState<GameDealsResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const offerRefs = useRef<(HTMLDivElement | null)[]>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -172,17 +151,21 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
   const lowest = game.itad?.lowest ?? null;
   const itadUrl =
     dealsResp?.itadUrl || game.itad?.itadUrl || `https://isthereanydeal.com/steam/app/${game.appId}/`;
-  const rangeCurrentCents =
-    dealsResp?.deals?.[0]?.priceCents ?? game.itad?.current?.priceCents ?? game.priceCents;
-  const rangeRegularCents =
-    lowest?.regularCents ?? dealsResp?.deals?.[0]?.regularCents ?? game.originalPriceCents;
-  const priceRange = computePriceRangeMetrics(
-    rangeCurrentCents,
-    lowest?.priceCents ?? null,
-    rangeRegularCents
-  );
-  const rangeCurrency =
-    lowest?.currency ?? dealsResp?.deals?.[0]?.currency ?? game.itad?.current?.currency ?? country;
+  const steamPriceStr = game.isFree
+    ? "Free"
+    : formatPrice(game.priceCents, country, game.formattedPrice) || "Price unavailable";
+
+  const isThirdPartyOffer = (offer: ItadPriceSummary | null | undefined): offer is ItadPriceSummary =>
+    Boolean(
+      offer &&
+        offer.priceCents !== null &&
+        offer.shopId !== 61 &&
+        offer.shopName.trim().toLowerCase() !== "steam"
+    );
+
+  const topItadOffer: ItadPriceSummary | null =
+    dealsResp?.deals?.find((offer) => isThirdPartyOffer(offer)) ??
+    (isThirdPartyOffer(game.itad?.current) ? game.itad!.current : null);
 
   return (
     <ModalRoot
@@ -298,7 +281,7 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
           </div>
         </div>
 
-        <DialogBody ref={scrollRef} className="dwb-modal-scroll">
+        <DialogBody className="dwb-modal-scroll">
           {game.shortDescription && (
             <div
               style={{
@@ -372,7 +355,7 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
             )}
           </div>
 
-          {/* IsThereAnyDeal Section */}
+          {/* Prices Section: Steam + Top ITAD Deal */}
           <div
             style={{
               backgroundColor: "rgba(255,255,255,0.04)",
@@ -392,12 +375,12 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
               }}
             >
               <span style={{ fontSize: "12px", fontWeight: 700, color: "#a4d007", letterSpacing: "0.4px" }}>
-                ISTHEREANYDEAL PRICES
+                PRICES
               </span>
               {lowest && (
                 <span
                   style={{
-                    fontSize: "12px",
+                    fontSize: "11.5px",
                     color: dealMetrics.isHistoricalLow ? "#ffd75e" : "#c6d4df",
                     fontWeight: 600,
                     minWidth: 0,
@@ -412,63 +395,6 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
               )}
             </div>
 
-            {priceRange && (
-              <div
-                style={{
-                  backgroundColor: "rgba(0,0,0,0.22)",
-                  borderRadius: "6px",
-                  padding: "7px 10px",
-                  marginBottom: "8px",
-                  border: "1px solid rgba(255,255,255,0.06)",
-                }}
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    fontSize: "11px",
-                    marginBottom: "6px",
-                    gap: "8px",
-                    flexWrap: "wrap",
-                  }}
-                >
-                  <span style={{ color: "#ffd75e", fontWeight: 600 }}>
-                    Low: {formatPrice(priceRange.lowCents, rangeCurrency)}
-                  </span>
-                  <span style={{ color: "#66c0f4", fontWeight: 700 }}>
-                    Now: {formatPrice(priceRange.currentCents, rangeCurrency)}
-                  </span>
-                  <span style={{ color: "#8f98a0" }}>
-                    Reg: {formatPrice(priceRange.regularCents, rangeCurrency)}
-                  </span>
-                </div>
-                <div
-                  style={{
-                    position: "relative",
-                    height: "6px",
-                    borderRadius: "999px",
-                    background: "linear-gradient(90deg, #59bf40 0%, #66c0f4 55%, #76808c 100%)",
-                  }}
-                >
-                  <div
-                    style={{
-                      position: "absolute",
-                      top: "50%",
-                      left: `${priceRange.currentPct}%`,
-                      transform: "translate(-50%, -50%)",
-                      width: "12px",
-                      height: "12px",
-                      borderRadius: "50%",
-                      backgroundColor: priceRange.currentPct <= 15 ? "#ffd75e" : "#ffffff",
-                      border: "2px solid #0e141b",
-                      boxShadow: "0 0 6px rgba(0,0,0,0.65)",
-                    }}
-                  />
-                </div>
-              </div>
-            )}
-
             {game.itad && game.itad.bundledCount > 0 && (
               <div style={{ fontSize: "11px", color: "#8f98a0", marginBottom: "8px" }}>
                 Previously included in {game.itad.bundledCount} bundle
@@ -476,113 +402,156 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
               </div>
             )}
 
-            {loading ? (
-              <div style={{ display: "flex", alignItems: "center", gap: "8px", color: "#8f98a0", fontSize: "12px" }}>
-                <Spinner style={{ width: "16px", height: "16px" }} />
-                <span>Checking stores across IsThereAnyDeal...</span>
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+                gap: "8px",
+              }}
+            >
+              {/* Steam Price */}
+              <div
+                style={{
+                  backgroundColor: "rgba(0,0,0,0.28)",
+                  borderRadius: "6px",
+                  padding: "8px 10px",
+                  minWidth: 0,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "4px",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    fontSize: "11px",
+                    fontWeight: 700,
+                    color: "#66c0f4",
+                  }}
+                >
+                  <FaSteam size={12} style={{ flexShrink: 0 }} />
+                  <span>Steam</span>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                  <span style={{ fontSize: "16px", fontWeight: 800, color: "#ffffff" }}>
+                    {steamPriceStr}
+                  </span>
+                  {game.discountPct > 0 && (
+                    <span
+                      style={{
+                        backgroundColor: "#4c6b22",
+                        color: "#beee11",
+                        fontSize: "11px",
+                        fontWeight: 700,
+                        padding: "1px 5px",
+                        borderRadius: "4px",
+                      }}
+                    >
+                      -{game.discountPct}%
+                    </span>
+                  )}
+                  {game.discountPct > 0 && game.formattedOriginalPrice && (
+                    <span
+                      style={{
+                        fontSize: "11px",
+                        color: "#76808c",
+                        textDecoration: "line-through",
+                      }}
+                    >
+                      {game.formattedOriginalPrice}
+                    </span>
+                  )}
+                </div>
               </div>
-            ) : dealsResp?.itadError ? (
-              <div style={{ fontSize: "12px", color: "#e57373" }}>{dealsResp.itadError}</div>
-            ) : dealsResp && !dealsResp.itadConfigured ? (
-              <div style={{ fontSize: "12px", color: "#b8bcbf", lineHeight: 1.4 }}>
-                Steam price:{" "}
-                <strong style={{ color: "#ffffff" }}>
-                  {formatPrice(game.priceCents, country, game.formattedPrice) || "Price unavailable"}
-                </strong>
-                {game.discountPct > 0 ? ` (-${game.discountPct}%)` : ""}. Add a free ITAD API key in
-                Wishlist Browser QAM settings to see live prices across 30+ PC stores and historical
-                lows here.
-              </div>
-            ) : dealsResp && dealsResp.deals.length > 0 ? (
-              <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                {dealsResp.deals.slice(0, 6).map((offer, idx) => (
-                  <DialogButton
-                    key={`${offer.shopName}-${idx}`}
-                    ref={(el) => {
-                      offerRefs.current[idx] = el;
-                    }}
-                    className="dwb-offer-btn"
-                    disabled={!offer.url}
-                    onOKActionDescription={offer.url ? "Open Store Deal" : undefined}
-                    onGamepadFocus={() => {
-                      if (idx === 0 && scrollRef.current) {
-                        scrollRef.current.scrollTop = 0;
-                      } else {
-                        offerRefs.current[idx]?.scrollIntoView({
-                          block: "nearest",
-                        });
-                      }
-                    }}
-                    onClick={() => {
-                      if (offer.url) {
-                        closeModal?.();
-                        openWebUrl(offer.url);
-                      }
+
+              {/* Top ITAD Price */}
+              <div
+                style={{
+                  backgroundColor: "rgba(0,0,0,0.28)",
+                  borderRadius: "6px",
+                  padding: "8px 10px",
+                  minWidth: 0,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "4px",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    fontSize: "11px",
+                    fontWeight: 700,
+                    color: topItadOffer ? "#a6ff7a" : "#8f98a0",
+                    minWidth: 0,
+                  }}
+                >
+                  <FaTag size={10} style={{ flexShrink: 0 }} />
+                  <span
+                    style={{
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
                     }}
                   >
-                    <div
-                      style={{
-                        minWidth: 0,
-                        flex: "1 1 auto",
-                        display: "flex",
-                        flexWrap: "wrap",
-                        alignItems: "center",
-                        gap: "6px",
-                      }}
-                    >
-                      <span style={{ fontWeight: 600, color: "#ffffff", fontSize: "13px" }}>
-                        {offer.shopName}
+                    {topItadOffer ? topItadOffer.shopName : "Top ITAD Deal"}
+                  </span>
+                </div>
+
+                {loading && !topItadOffer ? (
+                  <div style={{ display: "flex", alignItems: "center", gap: "6px", color: "#8f98a0", fontSize: "12px" }}>
+                    <Spinner style={{ width: "14px", height: "14px" }} />
+                    <span>Checking ITAD...</span>
+                  </div>
+                ) : dealsResp?.itadError ? (
+                  <div style={{ fontSize: "11.5px", color: "#e57373" }}>{dealsResp.itadError}</div>
+                ) : dealsResp && !dealsResp.itadConfigured ? (
+                  <div style={{ fontSize: "11.5px", color: "#8f98a0", lineHeight: 1.3 }}>
+                    Add a free ITAD API key in QAM settings to compare stores.
+                  </div>
+                ) : topItadOffer ? (
+                  <>
+                    <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                      <span style={{ fontSize: "16px", fontWeight: 800, color: "#beee11" }}>
+                        {formatPrice(topItadOffer.priceCents, topItadOffer.currency)}
                       </span>
-                      {offer.drm && offer.drm.length > 0 && (
-                        <span style={{ fontSize: "11px", color: "#8f98a0" }}>
-                          DRM: {offer.drm.join(", ")}
-                        </span>
-                      )}
-                      {offer.voucher && (
-                        <span style={{ fontSize: "11px", color: "#ffd75e" }}>
-                          Code: {offer.voucher}
-                        </span>
-                      )}
-                    </div>
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: "8px",
-                        flexShrink: 0,
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {offer.cut > 0 && (
+                      {topItadOffer.cut > 0 && (
                         <span
                           style={{
-                            backgroundColor: "#4c6b22",
-                            color: "#beee11",
+                            backgroundColor: "#1d5e45",
+                            color: "#a6ff7a",
+                            border: "1px solid rgba(166, 255, 122, 0.45)",
                             fontSize: "11px",
                             fontWeight: 700,
-                            padding: "2px 6px",
+                            padding: "1px 5px",
                             borderRadius: "4px",
                           }}
                         >
-                          -{offer.cut}%
+                          -{topItadOffer.cut}%
                         </span>
                       )}
-                      <span style={{ fontWeight: 700, color: "#ffffff", fontSize: "14px" }}>
-                        {formatPrice(offer.priceCents, offer.currency)}
-                      </span>
                     </div>
-                  </DialogButton>
-                ))}
+                    {((topItadOffer.drm && topItadOffer.drm.length > 0) || topItadOffer.voucher) && (
+                      <div style={{ fontSize: "10.5px", color: "#8f98a0", display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                        {topItadOffer.drm && topItadOffer.drm.length > 0 && (
+                          <span>DRM: {topItadOffer.drm.join(", ")}</span>
+                        )}
+                        {topItadOffer.voucher && (
+                          <span style={{ color: "#ffd75e" }}>Code: {topItadOffer.voucher}</span>
+                        )}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div style={{ fontSize: "12px", color: "#8f98a0" }}>
+                    No cheaper third-party deals right now.
+                  </div>
+                )}
               </div>
-            ) : (
-              <div style={{ fontSize: "12px", color: "#8f98a0" }}>
-                Steam price:{" "}
-                <strong style={{ color: "#ffffff" }}>
-                  {formatPrice(game.priceCents, country, game.formattedPrice) || "Price unavailable"}
-                </strong>
-                . No other active ITAD deals found right now.
-              </div>
-            )}
+            </div>
           </div>
         </DialogBody>
 
