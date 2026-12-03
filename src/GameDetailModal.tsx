@@ -1,13 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
 import { call } from "@decky/api";
 import {
+  DialogBody,
   DialogButton,
   DialogButtonPrimary,
   DialogFooter,
   Focusable,
-  GamepadButton,
   ModalRoot,
-  NavEntryPositionPreferences,
   Spinner,
 } from "@decky/ui";
 import type { GameDealsResponse, HltbData, WishlistGame } from "./types";
@@ -52,7 +51,7 @@ const MODAL_CSS = `
   flex-direction: column;
   width: 100%;
   max-width: 100%;
-  max-height: min(600px, calc(100vh - 140px));
+  max-height: min(560px, calc(100vh - 190px));
   min-height: 0;
   overflow: hidden;
   box-sizing: border-box;
@@ -62,10 +61,9 @@ const MODAL_CSS = `
   min-height: 0 !important;
   overflow-y: auto !important;
   overflow-x: hidden !important;
-  padding: 0 6px 6px 0 !important;
-  scroll-padding-top: 14px;
-  scroll-padding-bottom: 14px;
-  scroll-behavior: smooth;
+  padding: 2px 6px 6px 2px !important;
+  scroll-padding-top: 12px;
+  scroll-padding-bottom: 12px;
   box-sizing: border-box !important;
 }
 .dwb-modal-footer {
@@ -86,15 +84,24 @@ const MODAL_CSS = `
   text-overflow: ellipsis !important;
   box-sizing: border-box !important;
 }
-.dwb-offer-row {
-  border: 2px solid transparent;
-  transition: border-color 0.12s ease, background-color 0.12s ease;
+.dwb-offer-btn {
+  display: flex !important;
+  justify-content: space-between !important;
+  align-items: center !important;
+  gap: 10px !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  margin: 0 !important;
+  padding: 7px 10px !important;
+  border-radius: 6px !important;
+  background: rgba(0, 0, 0, 0.34) !important;
+  text-align: left !important;
+  line-height: 1.25 !important;
+  box-sizing: border-box !important;
 }
-.dwb-offer-row.dwb-focused,
-.dwb-offer-row.gpfocus {
-  border-color: #66c0f4 !important;
-  background: rgba(102, 192, 244, 0.22) !important;
-  outline: none;
+.dwb-offer-btn.gpfocus,
+.dwb-offer-btn:focus {
+  background: rgba(102, 192, 244, 0.24) !important;
 }
 `;
 
@@ -184,11 +191,7 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
       bAllowFullSize
       className="dwb-detail-modal"
     >
-      <Focusable
-        className="dwb-modal-shell"
-        flow-children="column"
-        navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-      >
+      <div className="dwb-modal-shell">
         <style>{MODAL_CSS}</style>
 
         {/* Compact Horizontal Header */}
@@ -295,12 +298,7 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
           </div>
         </div>
 
-        <Focusable
-          ref={scrollRef}
-          className="dwb-modal-scroll"
-          flow-children="column"
-          navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-        >
+        <DialogBody ref={scrollRef} className="dwb-modal-scroll">
           {game.shortDescription && (
             <div
               style={{
@@ -496,44 +494,23 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                 lows here.
               </div>
             ) : dealsResp && dealsResp.deals.length > 0 ? (
-              <Focusable
-                flow-children="column"
-                navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-                style={{ display: "flex", flexDirection: "column", gap: "6px" }}
-              >
+              <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                 {dealsResp.deals.slice(0, 6).map((offer, idx) => (
-                  <Focusable
+                  <DialogButton
                     key={`${offer.shopName}-${idx}`}
                     ref={(el) => {
                       offerRefs.current[idx] = el;
                     }}
-                    className="dwb-offer-row"
-                    focusClassName="dwb-focused"
+                    className="dwb-offer-btn"
+                    disabled={!offer.url}
                     onOKActionDescription={offer.url ? "Open Store Deal" : undefined}
                     onGamepadFocus={() => {
                       if (idx === 0 && scrollRef.current) {
-                        scrollRef.current.scrollTo({ top: 0, behavior: "smooth" });
+                        scrollRef.current.scrollTop = 0;
                       } else {
                         offerRefs.current[idx]?.scrollIntoView({
                           block: "nearest",
-                          behavior: "smooth",
                         });
-                      }
-                    }}
-                    onGamepadDirection={(evt) => {
-                      if (
-                        idx === 0 &&
-                        evt.detail?.button === GamepadButton.DIR_UP &&
-                        scrollRef.current &&
-                        scrollRef.current.scrollTop > 0
-                      ) {
-                        scrollRef.current.scrollTo({ top: 0, behavior: "smooth" });
-                      }
-                    }}
-                    onActivate={() => {
-                      if (offer.url) {
-                        closeModal?.();
-                        openWebUrl(offer.url);
                       }
                     }}
                     onClick={() => {
@@ -541,17 +518,6 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                         closeModal?.();
                         openWebUrl(offer.url);
                       }
-                    }}
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      gap: "10px",
-                      padding: "7px 10px",
-                      borderRadius: "6px",
-                      backgroundColor: "rgba(0,0,0,0.32)",
-                      cursor: offer.url ? "pointer" : "default",
-                      boxSizing: "border-box",
                     }}
                   >
                     <div
@@ -605,9 +571,9 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                         {formatPrice(offer.priceCents, offer.currency)}
                       </span>
                     </div>
-                  </Focusable>
+                  </DialogButton>
                 ))}
-              </Focusable>
+              </div>
             ) : (
               <div style={{ fontSize: "12px", color: "#8f98a0" }}>
                 Steam price:{" "}
@@ -618,7 +584,7 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
               </div>
             )}
           </div>
-        </Focusable>
+        </DialogBody>
 
         <DialogFooter className="dwb-modal-footer">
           <Focusable
@@ -629,8 +595,7 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
               width: "100%",
               boxSizing: "border-box",
             }}
-            flow-children="row"
-            navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+            flow-children="horizontal"
           >
             <DialogButton style={{ flex: "0.9 1 0" }} onClick={() => closeModal?.()}>
               Close
@@ -645,7 +610,6 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
               ITAD
             </DialogButton>
             <DialogButtonPrimary
-              preferredFocus
               style={{ flex: "1.4 1 0" }}
               onClick={() => {
                 closeModal?.();
@@ -656,7 +620,7 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
             </DialogButtonPrimary>
           </Focusable>
         </DialogFooter>
-      </Focusable>
+      </div>
     </ModalRoot>
   );
 };
