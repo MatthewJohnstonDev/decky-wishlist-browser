@@ -14,7 +14,6 @@ import type { GameDealsResponse, HltbData, ItadPriceSummary, WishlistGame } from
 import { openSteamStorePage, openWebUrl } from "./steamClient";
 import {
   computeDealMetrics,
-  formatHltbHours,
   formatPrice,
   formatReviewCount,
   getDeckCompatInfo,
@@ -36,10 +35,9 @@ const MODAL_CSS = `
 .dwb-detail-modal {
   width: min(760px, calc(100vw - 80px)) !important;
   max-width: min(760px, calc(100vw - 80px)) !important;
-  max-height: calc(100vh - 96px) !important;
+  max-height: calc(100vh - 64px) !important;
   padding: 16px 20px !important;
   box-sizing: border-box !important;
-  overflow: hidden !important;
 }
 .dwb-detail-modal [class*="DialogContent_InnerWidth"] {
   max-width: 100% !important;
@@ -51,24 +49,18 @@ const MODAL_CSS = `
   flex-direction: column;
   width: 100%;
   max-width: 100%;
-  max-height: min(560px, calc(100vh - 190px));
-  min-height: 0;
-  overflow: hidden;
   box-sizing: border-box;
 }
-.dwb-modal-scroll {
-  flex: 1 1 auto !important;
-  min-height: 0 !important;
-  overflow-y: auto !important;
-  overflow-x: hidden !important;
-  padding: 2px 6px 6px 2px !important;
-  scroll-padding-top: 12px;
-  scroll-padding-bottom: 12px;
+.dwb-modal-body {
+  flex: 0 0 auto !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  overflow: visible !important;
   box-sizing: border-box !important;
 }
 .dwb-modal-footer {
   flex-shrink: 0 !important;
-  margin-top: 10px !important;
+  margin-top: 12px !important;
   padding-top: 10px !important;
   border-top: 1px solid rgba(255,255,255,0.08);
 }
@@ -145,7 +137,6 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
     };
   }, [game.appId, game.name, country]);
 
-  const effectiveHltb = dealsResp?.hltb ?? game.hltb;
   const deckInfo = getDeckCompatInfo(game.deckCategory);
   const dealMetrics = computeDealMetrics(game);
   const lowest = game.itad?.lowest ?? null;
@@ -281,7 +272,7 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
           </div>
         </div>
 
-        <DialogBody className="dwb-modal-scroll">
+        <DialogBody className="dwb-modal-body">
           {game.shortDescription && (
             <div
               style={{
@@ -298,62 +289,6 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
               {game.shortDescription}
             </div>
           )}
-
-          {/* HowLongToBeat Section */}
-          <div
-            style={{
-              backgroundColor: "rgba(255,255,255,0.04)",
-              borderRadius: "8px",
-              padding: "8px 10px",
-              marginBottom: "10px",
-              border: "1px solid rgba(255,255,255,0.08)",
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                marginBottom: "6px",
-              }}
-            >
-              <span style={{ fontSize: "12px", fontWeight: 700, color: "#66c0f4", letterSpacing: "0.4px" }}>
-                HOWLONGTOBEAT
-              </span>
-              {loading && !effectiveHltb && <Spinner style={{ width: "16px", height: "16px" }} />}
-            </div>
-            {effectiveHltb?.status === "ok" ? (
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "8px" }}>
-                {[
-                  { label: "Main Story", val: formatHltbHours(effectiveHltb.mainHours) },
-                  { label: "Main + Extras", val: formatHltbHours(effectiveHltb.mainExtraHours) },
-                  { label: "Completionist", val: formatHltbHours(effectiveHltb.completionistHours) },
-                ].map((stat) => (
-                  <div
-                    key={stat.label}
-                    style={{
-                      backgroundColor: "rgba(0,0,0,0.28)",
-                      borderRadius: "6px",
-                      padding: "6px",
-                      textAlign: "center",
-                      minWidth: 0,
-                    }}
-                  >
-                    <div style={{ fontSize: "14px", fontWeight: 700, color: "#ffffff" }}>
-                      {stat.val || "—"}
-                    </div>
-                    <div style={{ fontSize: "11px", color: "#8f98a0", marginTop: "2px" }}>
-                      {stat.label}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div style={{ fontSize: "12px", color: "#8f98a0" }}>
-                {loading ? "Looking up playtimes..." : "No HowLongToBeat time data found yet."}
-              </div>
-            )}
-          </div>
 
           {/* Prices Section: Steam + Top ITAD Deal */}
           <div
