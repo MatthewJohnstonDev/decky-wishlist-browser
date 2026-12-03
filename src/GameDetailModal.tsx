@@ -1,12 +1,13 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { call } from "@decky/api";
 import {
-  DialogBody,
   DialogButton,
   DialogButtonPrimary,
   DialogFooter,
   Focusable,
+  GamepadButton,
   ModalRoot,
+  NavEntryPositionPreferences,
   Spinner,
 } from "@decky/ui";
 import type { GameDealsResponse, HltbData, WishlistGame } from "./types";
@@ -51,7 +52,7 @@ const MODAL_CSS = `
   flex-direction: column;
   width: 100%;
   max-width: 100%;
-  max-height: min(560px, calc(100vh - 190px));
+  max-height: min(600px, calc(100vh - 140px));
   min-height: 0;
   overflow: hidden;
   box-sizing: border-box;
@@ -61,7 +62,10 @@ const MODAL_CSS = `
   min-height: 0 !important;
   overflow-y: auto !important;
   overflow-x: hidden !important;
-  padding: 0 4px 4px 0 !important;
+  padding: 0 6px 6px 0 !important;
+  scroll-padding-top: 14px;
+  scroll-padding-bottom: 14px;
+  scroll-behavior: smooth;
   box-sizing: border-box !important;
 }
 .dwb-modal-footer {
@@ -82,9 +86,15 @@ const MODAL_CSS = `
   text-overflow: ellipsis !important;
   box-sizing: border-box !important;
 }
+.dwb-offer-row {
+  border: 2px solid transparent;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+.dwb-offer-row.dwb-focused,
 .dwb-offer-row.gpfocus {
-  outline: 2px solid #ffffff;
-  background: rgba(102, 192, 244, 0.2) !important;
+  border-color: #66c0f4 !important;
+  background: rgba(102, 192, 244, 0.22) !important;
+  outline: none;
 }
 `;
 
@@ -111,6 +121,8 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
 }) => {
   const [dealsResp, setDealsResp] = useState<GameDealsResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const offerRefs = useRef<(HTMLDivElement | null)[]>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -172,7 +184,11 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
       bAllowFullSize
       className="dwb-detail-modal"
     >
-      <div className="dwb-modal-shell">
+      <Focusable
+        className="dwb-modal-shell"
+        flow-children="column"
+        navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+      >
         <style>{MODAL_CSS}</style>
 
         {/* Compact Horizontal Header */}
@@ -279,7 +295,12 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
           </div>
         </div>
 
-        <DialogBody className="dwb-modal-scroll">
+        <Focusable
+          ref={scrollRef}
+          className="dwb-modal-scroll"
+          flow-children="column"
+          navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+        >
           {game.shortDescription && (
             <div
               style={{
@@ -475,12 +496,40 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                 lows here.
               </div>
             ) : dealsResp && dealsResp.deals.length > 0 ? (
-              <Focusable style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+              <Focusable
+                flow-children="column"
+                navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+                style={{ display: "flex", flexDirection: "column", gap: "6px" }}
+              >
                 {dealsResp.deals.slice(0, 6).map((offer, idx) => (
                   <Focusable
                     key={`${offer.shopName}-${idx}`}
+                    ref={(el) => {
+                      offerRefs.current[idx] = el;
+                    }}
                     className="dwb-offer-row"
-                    focusClassName="gpfocus"
+                    focusClassName="dwb-focused"
+                    onOKActionDescription={offer.url ? "Open Store Deal" : undefined}
+                    onGamepadFocus={() => {
+                      if (idx === 0 && scrollRef.current) {
+                        scrollRef.current.scrollTo({ top: 0, behavior: "smooth" });
+                      } else {
+                        offerRefs.current[idx]?.scrollIntoView({
+                          block: "nearest",
+                          behavior: "smooth",
+                        });
+                      }
+                    }}
+                    onGamepadDirection={(evt) => {
+                      if (
+                        idx === 0 &&
+                        evt.detail?.button === GamepadButton.DIR_UP &&
+                        scrollRef.current &&
+                        scrollRef.current.scrollTop > 0
+                      ) {
+                        scrollRef.current.scrollTo({ top: 0, behavior: "smooth" });
+                      }
+                    }}
                     onActivate={() => {
                       if (offer.url) {
                         closeModal?.();
@@ -569,7 +618,7 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
               </div>
             )}
           </div>
-        </DialogBody>
+        </Focusable>
 
         <DialogFooter className="dwb-modal-footer">
           <Focusable
@@ -580,7 +629,8 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
               width: "100%",
               boxSizing: "border-box",
             }}
-            flow-children="horizontal"
+            flow-children="row"
+            navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
           >
             <DialogButton style={{ flex: "0.9 1 0" }} onClick={() => closeModal?.()}>
               Close
@@ -595,6 +645,7 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
               ITAD
             </DialogButton>
             <DialogButtonPrimary
+              preferredFocus
               style={{ flex: "1.4 1 0" }}
               onClick={() => {
                 closeModal?.();
@@ -605,7 +656,7 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
             </DialogButtonPrimary>
           </Focusable>
         </DialogFooter>
-      </div>
+      </Focusable>
     </ModalRoot>
   );
 };
