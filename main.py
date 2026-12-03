@@ -40,6 +40,7 @@ ALLOWED_ITAD_DRM_FILTERS = ("all", "steam", "steam_gog")
 ALLOWED_SORTS = (
     "priority",
     "discount",
+    "savings",
     "price_asc",
     "deal_score",
     "reviews",

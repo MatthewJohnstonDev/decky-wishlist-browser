@@ -132,6 +132,7 @@ test("computeDealMetrics detects historical lows and cheaper third-party stores"
   assert.equal(metrics.bestDiscountPct, 50);
   assert.equal(metrics.bestDiscountSource, "itad");
   assert.equal(metrics.bestDiscountShopName, "GOG");
+  assert.equal(metrics.bestSavingsCents, 1000);
   assert.equal(metrics.hasDistinctItadDeal, true);
   assert.equal(metrics.isCheaperElsewhere, true);
   assert.equal(metrics.isHistoricalLow, true);
@@ -285,6 +286,66 @@ test("filterAndSortWishlist applies filters and sorts accurately", () => {
   assert.deepEqual(
     filterAndSortWishlist(games, baseFilters, "hltb_asc").map((g) => g.appId),
     [1, 3, 2]
+  );
+
+  // Biggest Savings (Amount Off): compares absolute money off across Steam & ITAD
+  const savingsGames = [
+    makeGame({
+      appId: 10,
+      name: "Indie 80% Off ($8 off)",
+      priceCents: 200,
+      originalPriceCents: 1000,
+      discountPct: 80,
+      wishlistOrder: 0,
+    }),
+    makeGame({
+      appId: 11,
+      name: "AAA 40% Off ($24 off)",
+      priceCents: 3600,
+      originalPriceCents: 6000,
+      discountPct: 40,
+      wishlistOrder: 1,
+    }),
+    makeGame({
+      appId: 12,
+      name: "ITAD Deal ($30 off)",
+      priceCents: 5999,
+      originalPriceCents: 5999,
+      discountPct: 0,
+      wishlistOrder: 2,
+      itad: {
+        itadId: "gid-12",
+        itadUrl: "https://itad.example/12",
+        bundledCount: 0,
+        current: {
+          shopId: 6,
+          shopName: "Fanatical",
+          priceAmount: 29.99,
+          priceCents: 2999,
+          regularAmount: 59.99,
+          regularCents: 5999,
+          currency: "USD",
+          cut: 50,
+          url: "https://fanatical.example",
+          timestamp: null,
+          expiry: null,
+          voucher: null,
+        },
+        lowest: null,
+      },
+    }),
+    makeGame({
+      appId: 13,
+      name: "Full Price ($0 off)",
+      priceCents: 4999,
+      originalPriceCents: 4999,
+      discountPct: 0,
+      wishlistOrder: 3,
+    }),
+  ];
+  assert.deepEqual(
+    filterAndSortWishlist(savingsGames, baseFilters, "savings").map((g) => g.appId),
+    [12, 11, 10, 13]
   );
 });
 

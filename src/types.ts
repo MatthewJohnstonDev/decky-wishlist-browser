@@ -5,6 +5,7 @@ export type HltbDisplayMode = "off" | "main" | "main_extra" | "completionist" | 
 export type SortMode =
   | "priority"
   | "discount"
+  | "savings"
   | "price_asc"
   | "deal_score"
   | "reviews"
@@ -147,6 +148,7 @@ export interface DealMetrics {
   bestDiscountPct: number;
   bestDiscountSource: "steam" | "itad";
   bestDiscountShopName: string;
+  bestSavingsCents: number;
   hasDistinctItadDeal: boolean;
   isCheaperElsewhere: boolean;
   isHistoricalLow: boolean;

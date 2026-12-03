@@ -77,6 +77,7 @@ const DEFAULT_SETTINGS: WishlistSettings = {
 
 const SORT_OPTIONS: { data: SortMode; label: string }[] = [
   { data: "discount", label: "Sort: Biggest Discount" },
+  { data: "savings", label: "Sort: Biggest Savings (Amount Off)" },
   { data: "priority", label: "Sort: Wishlist Priority" },
   { data: "price_asc", label: "Sort: Price (Low → High)" },
   { data: "deal_score", label: "Sort: Best vs Historical Low" },
