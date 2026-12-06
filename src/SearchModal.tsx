@@ -12,12 +12,14 @@ import {
 
 interface SearchModalProps {
   initialQuery: string;
+  title?: string;
   onApply: (query: string) => void;
   closeModal?: () => void;
 }
 
 export const SearchModal: React.FC<SearchModalProps> = ({
   initialQuery,
+  title = "Search Wishlist",
   onApply,
   closeModal,
 }) => {
@@ -35,7 +37,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
 
   return (
     <ModalRoot closeModal={closeModal} onCancel={closeModal}>
-      <DialogHeader>Search Wishlist</DialogHeader>
+      <DialogHeader>{title}</DialogHeader>
       <DialogBody>
         <TextField
           label="Title, developer, or tag"

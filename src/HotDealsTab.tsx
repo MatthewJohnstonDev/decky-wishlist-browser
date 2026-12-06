@@ -8,7 +8,8 @@ import {
   showModal,
   Spinner,
 } from "@decky/ui";
-import { FaClock, FaEyeSlash, FaFilter, FaRegHeart, FaSearch, FaSteam } from "react-icons/fa";
+import { FaClock, FaFilter, FaSearch, FaSteam } from "react-icons/fa";
+import { IgnoreReasonModal } from "./IgnoreReasonModal";
 import { ItadIcon } from "./ItadIcon";
 import { SearchModal } from "./SearchModal";
 import {
@@ -18,6 +19,7 @@ import {
   ignoreAppInSteamClient,
   isAppExcludedInClient,
   readClientExcludedAppIds,
+  type SteamIgnoreReason,
 } from "./steamClient";
 import type {
   HltbData,
@@ -220,7 +222,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
           setNeedsItadKey(true);
           setStatusMessage(
             resp.message ||
-              "Add a free IsThereAnyDeal API key in Quick Access Menu → Wishlist Browser → Settings to browse Hot Deals."
+              "Add a free IsThereAnyDeal API key in Quick Access Menu → Wishlist Browser → Settings to browse Discover."
           );
           if (!opts.append) {
             setItems([]);
@@ -231,7 +233,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
         }
 
         if (resp.status !== "ok") {
-          setStatusMessage(resp.message || resp.itadError || "Could not load Hot Deals.");
+          setStatusMessage(resp.message || resp.itadError || "Could not load Discover.");
           if (!opts.append) {
             setItems([]);
           }
@@ -276,7 +278,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
         setStatusMessage(null);
       } catch (err) {
         if (gen !== fetchGenRef.current) return;
-        setStatusMessage(`Failed to load Hot Deals: ${String(err)}`);
+        setStatusMessage(`Failed to load Discover: ${String(err)}`);
       } finally {
         if (gen === fetchGenRef.current) {
           setLoading(false);
@@ -677,19 +679,22 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
     [busyAppIds, removeCardAndAdvanceFocus, onGameWishlisted]
   );
 
-  const handleQuickIgnore = useCallback(
-    async (game: WishlistGame) => {
+  const executeQuickIgnore = useCallback(
+    async (game: WishlistGame, reason: SteamIgnoreReason) => {
       if (busyAppIds.has(game.appId)) return;
       setBusyAppIds((prev) => new Set(prev).add(game.appId));
       removeCardAndAdvanceFocus(game.appId);
       try {
         await Promise.allSettled([
-          call<[number], { ok: boolean }>("ignore_app", game.appId),
-          ignoreAppInSteamClient(game.appId),
+          call<[number, string], { ok: boolean }>("ignore_app", game.appId, reason),
+          ignoreAppInSteamClient(game.appId, reason),
         ]);
         toaster.toast({
           title: "Wishlist Browser",
-          body: `Ignored "${game.name}".`,
+          body:
+            reason === "owned_elsewhere"
+              ? `Marked "${game.name}" as Owned Elsewhere.`
+              : `Marked "${game.name}" as Not Interested.`,
         });
       } finally {
         setBusyAppIds((prev) => {
@@ -702,10 +707,27 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
     [busyAppIds, removeCardAndAdvanceFocus]
   );
 
+  const handleQuickIgnore = useCallback(
+    (game: WishlistGame) => {
+      if (busyAppIds.has(game.appId)) return;
+      uiStateCache.hotDealsLastAppId = game.appId;
+      showModal(
+        <IgnoreReasonModal
+          gameName={game.name}
+          onSelect={(reason) => {
+            void executeQuickIgnore(game, reason);
+          }}
+        />
+      );
+    },
+    [busyAppIds, executeQuickIgnore]
+  );
+
   const handleOpenSearch = () => {
     showModal(
       <SearchModal
         initialQuery={filters.searchQuery}
+        title="Search Discover"
         onApply={(q) => setFilters((prev) => ({ ...prev, searchQuery: q }))}
       />
     );
@@ -938,7 +960,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
           }}
         >
           <Spinner style={{ width: "36px", height: "36px" }} />
-          <div style={{ fontSize: "15px" }}>Loading IsThereAnyDeal Hot Deals...</div>
+          <div style={{ fontSize: "15px" }}>Loading Discover deals...</div>
         </div>
       ) : needsItadKey || statusMessage ? (
         <div
@@ -953,7 +975,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
           }}
         >
           <div style={{ fontSize: "16px", fontWeight: 700, marginBottom: "8px" }}>
-            {needsItadKey ? "IsThereAnyDeal API Key Required" : "Hot Deals Unavailable"}
+            {needsItadKey ? "IsThereAnyDeal API Key Required" : "Discover Unavailable"}
           </div>
           <div style={{ fontSize: "13px", color: "#c6d4df", lineHeight: 1.5, marginBottom: "16px" }}>
             {statusMessage}
@@ -979,10 +1001,10 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
           }}
         >
           <div style={{ fontSize: "16px", fontWeight: 700, marginBottom: "8px", color: "#ffffff" }}>
-            No hot deals match the current filters
+            No deals match the current filters
           </div>
           <div style={{ fontSize: "13px", color: "#8f98a0", marginBottom: "16px" }}>
-            {unexcludedItems.length} hot deals loaded (owned, ignored, and wishlisted games are
+            {unexcludedItems.length} games loaded (owned, ignored, wishlisted, and DLC are
             hidden).
           </div>
           <Focusable
@@ -1076,7 +1098,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
                     onSecondaryActionDescription="Wishlist"
                     onSecondaryButton={() => void handleQuickWishlist(game)}
                     onOptionsActionDescription="Ignore"
-                    onOptionsButton={() => void handleQuickIgnore(game)}
+                    onOptionsButton={() => handleQuickIgnore(game)}
                     onActivate={openCardDetails}
                     onClick={openCardDetails}
                     {...({
@@ -1290,7 +1312,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
                         </div>
                       </div>
 
-                      {/* Footer Metadata + Quick Wishlist & Ignore */}
+                      {/* Footer Metadata */}
                       <div
                         style={{
                           display: "flex",
@@ -1355,54 +1377,6 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
                               ⏱ {hltbText}
                             </span>
                           )}
-                          <button
-                            type="button"
-                            tabIndex={-1}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleQuickWishlist(game);
-                            }}
-                            title="Add to Steam Wishlist (X)"
-                            style={{
-                              display: "inline-flex",
-                              alignItems: "center",
-                              justifyContent: "center",
-                              padding: "3px 5px",
-                              borderRadius: "4px",
-                              border: "1px solid rgba(255, 255, 255, 0.16)",
-                              backgroundColor: "rgba(255, 255, 255, 0.06)",
-                              color: "#c6d4df",
-                              cursor: "pointer",
-                              lineHeight: 1,
-                              flexShrink: 0,
-                            }}
-                          >
-                            <FaRegHeart size={10} />
-                          </button>
-                          <button
-                            type="button"
-                            tabIndex={-1}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleQuickIgnore(game);
-                            }}
-                            title="Ignore / Hide (Y)"
-                            style={{
-                              display: "inline-flex",
-                              alignItems: "center",
-                              justifyContent: "center",
-                              padding: "3px 5px",
-                              borderRadius: "4px",
-                              border: "1px solid rgba(255, 255, 255, 0.16)",
-                              backgroundColor: "rgba(255, 255, 255, 0.06)",
-                              color: "#9eb4c8",
-                              cursor: "pointer",
-                              lineHeight: 1,
-                              flexShrink: 0,
-                            }}
-                          >
-                            <FaEyeSlash size={10} />
-                          </button>
                         </div>
                       </div>
                     </div>

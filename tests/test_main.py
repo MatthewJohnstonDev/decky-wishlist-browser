@@ -638,6 +638,34 @@ class PluginEndToEndTest(unittest.TestCase):
                             },
                         },
                         {
+                            "id": "gid-itad-dlc",
+                            "slug": "some-dlc-pack",
+                            "title": "Some DLC Pack",
+                            "type": "dlc",
+                            "deal": {
+                                "shop": {"id": 61, "name": "Steam"},
+                                "price": {"amount": 2.99, "amountInt": 299, "currency": "USD"},
+                                "regular": {"amount": 9.99, "amountInt": 999, "currency": "USD"},
+                                "cut": 70,
+                                "drm": [{"name": "Steam"}],
+                                "url": "https://itad.example/itad-dlc",
+                            },
+                        },
+                        {
+                            "id": "gid-steam-dlc",
+                            "slug": "misclassified-dlc",
+                            "title": "Misclassified DLC",
+                            "type": "game",
+                            "deal": {
+                                "shop": {"id": 61, "name": "Steam"},
+                                "price": {"amount": 3.99, "amountInt": 399, "currency": "USD"},
+                                "regular": {"amount": 9.99, "amountInt": 999, "currency": "USD"},
+                                "cut": 60,
+                                "drm": [{"name": "Steam"}],
+                                "url": "https://itad.example/steam-dlc",
+                            },
+                        },
+                        {
                             "id": "gid-fresh",
                             "slug": "fresh-hit",
                             "title": "Fresh Hit",
@@ -659,6 +687,8 @@ class PluginEndToEndTest(unittest.TestCase):
             if "/lookup/shop/61/id/v1" in url:
                 return {
                     "gid-owned": ["app/1001"],
+                    "gid-itad-dlc": ["app/3003"],
+                    "gid-steam-dlc": ["app/4004"],
                     "gid-fresh": ["sub/999", "app/2002"],
                 }
             raise AssertionError(f"Unexpected POST URL: {url}")
@@ -669,8 +699,14 @@ class PluginEndToEndTest(unittest.TestCase):
                     "response": {
                         "store_items": [
                             {
+                                "appid": 4004,
+                                "name": "Misclassified DLC",
+                                "type": 4,
+                            },
+                            {
                                 "appid": 2002,
                                 "name": "Fresh Hit",
+                                "type": 0,
                                 "best_purchase_option": {
                                     "final_price_in_cents": 1499,
                                     "original_price_in_cents": 2999,
@@ -714,8 +750,9 @@ class PluginEndToEndTest(unittest.TestCase):
             self.assertEqual(deals_calls["count"], 1)
 
             # Locally ignored app is persisted across clear_cache and excluded by get_hot_deals
-            ign = asyncio.run(self.plugin.ignore_app(2002))
+            ign = asyncio.run(self.plugin.ignore_app(2002, "owned_elsewhere"))
             self.assertTrue(ign["ok"])
+            self.assertEqual(ign["reason"], "owned_elsewhere")
             self.assertEqual(asyncio.run(self.plugin.get_ignored_apps()), [2002])
             asyncio.run(self.plugin.clear_cache())
             self.assertEqual(asyncio.run(self.plugin.get_ignored_apps()), [2002])

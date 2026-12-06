@@ -509,11 +509,17 @@ def parse_store_browse_item(item: Dict[str, Any], country: str) -> Dict[str, Any
         review_percent = None
     review_score = _to_int(summary.get("review_score"))
     review_label = str(summary.get("review_score_label") or "").strip() or None
+    app_type = _to_int(item.get("type"))
+    related_items = item.get("related_items") if isinstance(item.get("related_items"), dict) else {}
+    has_parent_app = bool(_to_int(related_items.get("parent_appid")))
+    is_dlc = bool(app_type == 4 or has_parent_app)
 
     return {
         "appId": app_id,
         "country": country,
         "name": name,
+        "appType": app_type,
+        "isDlc": is_dlc,
         "shortDescription": short_desc,
         "headerImage": build_steam_asset_url(item.get("assets"), app_id),
         "developers": developers,
@@ -904,10 +910,17 @@ class Plugin:
                 """
                 CREATE TABLE IF NOT EXISTS ignored_apps (
                     app_id INTEGER PRIMARY KEY,
-                    ignored_at REAL NOT NULL
+                    ignored_at REAL NOT NULL,
+                    reason TEXT NOT NULL DEFAULT 'not_interested'
                 )
                 """
             )
+            try:
+                conn.execute(
+                    "ALTER TABLE ignored_apps ADD COLUMN reason TEXT NOT NULL DEFAULT 'not_interested'"
+                )
+            except sqlite3.OperationalError:
+                pass
             conn.commit()
             self._db_conn = conn
 
@@ -2020,7 +2033,7 @@ class Plugin:
                 "fetchedAt": time.time(),
                 "message": (
                     "Add a free IsThereAnyDeal API key in Quick Access Menu → Wishlist Browser "
-                    "→ Settings to browse Hot Deals."
+                    "→ Settings to browse Discover."
                 ),
             }
 
@@ -2066,7 +2079,7 @@ class Plugin:
                     else (
                         "IsThereAnyDeal rate limit reached; try again shortly."
                         if exc.code == 429
-                        else f"IsThereAnyDeal hot deals request failed (HTTP {exc.code})."
+                        else f"IsThereAnyDeal Discover request failed (HTTP {exc.code})."
                     )
                 )
                 return {
@@ -2082,7 +2095,7 @@ class Plugin:
                     "message": err_msg,
                 }
             except Exception as exc:
-                err_msg = f"Failed to load Hot Deals from IsThereAnyDeal: {exc}"
+                err_msg = f"Failed to load Discover from IsThereAnyDeal: {exc}"
                 return {
                     "status": "error",
                     "items": [],
@@ -2105,6 +2118,9 @@ class Plugin:
         excluded_count = 0
 
         for item in raw_items:
+            itad_type = str(item.get("type") or "").strip().lower()
+            if itad_type and itad_type != "game":
+                continue
             gid = item.get("itadId")
             aid = gid_to_appid.get(gid) if gid else None
             if not aid or aid <= 0:
@@ -2143,7 +2159,12 @@ class Plugin:
             deal_summary = item["deal"]
             slug = item.get("slug")
             gid = item["itadId"]
-            store = store_map.get(aid) or {
+            raw_store = store_map.get(aid)
+            if isinstance(raw_store, dict):
+                app_type = raw_store.get("appType")
+                if raw_store.get("isDlc") or (app_type is not None and app_type != 0):
+                    continue
+            store = raw_store or {
                 "appId": aid,
                 "country": effective_country,
                 "name": item["title"],
@@ -2268,18 +2289,21 @@ class Plugin:
                     out.add(parsed)
         return out
 
-    async def ignore_app(self, app_id: int) -> Dict[str, Any]:
+    async def ignore_app(
+        self, app_id: int, reason: str = "not_interested"
+    ) -> Dict[str, Any]:
         aid = _to_int(app_id, 0) or 0
         if aid <= 0:
-            return {"ok": False, "appId": aid}
+            return {"ok": False, "appId": aid, "reason": "not_interested"}
+        clean_reason = "owned_elsewhere" if reason == "owned_elsewhere" else "not_interested"
         with self._db_lock:
             if self._db_conn is not None:
                 self._db_conn.execute(
-                    "INSERT OR REPLACE INTO ignored_apps (app_id, ignored_at) VALUES (?, ?)",
-                    (aid, time.time()),
+                    "INSERT OR REPLACE INTO ignored_apps (app_id, ignored_at, reason) VALUES (?, ?, ?)",
+                    (aid, time.time(), clean_reason),
                 )
                 self._db_conn.commit()
-        return {"ok": True, "appId": aid}
+        return {"ok": True, "appId": aid, "reason": clean_reason}
 
     async def unignore_app(self, app_id: int) -> Dict[str, Any]:
         aid = _to_int(app_id, 0) or 0

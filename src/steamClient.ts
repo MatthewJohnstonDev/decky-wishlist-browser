@@ -768,12 +768,20 @@ export async function addAppToSteamWishlist(
   return { synced: false, method: "none", debug };
 }
 
+export type SteamIgnoreReason = "not_interested" | "owned_elsewhere";
+
 /**
  * Best-effort sync of an ignored app to Steam's dynamicStore / web session.
+ * `reason`: "not_interested" -> Steam ignore_reason 0; "owned_elsewhere" -> Steam ignore_reason 2 (Played on another platform).
  * Callers also persist the ignore locally in the plugin DB so it always sticks.
  */
-export async function ignoreAppInSteamClient(appId: number): Promise<boolean> {
+export async function ignoreAppInSteamClient(
+  appId: number,
+  reason: SteamIgnoreReason = "not_interested"
+): Promise<boolean> {
   if (!Number.isInteger(appId) || appId <= 0) return false;
+
+  const steamReason = reason === "owned_elsewhere" ? 2 : 0;
 
   interestStateCache.set(appId, {
     owned: false,
@@ -787,9 +795,9 @@ export async function ignoreAppInSteamClient(appId: number): Promise<boolean> {
     const dyn = resolveDynamicStore();
     if (dyn) {
       const candidates: Array<{ fn?: (...args: any[]) => any; args: any[] }> = [
-        { fn: dyn.UpdateAppIgnore, args: [appId, true] },
-        { fn: dyn.SetAppIgnored, args: [appId, true] },
-        { fn: dyn.IgnoreApp, args: [appId, 0] },
+        { fn: dyn.UpdateAppIgnore, args: [appId, true, steamReason] },
+        { fn: dyn.SetAppIgnored, args: [appId, true, steamReason] },
+        { fn: dyn.IgnoreApp, args: [appId, steamReason] },
       ];
       for (const cand of candidates) {
         if (typeof cand.fn === "function") {
@@ -808,7 +816,7 @@ export async function ignoreAppInSteamClient(appId: number): Promise<boolean> {
       try {
         dyn.m_setIgnoredApps?.add?.(appId);
         if (dyn.m_mapIgnoredApps instanceof Map) {
-          dyn.m_mapIgnoredApps.set(appId, 0);
+          dyn.m_mapIgnoredApps.set(appId, steamReason);
         }
       } catch {
         // Ignore read-only collections
@@ -825,6 +833,8 @@ export async function ignoreAppInSteamClient(appId: number): Promise<boolean> {
         const body = new URLSearchParams({
           sessionid: sessionId,
           appid: String(appId),
+          ignore_reason: String(steamReason),
+          remove: "0",
           snr: "1_5_9__",
         });
         const resp = await fetch("https://store.steampowered.com/recommended/ignorerecommendation/", {

@@ -13,9 +13,9 @@ import {
   FaArrowLeft,
   FaCalendarAlt,
   FaClock,
+  FaCompass,
   FaExternalLinkAlt,
   FaFilter,
-  FaFire,
   FaHeart,
   FaSearch,
   FaSteam,
@@ -866,7 +866,7 @@ export const WishlistPage: React.FC = () => {
           onActivate={() => setActiveTab("hot_deals")}
           onClick={() => setActiveTab("hot_deals")}
         >
-          <FaFire size={11} color={activeTab === "hot_deals" ? "#ff9838" : undefined} /> Hot Deals
+          <FaCompass size={11} color={activeTab === "hot_deals" ? "#66c0f4" : undefined} /> Discover
         </Focusable>
 
         <Focusable
