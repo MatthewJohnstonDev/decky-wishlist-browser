@@ -634,6 +634,125 @@ def parse_itad_prices_response(data: Any) -> List[Dict[str, Any]]:
     return offers
 
 
+ITAD_HOT_DEALS_TTL_SECONDS = 5 * 60
+
+
+def extract_steam_app_id_from_shop_ids(raw_ids: Any) -> Optional[int]:
+    """Extract a positive Steam AppID from ITAD shop ID strings like 'app/413150'."""
+    if not isinstance(raw_ids, list):
+        return None
+    for entry in raw_ids:
+        if not isinstance(entry, str):
+            continue
+        text = entry.strip().lower()
+        if text.startswith("app/"):
+            aid = _to_int(text[4:])
+            if aid and aid > 0:
+                return aid
+    return None
+
+
+def build_itad_hot_deals_request(
+    country: str = "US",
+    offset: int = 0,
+    limit: int = 100,
+    sort_mode: str = "hot",
+    shops: Optional[List[int]] = None,
+    drm_filter: str = "all",
+) -> Dict[str, Any]:
+    """Build JSON body for IsThereAnyDeal POST /deals/v2."""
+    clean_country = normalize_country(country, fallback="US")
+    clean_offset = max(0, _to_int(offset, 0) or 0)
+    clean_limit = max(1, min(200, _to_int(limit, 100) or 100))
+    clean_shops = sorted({int(s) for s in (shops or []) if isinstance(s, int) and s > 0})
+
+    game_filter: Dict[str, Any] = {"type": [1]}  # Games only (exclude DLC/packages/software)
+    if drm_filter == "steam":
+        game_filter["drm"] = [61]
+    elif drm_filter == "steam_gog":
+        game_filter["drm"] = [61, 1000]
+
+    payload: Dict[str, Any] = {
+        "country": clean_country,
+        "offset": clean_offset,
+        "limit": clean_limit,
+        "nondeals": False,
+        "mature": False,
+        "filter": game_filter,
+    }
+    if clean_shops:
+        payload["shops"] = clean_shops
+    if sort_mode == "cut":
+        payload["sort"] = "-cut"
+    elif sort_mode == "price":
+        payload["sort"] = "price"
+    # For sort_mode == "hot", omit `sort` so ITAD returns its default "Hottest" deals ranking.
+    return payload
+
+
+def parse_itad_deals_response(data: Any) -> Dict[str, Any]:
+    """Normalize IsThereAnyDeal POST/GET /deals/v2 response."""
+    if not isinstance(data, dict):
+        return {"nextOffset": 0, "hasMore": False, "items": []}
+
+    raw_list = data.get("list")
+    if not isinstance(raw_list, list):
+        raw_list = []
+
+    items: List[Dict[str, Any]] = []
+    for entry in raw_list:
+        if not isinstance(entry, dict):
+            continue
+        gid = str(entry.get("id") or "").strip()
+        title = str(entry.get("title") or "").strip()
+        raw_deal = entry.get("deal")
+        deal_summary = _parse_itad_deal_summary(raw_deal, include_drm=True)
+        if not gid or not title or deal_summary is None:
+            continue
+
+        assets = entry.get("assets") if isinstance(entry.get("assets"), dict) else {}
+        header_img = (
+            str(
+                assets.get("banner600")
+                or assets.get("banner400")
+                or assets.get("banner300")
+                or assets.get("boxart")
+                or ""
+            ).strip()
+            or None
+        )
+
+        history_low: Optional[Dict[str, Any]] = None
+        if isinstance(raw_deal, dict):
+            hl_amount, hl_cents, hl_curr = _parse_itad_money(raw_deal.get("historyLow"))
+            if hl_cents is not None:
+                history_low = {
+                    "priceAmount": hl_amount,
+                    "priceCents": hl_cents,
+                    "currency": hl_curr or deal_summary.get("currency") or "USD",
+                }
+
+        items.append(
+            {
+                "itadId": gid,
+                "slug": str(entry.get("slug") or "").strip() or None,
+                "title": title,
+                "type": str(entry.get("type") or "").strip() or None,
+                "headerImage": header_img,
+                "deal": deal_summary,
+                "historyLow": history_low,
+            }
+        )
+
+    next_offset = max(0, _to_int(data.get("nextOffset"), len(raw_list)) or 0)
+    has_more = bool(data.get("hasMore"))
+    return {
+        "nextOffset": next_offset,
+        "hasMore": has_more,
+        "items": items,
+    }
+
+
 def parse_metacritic_response(app_id: int, data: Any) -> Dict[str, Any]:
     """Extract Metacritic score and URL from Steam appdetails filters=metacritic payload."""
     if not isinstance(data, dict):
@@ -674,6 +793,7 @@ class Plugin:
         self._hltb_config: Optional[Tuple[str, Optional[str], float]] = None
         self._hltb_token: Optional[Tuple[str, Optional[str], Optional[Any], float]] = None
         self._itad_shops_cache: Dict[str, Tuple[List[Dict[str, Any]], float]] = {}
+        self._itad_hot_deals_cache: Dict[str, Tuple[Dict[str, Any], float]] = {}
         self._hltb_rate_limit_until = 0.0
         self._steam_rate_limit_until = 0.0
         self._last_error: Optional[str] = None
@@ -1219,6 +1339,40 @@ class Plugin:
                     self._write_itad_id_cache(chunk_map)
             except Exception as exc:
                 decky.logger.info(f"ITAD lookup failed: {exc}")
+
+        return resolved
+
+    def _lookup_steam_ids_from_itad_sync(self, itad_ids: List[str]) -> Dict[str, Optional[int]]:
+        clean_ids: List[str] = []
+        seen: set[str] = set()
+        for raw_gid in itad_ids:
+            gid = str(raw_gid or "").strip()
+            if gid and gid not in seen:
+                seen.add(gid)
+                clean_ids.append(gid)
+        if not clean_ids:
+            return {}
+
+        resolved: Dict[str, Optional[int]] = {}
+        reverse_cache: Dict[int, Optional[str]] = {}
+        for idx in range(0, len(clean_ids), 200):
+            chunk = clean_ids[idx : idx + 200]
+            try:
+                resp = self._http_post_json(
+                    "https://api.isthereanydeal.com/lookup/shop/61/id/v1",
+                    chunk,
+                )
+                if isinstance(resp, dict):
+                    for gid in chunk:
+                        aid = extract_steam_app_id_from_shop_ids(resp.get(gid))
+                        resolved[gid] = aid
+                        if aid is not None:
+                            reverse_cache[aid] = gid
+            except Exception as exc:
+                decky.logger.info(f"ITAD reverse Steam ID lookup failed: {exc}")
+
+        if reverse_cache:
+            self._write_itad_id_cache(reverse_cache)
 
         return resolved
 
@@ -1817,6 +1971,275 @@ class Plugin:
             "itadError": itad_error,
         }
 
+    async def get_hot_deals(
+        self,
+        country: str = "US",
+        excluded_app_ids: Optional[List[int]] = None,
+        sort_mode: str = "hot",
+        offset: int = 0,
+        limit: int = 100,
+        force_refresh: bool = False,
+    ) -> Dict[str, Any]:
+        with self._settings_lock:
+            settings = dict(self._settings)
+
+        effective_country = normalize_country(settings["country"], fallback=country or "US")
+        itad_key = settings["itadApiKey"]
+        itad_shops = sorted(
+            {int(s) for s in (settings.get("itadShops") or []) if isinstance(s, int) and s > 0}
+        )
+        drm_filter = str(settings.get("itadDrmFilter") or "all")
+        clean_sort = sort_mode if sort_mode in ("hot", "cut", "price") else "hot"
+        clean_offset = max(0, _to_int(offset, 0) or 0)
+        clean_limit = max(1, min(200, _to_int(limit, 100) or 100))
+
+        if not itad_key:
+            return {
+                "status": "no_itad_key",
+                "items": [],
+                "nextOffset": 0,
+                "hasMore": False,
+                "excludedCount": 0,
+                "country": effective_country,
+                "itadConfigured": False,
+                "itadError": None,
+                "fetchedAt": time.time(),
+                "message": (
+                    "Add a free IsThereAnyDeal API key in Quick Access Menu → Wishlist Browser "
+                    "→ Settings to browse Hot Deals."
+                ),
+            }
+
+        excluded_set: set[int] = set()
+        if isinstance(excluded_app_ids, list):
+            for raw_id in excluded_app_ids:
+                aid = _to_int(raw_id)
+                if aid and aid > 0:
+                    excluded_set.add(aid)
+
+        req_payload = build_itad_hot_deals_request(
+            country=effective_country,
+            offset=clean_offset,
+            limit=clean_limit,
+            sort_mode=clean_sort,
+            shops=itad_shops,
+            drm_filter=drm_filter,
+        )
+        cache_key = json.dumps(req_payload, sort_keys=True)
+        now = time.time()
+        parsed_deals: Optional[Dict[str, Any]] = None
+
+        if not force_refresh:
+            cached_entry = self._itad_hot_deals_cache.get(cache_key)
+            if cached_entry is not None and (now - cached_entry[1]) < ITAD_HOT_DEALS_TTL_SECONDS:
+                parsed_deals = cached_entry[0]
+
+        if parsed_deals is None:
+            url = (
+                "https://api.isthereanydeal.com/deals/v2"
+                f"?key={urllib.parse.quote(itad_key)}"
+            )
+            try:
+                raw_resp = await asyncio.to_thread(self._http_post_json, url, req_payload)
+                parsed_deals = parse_itad_deals_response(raw_resp)
+                self._itad_hot_deals_cache[cache_key] = (parsed_deals, now)
+            except urllib.error.HTTPError as exc:
+                err_msg = (
+                    "Invalid IsThereAnyDeal API key (HTTP 401/403)."
+                    if exc.code in (401, 403)
+                    else (
+                        "IsThereAnyDeal rate limit reached; try again shortly."
+                        if exc.code == 429
+                        else f"IsThereAnyDeal hot deals request failed (HTTP {exc.code})."
+                    )
+                )
+                return {
+                    "status": "error",
+                    "items": [],
+                    "nextOffset": clean_offset,
+                    "hasMore": False,
+                    "excludedCount": 0,
+                    "country": effective_country,
+                    "itadConfigured": True,
+                    "itadError": err_msg,
+                    "fetchedAt": time.time(),
+                    "message": err_msg,
+                }
+            except Exception as exc:
+                err_msg = f"Failed to load Hot Deals from IsThereAnyDeal: {exc}"
+                return {
+                    "status": "error",
+                    "items": [],
+                    "nextOffset": clean_offset,
+                    "hasMore": False,
+                    "excludedCount": 0,
+                    "country": effective_country,
+                    "itadConfigured": True,
+                    "itadError": err_msg,
+                    "fetchedAt": time.time(),
+                    "message": err_msg,
+                }
+
+        raw_items = parsed_deals.get("items") or []
+        itad_ids = [item["itadId"] for item in raw_items if item.get("itadId")]
+        gid_to_appid = await asyncio.to_thread(self._lookup_steam_ids_from_itad_sync, itad_ids)
+
+        kept_entries: List[Tuple[int, Dict[str, Any]]] = []
+        seen_app_ids: set[int] = set()
+        excluded_count = 0
+
+        for item in raw_items:
+            gid = item.get("itadId")
+            aid = gid_to_appid.get(gid) if gid else None
+            if not aid or aid <= 0:
+                continue
+            if aid in excluded_set:
+                excluded_count += 1
+                continue
+            if aid in seen_app_ids:
+                continue
+            deal_summary = item.get("deal")
+            if drm_filter != "all" and not matches_itad_drm_filter(deal_summary, drm_filter):
+                continue
+            seen_app_ids.add(aid)
+            kept_entries.append((aid, item))
+
+        app_ids = [aid for aid, _ in kept_entries]
+        store_map = (
+            {}
+            if force_refresh
+            else await asyncio.to_thread(self._read_store_cache, app_ids, effective_country)
+        )
+        missing_store_ids = [aid for aid in app_ids if aid not in store_map]
+        if missing_store_ids:
+            fetched_store = await asyncio.to_thread(
+                self._fetch_store_browse_batch_sync,
+                missing_store_ids,
+                effective_country,
+            )
+            store_map.update(fetched_store)
+
+        hltb_cached = await asyncio.to_thread(self._read_hltb_cache_batch, app_ids)
+        mc_cached = await asyncio.to_thread(self._read_metacritic_cache_batch, app_ids)
+
+        combined: List[Dict[str, Any]] = []
+        for idx, (aid, item) in enumerate(kept_entries):
+            deal_summary = item["deal"]
+            slug = item.get("slug")
+            gid = item["itadId"]
+            store = store_map.get(aid) or {
+                "appId": aid,
+                "country": effective_country,
+                "name": item["title"],
+                "shortDescription": "",
+                "headerImage": item.get("headerImage") or build_steam_asset_url(None, aid),
+                "developers": [],
+                "publishers": [],
+                "tags": [],
+                "isFree": False,
+                "priceCents": (
+                    deal_summary.get("priceCents") if deal_summary.get("shopId") == 61 else None
+                ),
+                "originalPriceCents": (
+                    deal_summary.get("regularCents") if deal_summary.get("shopId") == 61 else None
+                ),
+                "formattedPrice": "",
+                "formattedOriginalPrice": None,
+                "discountPct": (
+                    deal_summary.get("cut") or 0 if deal_summary.get("shopId") == 61 else 0
+                ),
+                "discountEndDate": None,
+                "deckCategory": 0,
+                "releaseDate": None,
+                "isComingSoon": False,
+                "isEarlyAccess": False,
+                "releaseText": None,
+                "reviewPercent": None,
+                "reviewCount": 0,
+                "reviewLabel": None,
+                "reviewScore": None,
+            }
+
+            hl = item.get("historyLow")
+            flag = str(deal_summary.get("flag") or "").upper()
+            lowest_summary: Optional[Dict[str, Any]] = None
+            if hl and hl.get("priceCents") is not None:
+                lowest_summary = {
+                    "shopId": deal_summary.get("shopId"),
+                    "shopName": deal_summary.get("shopName") or "Store",
+                    "priceAmount": hl.get("priceAmount"),
+                    "priceCents": hl.get("priceCents"),
+                    "regularAmount": deal_summary.get("regularAmount"),
+                    "regularCents": deal_summary.get("regularCents"),
+                    "currency": hl.get("currency") or deal_summary.get("currency") or "USD",
+                    "cut": deal_summary.get("cut") or 0,
+                    "url": None,
+                    "timestamp": None,
+                    "expiry": None,
+                    "voucher": None,
+                }
+            elif flag in ("H", "N") and deal_summary.get("priceCents") is not None:
+                lowest_summary = {
+                    "shopId": deal_summary.get("shopId"),
+                    "shopName": deal_summary.get("shopName") or "Store",
+                    "priceAmount": deal_summary.get("priceAmount"),
+                    "priceCents": deal_summary.get("priceCents"),
+                    "regularAmount": deal_summary.get("regularAmount"),
+                    "regularCents": deal_summary.get("regularCents"),
+                    "currency": deal_summary.get("currency") or "USD",
+                    "cut": deal_summary.get("cut") or 0,
+                    "url": None,
+                    "timestamp": deal_summary.get("timestamp"),
+                    "expiry": None,
+                    "voucher": None,
+                }
+
+            itad_url = (
+                f"https://isthereanydeal.com/game/{urllib.parse.quote(slug)}/info/"
+                if slug
+                else f"https://isthereanydeal.com/steam/app/{aid}/"
+            )
+            itad_overview = {
+                "itadId": gid,
+                "itadUrl": itad_url,
+                "bundledCount": 0,
+                "current": deal_summary,
+                "lowest": lowest_summary,
+            }
+
+            hltb_entry: Optional[Dict[str, Any]] = None
+            if aid in hltb_cached:
+                hltb_entry, _ = hltb_cached[aid]
+
+            mc_entry = mc_cached.get(aid)
+            combined.append(
+                {
+                    **store,
+                    "wishlistOrder": clean_offset + idx,
+                    "priority": 0,
+                    "dateAdded": 0,
+                    "itadId": gid,
+                    "itad": itad_overview,
+                    "hltb": hltb_entry,
+                    "metacriticScore": mc_entry["score"] if mc_entry else None,
+                    "metacriticUrl": mc_entry["url"] if mc_entry else None,
+                    "metacriticLoaded": bool(mc_entry and mc_entry.get("loaded")),
+                }
+            )
+
+        return {
+            "status": "ok",
+            "items": combined,
+            "nextOffset": parsed_deals.get("nextOffset", clean_offset + len(raw_items)),
+            "hasMore": bool(parsed_deals.get("hasMore")),
+            "excludedCount": excluded_count,
+            "country": effective_country,
+            "itadConfigured": True,
+            "itadError": None,
+            "fetchedAt": time.time(),
+            "message": None,
+        }
+
     async def get_itad_shops(self, country: str = "US") -> List[Dict[str, Any]]:
         effective_country = normalize_country(country, fallback="US")
         now = time.time()
@@ -1897,6 +2320,7 @@ class Plugin:
                     self._db_conn.execute("DELETE FROM hltb_cache")
                     self._db_conn.execute("DELETE FROM metacritic_cache")
                     self._db_conn.commit()
+            self._itad_hot_deals_cache.clear()
             return {"ok": True, "message": "Cleared wishlist, ITAD, HLTB, and Metacritic caches."}
         except Exception as exc:
             decky.logger.error(f"Failed to clear cache: {exc}")

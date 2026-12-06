@@ -1,4 +1,11 @@
-import type { BrowserTab, SortMode, WishlistFilters, WishlistGame, WishlistSettings } from "./types";
+import type {
+  BrowserTab,
+  HotDealsSortMode,
+  SortMode,
+  WishlistFilters,
+  WishlistGame,
+  WishlistSettings,
+} from "./types";
 
 export const DEFAULT_FILTERS: WishlistFilters = {
   onSaleOnly: false,
@@ -26,6 +33,15 @@ export interface UiStateCache {
   requestKey: string | null;
   calendarScope: "all" | "upcoming" | "recent";
   calendarDeckOnly: boolean;
+  hotDealsSort: HotDealsSortMode;
+  hotDealsDeckOnly: boolean;
+  hotDealsHistoricalLowOnly: boolean;
+  hotDealsItems: WishlistGame[];
+  hotDealsNextOffset: number;
+  hotDealsHasMore: boolean;
+  hotDealsExcludedCount: number;
+  hotDealsFetchedAt: number;
+  hotDealsRequestKey: string | null;
 }
 
 export const uiStateCache: UiStateCache = {
@@ -43,6 +59,15 @@ export const uiStateCache: UiStateCache = {
   requestKey: null,
   calendarScope: "all",
   calendarDeckOnly: false,
+  hotDealsSort: "hot",
+  hotDealsDeckOnly: false,
+  hotDealsHistoricalLowOnly: false,
+  hotDealsItems: [],
+  hotDealsNextOffset: 0,
+  hotDealsHasMore: false,
+  hotDealsExcludedCount: 0,
+  hotDealsFetchedAt: 0,
+  hotDealsRequestKey: null,
 };
 
 export function getWishlistRequestKey(

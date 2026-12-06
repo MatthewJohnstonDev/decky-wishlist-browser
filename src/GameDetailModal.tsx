@@ -386,7 +386,13 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                   <span>Steam</span>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                  <span style={{ fontSize: "16px", fontWeight: 800, color: "#ffffff" }}>
+                  <span
+                    style={{
+                      fontSize: "16px",
+                      fontWeight: 800,
+                      color: game.discountPct > 0 ? "#beee11" : "#ffffff",
+                    }}
+                  >
                     {steamPriceStr}
                   </span>
                   {game.discountPct > 0 && (
@@ -466,7 +472,13 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                 ) : topItadOffer ? (
                   <>
                     <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                      <span style={{ fontSize: "16px", fontWeight: 800, color: "#beee11" }}>
+                      <span
+                        style={{
+                          fontSize: "16px",
+                          fontWeight: 800,
+                          color: topItadOffer.cut > 0 ? "#beee11" : "#ffffff",
+                        }}
+                      >
                         {formatPrice(topItadOffer.priceCents, topItadOffer.currency)}
                       </span>
                       {topItadOffer.cut > 0 && (

@@ -181,7 +181,22 @@ export interface DiagnosticsResponse {
   lastError: string | null;
 }
 
-export type BrowserTab = "wishlist" | "calendar";
+export type BrowserTab = "wishlist" | "hot_deals" | "calendar";
+
+export type HotDealsSortMode = "hot" | "cut" | "price";
+
+export interface HotDealsResponse {
+  status: "ok" | "no_itad_key" | "error";
+  items: WishlistGame[];
+  nextOffset: number;
+  hasMore: boolean;
+  excludedCount: number;
+  country: string;
+  itadConfigured: boolean;
+  itadError: string | null;
+  fetchedAt: number;
+  message: string | null;
+}
 
 export interface CalendarSection {
   key: string;

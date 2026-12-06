@@ -15,6 +15,7 @@ import {
   FaClock,
   FaExternalLinkAlt,
   FaFilter,
+  FaFire,
   FaHeart,
   FaSearch,
   FaSteam,
@@ -22,6 +23,7 @@ import {
   FaTag,
 } from "react-icons/fa";
 import { GameDetailModal } from "./GameDetailModal";
+import { HotDealsTab } from "./HotDealsTab";
 import { ItadIcon } from "./ItadIcon";
 import { ReleaseCalendarTab } from "./ReleaseCalendarTab";
 import { SearchModal } from "./SearchModal";
@@ -168,6 +170,7 @@ export const WishlistPage: React.FC = () => {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [sortMode, setSortMode] = useState<SortMode>(() => uiStateCache.sortMode);
   const [visibleLimit, setVisibleLimit] = useState(() => uiStateCache.visibleLimit);
+  const [hotDealsRefreshNonce, setHotDealsRefreshNonce] = useState(0);
 
   const [filters, setFilters] = useState<WishlistFilters>(() => ({ ...uiStateCache.filters }));
 
@@ -455,6 +458,7 @@ export const WishlistPage: React.FC = () => {
   };
 
   const summary = useMemo(() => summarizeWishlist(games), [games]);
+  const wishlistAppIds = useMemo(() => games.map((g) => g.appId), [games]);
 
   const mergeHltbUpdates = useCallback((updates: Record<string, HltbData>) => {
     setGames((prev) =>
@@ -768,7 +772,13 @@ export const WishlistPage: React.FC = () => {
         </div>
 
         <DialogButton
-          onClick={() => loadWishlist(true)}
+          onClick={() => {
+            if (activeTab === "hot_deals") {
+              setHotDealsRefreshNonce((n) => n + 1);
+            } else {
+              loadWishlist(true);
+            }
+          }}
           disabled={refreshing || loading}
           style={{
             width: "auto",
@@ -805,6 +815,15 @@ export const WishlistPage: React.FC = () => {
         </Focusable>
 
         <Focusable
+          className={`dwb-chip ${activeTab === "hot_deals" ? "dwb-chip-active" : ""}`}
+          focusClassName="dwb-focused"
+          onActivate={() => setActiveTab("hot_deals")}
+          onClick={() => setActiveTab("hot_deals")}
+        >
+          <FaFire size={11} color={activeTab === "hot_deals" ? "#ff9838" : undefined} /> Hot Deals
+        </Focusable>
+
+        <Focusable
           className={`dwb-chip ${activeTab === "calendar" ? "dwb-chip-active" : ""}`}
           focusClassName="dwb-focused"
           onActivate={() => setActiveTab("calendar")}
@@ -815,7 +834,18 @@ export const WishlistPage: React.FC = () => {
         </Focusable>
       </Focusable>
 
-      {activeTab === "calendar" ? (
+      {activeTab === "hot_deals" ? (
+        <HotDealsTab
+          wishlistAppIds={wishlistAppIds}
+          country={country}
+          settings={settings}
+          hltbDisplay={settings.hltbDisplay}
+          cardsPerRow={settings.cardsPerRow}
+          refreshNonce={hotDealsRefreshNonce}
+          scrollContainerRef={scrollContainerRef}
+          onOpenDetails={handleOpenDetails}
+        />
+      ) : activeTab === "calendar" ? (
         loading ? (
           <div
             style={{
@@ -1157,6 +1187,10 @@ export const WishlistPage: React.FC = () => {
                     : game.discountPct > 0 && game.formattedOriginalPrice
                       ? game.formattedOriginalPrice
                       : null;
+                const isDiscounted = Boolean(
+                  displayOriginalPriceStr ||
+                    (showItadPrice ? (game.itad?.current?.cut ?? 0) > 0 : game.discountPct > 0)
+                );
                 const lowest = game.itad?.lowest;
 
                 return (
@@ -1358,7 +1392,7 @@ export const WishlistPage: React.FC = () => {
                               style={{
                                 fontSize: "15px",
                                 fontWeight: 800,
-                                color: "#ffffff",
+                                color: isDiscounted ? "#beee11" : "#ffffff",
                                 whiteSpace: "nowrap",
                               }}
                             >

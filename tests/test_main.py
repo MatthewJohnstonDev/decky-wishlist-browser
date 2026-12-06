@@ -583,6 +583,130 @@ class PluginEndToEndTest(unittest.TestCase):
         self.assertGreaterEqual(len(fallback_shops), 6)
         self.assertEqual(fallback_shops[0]["id"], 61)
 
+    def test_hot_deals_helpers_and_exclusion_flow(self):
+        self.assertEqual(
+            main.extract_steam_app_id_from_shop_ids(["sub/123", "app/1145360", "bundle/5"]),
+            1145360,
+        )
+        self.assertIsNone(main.extract_steam_app_id_from_shop_ids(["bundle/27508"]))
+
+        hot_req = main.build_itad_hot_deals_request(
+            country="gb", offset=0, limit=50, sort_mode="hot", shops=[61, 6], drm_filter="steam"
+        )
+        self.assertEqual(hot_req["country"], "GB")
+        self.assertNotIn("sort", hot_req)
+        self.assertEqual(hot_req["shops"], [6, 61])
+        self.assertEqual(hot_req["filter"], {"type": [1], "drm": [61]})
+
+        cut_req = main.build_itad_hot_deals_request(sort_mode="cut", drm_filter="steam_gog")
+        self.assertEqual(cut_req["sort"], "-cut")
+        self.assertEqual(cut_req["filter"], {"type": [1], "drm": [61, 1000]})
+
+        no_key_res = asyncio.run(self.plugin.get_hot_deals("US", [100], "hot", 0, 50, False))
+        self.assertEqual(no_key_res["status"], "no_itad_key")
+        self.assertEqual(no_key_res["items"], [])
+
+        asyncio.run(self.plugin.save_settings({"itadApiKey": "valid-key"}))
+        deals_calls = {"count": 0}
+
+        def fake_post(url, payload):
+            if "/deals/v2" in url:
+                deals_calls["count"] += 1
+                return {
+                    "nextOffset": 3,
+                    "hasMore": True,
+                    "list": [
+                        {
+                            "id": "gid-owned",
+                            "slug": "owned-game",
+                            "title": "Owned Game",
+                            "type": "game",
+                            "deal": {
+                                "shop": {"id": 6, "name": "Fanatical"},
+                                "price": {"amount": 4.99, "amountInt": 499, "currency": "USD"},
+                                "regular": {"amount": 19.99, "amountInt": 1999, "currency": "USD"},
+                                "cut": 75,
+                                "flag": "H",
+                                "drm": [{"name": "Steam"}],
+                                "url": "https://itad.example/owned",
+                            },
+                        },
+                        {
+                            "id": "gid-fresh",
+                            "slug": "fresh-hit",
+                            "title": "Fresh Hit",
+                            "type": "game",
+                            "assets": {"banner600": "https://assets.example/fresh.jpg"},
+                            "deal": {
+                                "shop": {"id": 6, "name": "Fanatical"},
+                                "price": {"amount": 9.99, "amountInt": 999, "currency": "USD"},
+                                "regular": {"amount": 29.99, "amountInt": 2999, "currency": "USD"},
+                                "cut": 67,
+                                "historyLow": {"amount": 9.99, "amountInt": 999, "currency": "USD"},
+                                "flag": "H",
+                                "drm": [{"name": "Steam"}],
+                                "url": "https://itad.example/fresh",
+                            },
+                        },
+                    ],
+                }
+            if "/lookup/shop/61/id/v1" in url:
+                return {
+                    "gid-owned": ["app/1001"],
+                    "gid-fresh": ["sub/999", "app/2002"],
+                }
+            raise AssertionError(f"Unexpected POST URL: {url}")
+
+        def fake_get(url, headers=None):
+            if "IStoreBrowseService/GetItems" in url:
+                return {
+                    "response": {
+                        "store_items": [
+                            {
+                                "appid": 2002,
+                                "name": "Fresh Hit",
+                                "best_purchase_option": {
+                                    "final_price_in_cents": 1499,
+                                    "original_price_in_cents": 2999,
+                                    "formatted_final_price": "$14.99",
+                                    "formatted_original_price": "$29.99",
+                                    "discount_pct": 50,
+                                },
+                                "platforms": {"steam_deck_compat_category": 3},
+                                "reviews": {
+                                    "summary_filtered": {
+                                        "review_count": 4200,
+                                        "percent_positive": 94,
+                                    }
+                                },
+                            }
+                        ]
+                    }
+                }
+            raise AssertionError(f"Unexpected GET URL: {url}")
+
+        with (
+            mock.patch.object(self.plugin, "_http_post_json", side_effect=fake_post),
+            mock.patch.object(self.plugin, "_http_get_json", side_effect=fake_get),
+        ):
+            res = asyncio.run(self.plugin.get_hot_deals("US", [1001], "hot", 0, 50, False))
+            self.assertEqual(res["status"], "ok")
+            self.assertEqual(res["excludedCount"], 1)
+            self.assertEqual(res["nextOffset"], 3)
+            self.assertTrue(res["hasMore"])
+            self.assertEqual(len(res["items"]), 1)
+            item = res["items"][0]
+            self.assertEqual(item["appId"], 2002)
+            self.assertEqual(item["deckCategory"], 3)
+            self.assertEqual(item["itad"]["current"]["shopName"], "Fanatical")
+            self.assertEqual(item["itad"]["current"]["priceCents"], 999)
+            self.assertEqual(item["itad"]["lowest"]["priceCents"], 999)
+
+            # Second call with same parameters uses in-memory cache
+            res2 = asyncio.run(self.plugin.get_hot_deals("US", [1001], "hot", 0, 50, False))
+            self.assertEqual(len(res2["items"]), 1)
+            self.assertEqual(deals_calls["count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

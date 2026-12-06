@@ -235,6 +235,10 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
                         : game.discountPct > 0 && game.formattedOriginalPrice
                           ? game.formattedOriginalPrice
                           : null;
+                    const isDiscounted = Boolean(
+                      primaryOriginalPriceStr ||
+                        (showItadPrice ? (game.itad?.current?.cut ?? 0) > 0 : game.discountPct > 0)
+                    );
 
                     return (
                       <Focusable
@@ -372,7 +376,7 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
                                 gap: "5px",
                                 fontWeight: 700,
                                 whiteSpace: "nowrap",
-                                color: "#c6d4df",
+                                color: isDiscounted ? "#beee11" : "#c6d4df",
                               }}
                             >
                               {showItadPrice ? (

@@ -87,6 +87,145 @@ export function readClientWishlistAppIds(): number[] {
   return Array.from(result);
 }
 
+function collectPositiveSteamAppIds(source: unknown, target: Set<number>): void {
+  if (!source) return;
+  const addId = (raw: unknown) => {
+    const n = Number(raw);
+    if (Number.isInteger(n) && n > 0 && n < 2147483648) {
+      target.add(n);
+    }
+  };
+
+  if (source instanceof Set) {
+    source.forEach((v) => addId(v));
+  } else if (source instanceof Map) {
+    source.forEach((_v, k) => addId(k));
+  } else if (Array.isArray(source)) {
+    for (const v of source) {
+      if (v && typeof v === "object") {
+        addId((v as { appid?: unknown; appId?: unknown }).appid ?? (v as { appId?: unknown }).appId);
+      } else {
+        addId(v);
+      }
+    }
+  } else if (typeof source === "object") {
+    for (const key of Object.keys(source as Record<string, unknown>)) {
+      addId(key);
+    }
+  }
+}
+
+function resolveDynamicStore(): any {
+  try {
+    const direct = (window as any).dynamicStore ?? (globalThis as any).dynamicStore;
+    if (direct && typeof direct === "object") {
+      return direct;
+    }
+  } catch {
+    // Ignore
+  }
+
+  try {
+    const mod = findModule(
+      (m: any) =>
+        m &&
+        typeof m === "object" &&
+        ("BIsAppWishlisted" in m || "m_setWishlistedApps" in m || "m_setOwnedApps" in m)
+    );
+    if (mod && typeof mod === "object") {
+      if ("BIsAppWishlisted" in mod || "m_setOwnedApps" in mod || "m_setIgnoredApps" in mod) {
+        return mod;
+      }
+      for (const val of Object.values(mod)) {
+        if (
+          val &&
+          typeof val === "object" &&
+          ("BIsAppWishlisted" in (val as any) ||
+            "m_setOwnedApps" in (val as any) ||
+            "m_setIgnoredApps" in (val as any))
+        ) {
+          return val;
+        }
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  return null;
+}
+
+/**
+ * Collect Steam AppIDs that the current user owns, has ignored, or has on their wishlist.
+ */
+export function readClientExcludedAppIds(extraWishlistIds: number[] = []): number[] {
+  const excluded = new Set<number>();
+
+  for (const id of extraWishlistIds) {
+    if (Number.isInteger(id) && id > 0 && id < 2147483648) {
+      excluded.add(id);
+    }
+  }
+
+  try {
+    const dyn = resolveDynamicStore();
+    if (dyn && typeof dyn === "object") {
+      collectPositiveSteamAppIds(dyn.m_setOwnedApps, excluded);
+      collectPositiveSteamAppIds(dyn.rgOwnedApps, excluded);
+      collectPositiveSteamAppIds(dyn.m_setIgnoredApps, excluded);
+      collectPositiveSteamAppIds(dyn.m_mapIgnoredApps, excluded);
+      collectPositiveSteamAppIds(dyn.rgIgnoredApps, excluded);
+      collectPositiveSteamAppIds(dyn.m_setWishlistedApps, excluded);
+      collectPositiveSteamAppIds(dyn.m_setWishlist, excluded);
+      collectPositiveSteamAppIds(dyn.rgWishlist, excluded);
+    }
+  } catch {
+    // Ignore
+  }
+
+  try {
+    const appStore = (globalThis as any).appStore ?? (window as any).appStore;
+    if (appStore && typeof appStore === "object") {
+      collectPositiveSteamAppIds(appStore.allApps, excluded);
+      collectPositiveSteamAppIds(appStore.m_mapApps, excluded);
+    }
+  } catch {
+    // Ignore
+  }
+
+  return Array.from(excluded);
+}
+
+export function isAppExcludedInClient(appId: number, extraExcluded?: Set<number>): boolean {
+  if (!Number.isInteger(appId) || appId <= 0) return false;
+  if (extraExcluded?.has(appId)) return true;
+
+  try {
+    const dyn = resolveDynamicStore();
+    if (dyn) {
+      if (
+        dyn.BIsAppOwned?.(appId) ||
+        dyn.BIsAppIgnored?.(appId) ||
+        dyn.BIsAppWishlisted?.(appId)
+      ) {
+        return true;
+      }
+    }
+  } catch {
+    // Ignore
+  }
+
+  try {
+    const appStore = (globalThis as any).appStore ?? (window as any).appStore;
+    if (appStore?.GetAppOverviewByAppID?.(appId)) {
+      return true;
+    }
+  } catch {
+    // Ignore
+  }
+
+  return false;
+}
+
 export function openSteamStorePage(appId: number): void {
   const url = `https://store.steampowered.com/app/${appId}/`;
   try {
