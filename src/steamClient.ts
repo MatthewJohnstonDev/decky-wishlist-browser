@@ -264,13 +264,19 @@ export function openPersonalCalendarWeb(): void {
 function isSteamActionSuccess(res: any): boolean {
   if (res === true || res === 1) return true;
   if (res && typeof res === "object") {
-    if (res.success === true || res.success === 1) return true;
+    if (typeof res.BSuccess === "function" && res.BSuccess()) return true;
+    if (typeof res.GetEResult === "function" && Number(res.GetEResult()) === 1) return true;
+    if (res.success === true || res.success === 1 || res.success === "true") return true;
     if (res.bSuccess === true || res.result === 1 || res.eresult === 1) return true;
+    if (typeof res.wishlistCount === "number" || typeof res.wishlist_count === "number") return true;
   }
   return false;
 }
 
 let cachedProtoMsgClass: any | undefined;
+let cachedWishlistService: any | undefined;
+let cachedStoreService: any | undefined;
+const protoClassByNameCache = new Map<string, any>();
 const interestStateCache = new Map<number, SteamUserInterestState>();
 
 function resolveServiceTransport(): any {
@@ -313,6 +319,67 @@ function resolveProtoMsgClass(): any {
   return cachedProtoMsgClass;
 }
 
+function resolveProtoClassByName(className: string): any {
+  if (protoClassByNameCache.has(className)) {
+    return protoClassByNameCache.get(className);
+  }
+  let found: any = null;
+  try {
+    found =
+      findModuleExport((e: any) => {
+        if (typeof e !== "function" || typeof e.deserializeBinary !== "function") {
+          return false;
+        }
+        try {
+          return typeof e.prototype?.getClassName === "function" && e.prototype.getClassName() === className;
+        } catch {
+          return false;
+        }
+      }) ?? null;
+  } catch {
+    found = null;
+  }
+  protoClassByNameCache.set(className, found);
+  return found;
+}
+
+function resolveSteamWishlistService(): any {
+  if (cachedWishlistService !== undefined) {
+    return cachedWishlistService;
+  }
+  try {
+    cachedWishlistService =
+      findModuleExport(
+        (e: any) =>
+          e &&
+          typeof e === "object" &&
+          typeof e.AddToWishlist === "function" &&
+          typeof e.RemoveFromWishlist === "function"
+      ) ?? null;
+  } catch {
+    cachedWishlistService = null;
+  }
+  return cachedWishlistService;
+}
+
+function resolveSteamStoreService(): any {
+  if (cachedStoreService !== undefined) {
+    return cachedStoreService;
+  }
+  try {
+    cachedStoreService =
+      findModuleExport(
+        (e: any) =>
+          e &&
+          typeof e === "object" &&
+          typeof e.GetUserGameInterestState === "function"
+      ) ?? null;
+  } catch {
+    cachedStoreService = null;
+  }
+  return cachedStoreService;
+}
+
 function toUint8Array(data: unknown): Uint8Array {
   if (data instanceof Uint8Array) return data;
   if (data instanceof ArrayBuffer) return new Uint8Array(data);
@@ -331,21 +398,32 @@ function bytesToBase64(bytes: Uint8Array): string {
   return typeof btoa === "function" ? btoa(binary) : "";
 }
 
-async function sendSteamAppIdServiceMsg(
+function buildAppIdRequestMsg(
+  ProtoMsgClass: any,
   methodName: string,
-  appId: number
-): Promise<{ ok: boolean; rawBytes: Uint8Array | null; eresult: number | null }> {
-  const transport = resolveServiceTransport();
-  const ProtoMsgClass = resolveProtoMsgClass();
-  if (!transport || typeof transport.SendMsg !== "function" || !ProtoMsgClass) {
-    return { ok: false, rawBytes: null, eresult: null };
+  appId: number,
+  preferredProtoName?: string
+): any {
+  if (preferredProtoName) {
+    const RealReqClass = resolveProtoClassByName(preferredProtoName);
+    if (RealReqClass) {
+      try {
+        const msg = ProtoMsgClass.Init(RealReqClass);
+        const body = typeof msg?.Body === "function" ? msg.Body() : null;
+        if (typeof body?.set_appid === "function") {
+          body.set_appid(appId);
+          return msg;
+        }
+      } catch {
+        // Fall back to synthetic AppIdRequestProto
+      }
+    }
   }
 
   const encoded = encodeSteamAppIdProtobuf(appId);
-
   class AppIdRequestProto {
     getClassName(): string {
-      return methodName;
+      return preferredProtoName || methodName;
     }
     serializeBinary(): Uint8Array {
       return encoded;
@@ -361,13 +439,41 @@ async function sendSteamAppIdServiceMsg(
     }
   }
 
+  return ProtoMsgClass.Init(AppIdRequestProto);
+}
+
+async function sendSteamAppIdServiceMsg(
+  methodName: string,
+  appId: number,
+  options?: {
+    reqProtoName?: string;
+    respProtoName?: string;
+    allowNoResponseClass?: boolean;
+    serviceCall?: (transport: any, reqMsg: any) => Promise<any>;
+  }
+): Promise<{
+  ok: boolean;
+  body: any;
+  rawBytes: Uint8Array | null;
+  eresult: number | null;
+  detail: string;
+}> {
+  const transport = resolveServiceTransport();
+  const ProtoMsgClass = resolveProtoMsgClass();
+  if (!transport || typeof transport.SendMsg !== "function") {
+    return { ok: false, body: null, rawBytes: null, eresult: null, detail: "no_transport" };
+  }
+  if (!ProtoMsgClass) {
+    return { ok: false, body: null, rawBytes: null, eresult: null, detail: "no_protomsg" };
+  }
+
   class RawResponseProto {
     rawBytes: Uint8Array;
     constructor(bytes?: unknown) {
       this.rawBytes = toUint8Array(bytes);
     }
     getClassName(): string {
-      return `${methodName}_Response`;
+      return options?.respProtoName || `${methodName}_Response`;
     }
     serializeBinary(): Uint8Array {
       return this.rawBytes;
@@ -381,17 +487,52 @@ async function sendSteamAppIdServiceMsg(
     static deserializeBinary(bytes: unknown): RawResponseProto {
       return new RawResponseProto(bytes);
     }
+    static deserializeBinaryFromReader(msg: RawResponseProto, reader: any): RawResponseProto {
+      try {
+        const buf =
+          reader?.decoder_?.bytes_ ??
+          reader?.m_rgBuffer ??
+          reader?.getBuffer?.() ??
+          null;
+        if (buf) {
+          msg.rawBytes = toUint8Array(buf);
+        }
+        if (typeof reader?.nextField === "function") {
+          while (reader.nextField()) {
+            if (typeof reader.isEndGroup === "function" && reader.isEndGroup()) break;
+            reader.skipField?.();
+          }
+        }
+      } catch {
+        // Ignore reader inspection errors
+      }
+      return msg;
+    }
+    static M(): Record<string, unknown> {
+      return { proto: RawResponseProto, fields: {} };
+    }
     static fromObject(): RawResponseProto {
       return new RawResponseProto();
     }
   }
 
+  const realRespClass = options?.respProtoName
+    ? resolveProtoClassByName(options.respProtoName)
+    : null;
+  const noResponseClass =
+    !realRespClass && options?.allowNoResponseClass
+      ? resolveProtoClassByName("NoResponse")
+      : null;
+  const ResponseClass = realRespClass || noResponseClass || RawResponseProto;
+
   try {
     if (typeof transport.MakeReady === "function") {
       await transport.MakeReady();
     }
-    const reqMsg = ProtoMsgClass.Init(AppIdRequestProto);
-    const resp = await transport.SendMsg(methodName, reqMsg, RawResponseProto);
+    const reqMsg = buildAppIdRequestMsg(ProtoMsgClass, methodName, appId, options?.reqProtoName);
+    const resp = options?.serviceCall
+      ? await options.serviceCall(transport, reqMsg)
+      : await transport.SendMsg(methodName, reqMsg, ResponseClass, { ePrivilege: 1 });
     const eresult = typeof resp?.GetEResult === "function" ? Number(resp.GetEResult()) : null;
     const ok = Boolean(resp?.BSuccess?.() || eresult === 1);
     const body = typeof resp?.Body === "function" ? resp.Body() : null;
@@ -401,9 +542,22 @@ async function sendSteamAppIdServiceMsg(
         : typeof body?.serializeBinary === "function"
           ? toUint8Array(body.serializeBinary())
           : null;
-    return { ok, rawBytes, eresult };
-  } catch {
-    return { ok: false, rawBytes: null, eresult: null };
+    return {
+      ok,
+      body,
+      rawBytes,
+      eresult,
+      detail: ok ? "ok" : `er=${eresult ?? "null"}`,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      body: null,
+      rawBytes: null,
+      eresult: null,
+      detail: `err:${msg.slice(0, 48)}`,
+    };
   }
 }
 
@@ -412,18 +566,48 @@ async function sendSteamAppIdServiceMsg(
  * authoritative owned / wishlisted / ignored status for the signed-in user.
  */
 export async function fetchSteamUserGameInterestState(
-  appId: number
+  appId: number,
+  opts?: { bypassCache?: boolean }
 ): Promise<SteamUserInterestState | null> {
   if (!Number.isInteger(appId) || appId <= 0) return null;
-  const cached = interestStateCache.get(appId);
-  if (cached) return cached;
+  if (!opts?.bypassCache) {
+    const cached = interestStateCache.get(appId);
+    if (cached) return cached;
+  }
 
-  const res = await sendSteamAppIdServiceMsg("Store.GetUserGameInterestState#1", appId);
-  if (!res.ok || !res.rawBytes) {
+  const storeSvc = resolveSteamStoreService();
+  const res = await sendSteamAppIdServiceMsg("Store.GetUserGameInterestState#1", appId, {
+    reqProtoName: "CStore_GetUserGameInterestState_Request",
+    respProtoName: "CStore_GetUserGameInterestState_Response",
+    serviceCall: storeSvc
+      ? (transport, reqMsg) => storeSvc.GetUserGameInterestState(transport, reqMsg)
+      : undefined,
+  });
+  if (!res.ok) {
     return null;
   }
 
-  const state = decodeSteamInterestStateProtobuf(res.rawBytes);
+  let state: SteamUserInterestState | null = null;
+  if (
+    res.body &&
+    (typeof res.body.owned === "function" ||
+      typeof res.body.wishlist === "function" ||
+      typeof res.body.ignored === "function")
+  ) {
+    state = {
+      owned: Boolean(res.body.owned?.()),
+      wishlist: Boolean(res.body.wishlist?.()),
+      ignored: Boolean(res.body.ignored?.()),
+      temporarilyOwned: Boolean(res.body.temporarily_owned?.()),
+    };
+  } else if (res.rawBytes) {
+    state = decodeSteamInterestStateProtobuf(res.rawBytes);
+  }
+
+  if (!state) {
+    return null;
+  }
+
   interestStateCache.set(appId, state);
 
   try {
@@ -466,19 +650,33 @@ function markAppWishlistedLocally(appId: number): void {
  */
 export async function addAppToSteamWishlist(
   appId: number
-): Promise<{ synced: boolean; method: string }> {
+): Promise<{ synced: boolean; method: string; debug?: string }> {
   if (!Number.isInteger(appId) || appId <= 0) {
-    return { synced: false, method: "invalid" };
+    return { synced: false, method: "invalid", debug: "invalid_appid" };
   }
 
-  // 1. Direct authenticated Steam CM RPC (`Wishlist.AddToWishlist#1`) — no browser/CORS needed
-  const cmRes = await sendSteamAppIdServiceMsg("Wishlist.AddToWishlist#1", appId);
+  const trace: string[] = [];
+
+  // 1. Direct authenticated Steam CM RPC (`Wishlist.AddToWishlist#1`) — prefer Valve's
+  // compiled Wishlist service & protobuf response classes so response deserialization
+  // matches steamui's runtime exactly.
+  const wishlistSvc = resolveSteamWishlistService();
+  const cmRes = await sendSteamAppIdServiceMsg("Wishlist.AddToWishlist#1", appId, {
+    reqProtoName: "CWishlist_AddToWishlist_Request",
+    respProtoName: "CWishlist_AddToWishlist_Response",
+    allowNoResponseClass: true,
+    serviceCall: wishlistSvc
+      ? (transport, reqMsg) => wishlistSvc.AddToWishlist(transport, reqMsg)
+      : undefined,
+  });
   if (cmRes.ok) {
     markAppWishlistedLocally(appId);
-    return { synced: true, method: "cm_wishlist_service" };
+    return { synced: true, method: wishlistSvc ? "cm_wishlist_svc" : "cm_wishlist_raw" };
   }
+  trace.push(`cm=${cmRes.detail}`);
 
   // 2. Fallback: Steam dynamicStore methods if loaded in this context
+  let dynTried = false;
   try {
     const dyn = resolveDynamicStore();
     if (dyn) {
@@ -490,27 +688,34 @@ export async function addAppToSteamWishlist(
       ];
       for (const cand of candidates) {
         if (typeof cand.fn === "function") {
+          dynTried = true;
           try {
             const res = await cand.fn.apply(dyn, cand.args);
             if (isSteamActionSuccess(res) || dyn.BIsAppWishlisted?.(appId)) {
               markAppWishlistedLocally(appId);
               return { synced: true, method: cand.name };
             }
-          } catch {
-            // Try next candidate
+            trace.push(`dyn:${cand.name}=${typeof res}`);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            trace.push(`dyn:${cand.name}=err:${msg.slice(0, 24)}`);
           }
         }
       }
+      if (!dynTried) {
+        trace.push("dyn=nomethod");
+      }
+    } else {
+      trace.push("dyn=none");
     }
   } catch {
-    // Fall through to web session fallback
+    trace.push("dyn=throw");
   }
 
   // 3. Fallback: Store web session endpoint (`mode: "no-cors"`).
-  // `application/x-www-form-urlencoded` is a CORS-safelisted simple POST so Chromium
-  // sends the user's Steam cookies + sessionid and Steam adds the app to the wishlist,
-  // while `no-cors` resolves the opaque response instead of throwing a CORS TypeError
-  // (offline/network failures still reject cleanly).
+  // Passing URLSearchParams directly lets Fetch set the CORS-safelisted form Content-Type
+  // while sending Steam cookies + sessionid; `no-cors` resolves the opaque response instead
+  // of throwing a CORS TypeError (offline/network failures still reject cleanly).
   try {
     const sessionId = await SteamClient?.URL?.GetWebSessionID?.();
     if (typeof sessionId === "string" && sessionId.length > 0 && typeof fetch === "function") {
@@ -522,8 +727,7 @@ export async function addAppToSteamWishlist(
         method: "POST",
         mode: "no-cors",
         credentials: "include",
-        headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8" },
-        body: body.toString(),
+        body,
       });
       if (resp.type === "opaque") {
         markAppWishlistedLocally(appId);
@@ -531,17 +735,37 @@ export async function addAppToSteamWishlist(
       }
       if (resp.ok) {
         const data = await resp.json().catch(() => null);
-        if (isSteamActionSuccess(data)) {
+        if (
+          data === null ||
+          isSteamActionSuccess(data) ||
+          (typeof data === "object" && data.success !== false && data.success !== 0)
+        ) {
           markAppWishlistedLocally(appId);
           return { synced: true, method: "web_session" };
         }
+        trace.push(`web=json_fail`);
+      } else {
+        trace.push(`web=http_${resp.status}_${resp.type}`);
       }
+    } else {
+      trace.push("web=nosess");
     }
-  } catch {
-    // Ignore offline / network failures
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    trace.push(`web=err:${msg.slice(0, 24)}`);
   }
 
-  return { synced: false, method: "none" };
+  // 4. Final authoritative check: if an earlier path (e.g. CM RPC) actually succeeded on
+  // Steam's server even though response parsing threw, `GetUserGameInterestState` confirms it.
+  const verified = await fetchSteamUserGameInterestState(appId, { bypassCache: true });
+  if (verified?.wishlist) {
+    markAppWishlistedLocally(appId);
+    return { synced: true, method: "verified_interest" };
+  }
+
+  const debug = trace.join("|");
+  console.warn("[WishlistBrowser] addAppToSteamWishlist failed", appId, debug);
+  return { synced: false, method: "none", debug };
 }
 
 /**
@@ -607,8 +831,7 @@ export async function ignoreAppInSteamClient(appId: number): Promise<boolean> {
           method: "POST",
           mode: "no-cors",
           credentials: "include",
-          headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8" },
-          body: body.toString(),
+          body,
         });
         if (resp.type === "opaque" || resp.ok) {
           synced = true;

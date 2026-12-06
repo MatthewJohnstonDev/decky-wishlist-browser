@@ -660,9 +660,10 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
             body: `Added "${game.name}" to your Steam Wishlist.`,
           });
         } else {
+          const detail = res.debug ? ` (${res.debug})` : "";
           toaster.toast({
             title: "Wishlist Browser",
-            body: `Could not reach Steam to wishlist "${game.name}". Open Details to use the Steam Store.`,
+            body: `Could not confirm wishlist for "${game.name}"${detail}.`,
           });
         }
       } finally {
