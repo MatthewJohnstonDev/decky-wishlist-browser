@@ -10,12 +10,14 @@ import {
   encodeSteamAppIdProtobuf,
   filterAndSortWishlist,
   filterHotDeals,
+  formatFamilyBadgeLabel,
   formatHltbHours,
   formatHltbPill,
   formatPrice,
   formatPriceFilterLabel,
   getDeckCompatInfo,
   getMetacriticColor,
+  steamId64ToAccountId,
   summarizeWishlist,
 } from "../src/utils.ts";
 
@@ -355,7 +357,7 @@ test("filterAndSortWishlist applies filters and sorts accurately", () => {
 
 test("summarizeWishlist, chunkIntoRows, and getDeckCompatInfo", () => {
   const summary = summarizeWishlist([
-    makeGame({ discountPct: 50, deckCategory: 3 }),
+    makeGame({ discountPct: 50, deckCategory: 3, familyCopies: 2 }),
     makeGame({ discountPct: 0, deckCategory: 1 }),
   ]);
   assert.deepEqual(summary, {
@@ -363,6 +365,7 @@ test("summarizeWishlist, chunkIntoRows, and getDeckCompatInfo", () => {
     onSaleCount: 1,
     historicalLowCount: 0,
     verifiedCount: 1,
+    inFamilyCount: 1,
   });
 
   assert.deepEqual(chunkIntoRows([1, 2, 3, 4, 5], 3), [
@@ -588,4 +591,46 @@ test("encodeSteamAppIdProtobuf and decodeSteamInterestStateProtobuf handle Steam
     ignored: false,
     temporarilyOwned: false,
   });
+});
+
+test("Steam Family helpers and Wishlist familyFilter work cleanly", () => {
+  assert.equal(steamId64ToAccountId("76561197960265729"), 1);
+  assert.equal(steamId64ToAccountId("76561198000000001"), 39734273);
+  assert.equal(steamId64ToAccountId("not-a-steam-id"), 0);
+
+  assert.equal(formatFamilyBadgeLabel(0), "");
+  assert.equal(formatFamilyBadgeLabel(1), "In Family");
+  assert.equal(formatFamilyBadgeLabel(3), "In Family (3)");
+
+  const games = [
+    makeGame({ appId: 1, name: "Family Game", familyCopies: 1, wishlistOrder: 0 }),
+    makeGame({ appId: 2, name: "Not In Family", familyCopies: 0, wishlistOrder: 1 }),
+    makeGame({ appId: 3, name: "Multi Copy Family", familyCopies: 2, wishlistOrder: 2 }),
+  ];
+
+  const base = {
+    onSaleOnly: false,
+    historicalLowOnly: false,
+    deckVerifiedOnly: false,
+    maxPrice: 0,
+    minMetacritic: 0,
+    minReviewPercent: 0,
+    lengthFilter: "any",
+    familyFilter: "all",
+    searchQuery: "",
+  };
+
+  assert.deepEqual(filterAndSortWishlist(games, base, "priority").map((g) => g.appId), [1, 2, 3]);
+  assert.deepEqual(
+    filterAndSortWishlist(games, { ...base, familyFilter: "hide_family" }, "priority").map(
+      (g) => g.appId
+    ),
+    [2]
+  );
+  assert.deepEqual(
+    filterAndSortWishlist(games, { ...base, familyFilter: "only_family" }, "priority").map(
+      (g) => g.appId
+    ),
+    [1, 3]
+  );
 });

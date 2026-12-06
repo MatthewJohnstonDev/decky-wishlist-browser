@@ -341,6 +341,15 @@ export function filterAndSortWishlist(
       return false;
     }
 
+    const familyFilter = filters.familyFilter ?? "all";
+    const inFamily = (game.familyCopies ?? 0) > 0;
+    if (familyFilter === "hide_family" && inFamily) {
+      return false;
+    }
+    if (familyFilter === "only_family" && !inFamily) {
+      return false;
+    }
+
     return true;
   });
 
@@ -496,6 +505,15 @@ export function filterHotDeals(
       return false;
     }
 
+    const familyFilter = filters.familyFilter ?? "all";
+    const inFamily = (game.familyCopies ?? 0) > 0;
+    if (familyFilter === "hide_family" && inFamily) {
+      return false;
+    }
+    if (familyFilter === "only_family" && !inFamily) {
+      return false;
+    }
+
     return true;
   });
 }
@@ -505,10 +523,12 @@ export function summarizeWishlist(games: WishlistGame[]): {
   onSaleCount: number;
   historicalLowCount: number;
   verifiedCount: number;
+  inFamilyCount: number;
 } {
   let onSaleCount = 0;
   let historicalLowCount = 0;
   let verifiedCount = 0;
+  let inFamilyCount = 0;
 
   for (const game of games) {
     if (game.discountPct > 0 || (game.itad?.current?.cut ?? 0) > 0) {
@@ -520,6 +540,9 @@ export function summarizeWishlist(games: WishlistGame[]): {
     if (game.deckCategory >= 2) {
       verifiedCount += 1;
     }
+    if ((game.familyCopies ?? 0) > 0) {
+      inFamilyCount += 1;
+    }
   }
 
   return {
@@ -527,7 +550,29 @@ export function summarizeWishlist(games: WishlistGame[]): {
     onSaleCount,
     historicalLowCount,
     verifiedCount,
+    inFamilyCount,
   };
+}
+
+const STEAM_ID64_BASE = BigInt("76561197960265728");
+
+export function steamId64ToAccountId(steamId64: string): number {
+  const trimmed = String(steamId64 || "").trim();
+  if (!/^\d{17}$/.test(trimmed)) return 0;
+  try {
+    const diff = BigInt(trimmed) - STEAM_ID64_BASE;
+    if (diff > BigInt(0) && diff <= BigInt(0xffffffff)) {
+      return Number(diff);
+    }
+  } catch {
+    // Ignore BigInt parse errors
+  }
+  return 0;
+}
+
+export function formatFamilyBadgeLabel(copies: number): string {
+  if (!Number.isFinite(copies) || copies <= 0) return "";
+  return copies > 1 ? `In Family (${copies})` : "In Family";
 }
 
 export function chunkIntoRows<T>(items: T[], columns: number): T[][] {

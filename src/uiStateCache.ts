@@ -2,6 +2,7 @@ import type {
   BrowserTab,
   HotDealsSortMode,
   SortMode,
+  SteamFamilyLibrary,
   WishlistFilters,
   WishlistGame,
   WishlistSettings,
@@ -15,6 +16,7 @@ export const DEFAULT_FILTERS: WishlistFilters = {
   minMetacritic: 0,
   minReviewPercent: 0,
   lengthFilter: "any",
+  familyFilter: "all",
   searchQuery: "",
 };
 
@@ -45,6 +47,8 @@ export interface UiStateCache {
   hotDealsExcludedCount: number;
   hotDealsFetchedAt: number;
   hotDealsRequestKey: string | null;
+  hotDealsIncludeFamily: boolean;
+  familyLibrary: SteamFamilyLibrary | null;
 }
 
 export const uiStateCache: UiStateCache = {
@@ -74,6 +78,8 @@ export const uiStateCache: UiStateCache = {
   hotDealsExcludedCount: 0,
   hotDealsFetchedAt: 0,
   hotDealsRequestKey: null,
+  hotDealsIncludeFamily: false,
+  familyLibrary: null,
 };
 
 export function getWishlistRequestKey(

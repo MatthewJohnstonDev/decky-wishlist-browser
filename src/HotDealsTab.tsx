@@ -8,7 +8,7 @@ import {
   showModal,
   Spinner,
 } from "@decky/ui";
-import { FaClock, FaFilter, FaSearch, FaSteam } from "react-icons/fa";
+import { FaClock, FaFilter, FaSearch, FaSteam, FaUsers } from "react-icons/fa";
 import { IgnoreReasonModal } from "./IgnoreReasonModal";
 import { ItadIcon } from "./ItadIcon";
 import { SearchModal } from "./SearchModal";
@@ -28,6 +28,7 @@ import type {
   HotDealsResponse,
   HotDealsSortMode,
   LengthFilter,
+  SteamFamilyLibrary,
   WishlistFilters,
   WishlistGame,
   WishlistSettings,
@@ -38,6 +39,7 @@ import {
   computeDealMetrics,
   computeLoadMoreScrollTop,
   filterHotDeals,
+  formatFamilyBadgeLabel,
   formatHltbPill,
   formatPrice,
   formatPriceFilterLabel,
@@ -70,6 +72,7 @@ const SORT_OPTIONS: { data: HotDealsSortMode; label: string }[] = [
 
 interface HotDealsTabProps {
   wishlistAppIds: number[];
+  familyLibrary: SteamFamilyLibrary;
   country: string;
   settings: WishlistSettings;
   hltbDisplay: HltbDisplayMode;
@@ -91,6 +94,7 @@ interface HotDealsTabProps {
 
 export const HotDealsTab: React.FC<HotDealsTabProps> = ({
   wishlistAppIds,
+  familyLibrary,
   country,
   settings,
   hltbDisplay,
@@ -104,6 +108,9 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
     SORT_OPTIONS.some((opt) => opt.data === uiStateCache.hotDealsSort)
       ? uiStateCache.hotDealsSort
       : "hot"
+  );
+  const [includeFamilyGames, setIncludeFamilyGames] = useState<boolean>(
+    () => uiStateCache.hotDealsIncludeFamily
   );
   const [filters, setFilters] = useState<WishlistFilters>(() => ({
     ...uiStateCache.hotDealsFilters,
@@ -136,22 +143,41 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
   const prevRefreshNonceRef = useRef(refreshNonce);
 
   const wishlistIdSet = useMemo(() => new Set(wishlistAppIds), [wishlistAppIds]);
+  const familyAppIds = useMemo(
+    () =>
+      Object.keys(familyLibrary.copiesByAppId)
+        .map(Number)
+        .filter((id) => Number.isInteger(id) && id > 0),
+    [familyLibrary.copiesByAppId]
+  );
 
   const requestKey = useMemo(
     () =>
       JSON.stringify([
         country,
         sortMode,
+        includeFamilyGames,
         settings.itadApiKey ? "key" : "nokey",
         [...settings.itadShops].sort((a, b) => a - b),
         settings.itadDrmFilter,
       ]),
-    [country, sortMode, settings.itadApiKey, settings.itadShops, settings.itadDrmFilter]
+    [
+      country,
+      sortMode,
+      includeFamilyGames,
+      settings.itadApiKey,
+      settings.itadShops,
+      settings.itadDrmFilter,
+    ]
   );
 
   useEffect(() => {
     uiStateCache.hotDealsSort = sortMode;
   }, [sortMode]);
+
+  useEffect(() => {
+    uiStateCache.hotDealsIncludeFamily = includeFamilyGames;
+  }, [includeFamilyGames]);
 
   useEffect(() => {
     uiStateCache.hotDealsFilters = filters;
@@ -204,7 +230,10 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
       }
 
       try {
-        const excludedIds = readClientExcludedAppIds(wishlistAppIds);
+        const excludedIds = readClientExcludedAppIds(wishlistAppIds, {
+          includeFamilyGames,
+          familyAppIds,
+        });
         const excludedSet = new Set(excludedIds);
 
         const resp = await call<
@@ -245,7 +274,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
 
         let extraClientExcluded = 0;
         const cleanPage = (resp.items || []).filter((g) => {
-          if (isAppExcludedInClient(g.appId, excludedSet)) {
+          if (isAppExcludedInClient(g.appId, excludedSet, { includeFamilyGames })) {
             extraClientExcluded += 1;
             return false;
           }
@@ -289,7 +318,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
         }
       }
     },
-    [country, sortMode, wishlistAppIds, requestKey]
+    [country, sortMode, wishlistAppIds, includeFamilyGames, familyAppIds, requestKey]
   );
 
   useEffect(() => {
@@ -314,8 +343,18 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
   }, [fetchDealsPage, requestKey, refreshNonce]);
 
   const unexcludedItems = useMemo(
-    () => items.filter((game) => !isAppExcludedInClient(game.appId, wishlistIdSet)),
-    [items, wishlistIdSet]
+    () =>
+      items
+        .filter((game) => {
+          const copies = familyLibrary.copiesByAppId[game.appId] ?? 0;
+          if (!includeFamilyGames && copies > 0) return false;
+          return !isAppExcludedInClient(game.appId, wishlistIdSet, { includeFamilyGames });
+        })
+        .map((game) => {
+          const copies = familyLibrary.copiesByAppId[game.appId] ?? game.familyCopies ?? 0;
+          return copies === (game.familyCopies ?? 0) ? game : { ...game, familyCopies: copies };
+        }),
+    [items, wishlistIdSet, includeFamilyGames, familyLibrary.copiesByAppId]
   );
 
   const visibleDeals = useMemo(
@@ -409,7 +448,14 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
         const newlyIgnored: number[] = [];
         for (const { appId, state } of results) {
           if (!state) continue;
-          if (state.owned || state.wishlist || state.ignored || state.temporarilyOwned) {
+          const isFamilyCopy = (familyLibrary.copiesByAppId[appId] ?? 0) > 0;
+          const excludeTempOwned = !includeFamilyGames || !isFamilyCopy;
+          if (
+            state.owned ||
+            state.wishlist ||
+            state.ignored ||
+            (excludeTempOwned && state.temporarilyOwned)
+          ) {
             newlyExcluded.add(appId);
             if (state.ignored) {
               newlyIgnored.push(appId);
@@ -439,7 +485,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [visibleDeals, loading]);
+  }, [visibleDeals, loading, includeFamilyGames, familyLibrary.copiesByAppId]);
 
   // Polite background Metacritic fetching: visible cards first, full loaded list when MC filter is active.
   useEffect(() => {
@@ -763,6 +809,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
   const hasActiveFilters =
     filters.historicalLowOnly ||
     filters.deckVerifiedOnly ||
+    includeFamilyGames ||
     filters.maxPrice > 0 ||
     filters.minMetacritic > 0 ||
     filters.minReviewPercent > 0 ||
@@ -772,6 +819,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
   const resetFilters = () => {
     uiStateCache.hotDealsScrollTop = 0;
     uiStateCache.hotDealsLastAppId = null;
+    setIncludeFamilyGames(false);
     setFilters(createResetFilters());
   };
 
@@ -902,6 +950,26 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
           >
             Deck Verified+
           </Focusable>
+
+          {(familyLibrary.inFamily || includeFamilyGames) && (
+            <Focusable
+              className={`dwb-chip ${includeFamilyGames ? "dwb-chip-active" : ""}`}
+              focusClassName="dwb-focused"
+              onActivate={() => {
+                uiStateCache.hotDealsScrollTop = 0;
+                uiStateCache.hotDealsLastAppId = null;
+                setIncludeFamilyGames((v) => !v);
+              }}
+              onClick={() => {
+                uiStateCache.hotDealsScrollTop = 0;
+                uiStateCache.hotDealsLastAppId = null;
+                setIncludeFamilyGames((v) => !v);
+              }}
+            >
+              <FaUsers size={11} />{" "}
+              {includeFamilyGames ? "Showing Family Games" : "Show Family Games"}
+            </Focusable>
+          )}
         </Focusable>
 
         {/* Row 3: Price, Quality & Length */}
@@ -1229,6 +1297,30 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
                           }}
                         >
                           {deck.shortLabel}
+                        </span>
+                      )}
+
+                      {(game.familyCopies ?? 0) > 0 && (
+                        <span
+                          style={{
+                            position: "absolute",
+                            bottom: "8px",
+                            right: "8px",
+                            backgroundColor: "rgba(18, 42, 66, 0.92)",
+                            color: "#8ed1fc",
+                            border: "1px solid rgba(102, 192, 244, 0.65)",
+                            fontSize: "10px",
+                            fontWeight: 700,
+                            padding: "2px 6px",
+                            borderRadius: "4px",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "4px",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          <FaUsers size={10} />
+                          <span>{formatFamilyBadgeLabel(game.familyCopies ?? 0)}</span>
                         </span>
                       )}
                     </div>

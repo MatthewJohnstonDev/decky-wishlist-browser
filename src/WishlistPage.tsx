@@ -21,6 +21,7 @@ import {
   FaSteam,
   FaSync,
   FaTag,
+  FaUsers,
 } from "react-icons/fa";
 import { GameDetailModal } from "./GameDetailModal";
 import { HotDealsTab } from "./HotDealsTab";
@@ -30,15 +31,20 @@ import { SearchModal } from "./SearchModal";
 import {
   detectCountryCode,
   detectCurrentSteamId,
+  enrichFamilyCopyCountsForApps,
+  fetchSteamFamilyLibrary,
   focusGamepadElement,
   openSteamStorePage,
+  readClientFamilyLibrary,
   readClientWishlistAppIds,
 } from "./steamClient";
 import type {
   BrowserTab,
+  FamilyLibraryFilter,
   HltbData,
   LengthFilter,
   SortMode,
+  SteamFamilyLibrary,
   WishlistFilters,
   WishlistGame,
   WishlistResponse,
@@ -49,6 +55,7 @@ import {
   chunkIntoRows,
   computeDealMetrics,
   computeLoadMoreScrollTop,
+  formatFamilyBadgeLabel,
   formatHltbPill,
   formatPrice,
   formatPriceFilterLabel,
@@ -67,6 +74,12 @@ const MC_BATCH_SIZE = 8;
 const PRICE_CYCLE = [0, 5, 10, 15, 20, 30, 50];
 const MC_CYCLE = [0, 70, 80, 85, 90];
 const REVIEW_CYCLE = [0, 70, 80, 90, 95];
+const FAMILY_FILTER_CYCLE: FamilyLibraryFilter[] = ["all", "hide_family", "only_family"];
+const FAMILY_FILTER_LABELS: Record<FamilyLibraryFilter, string> = {
+  all: "Family: All",
+  hide_family: "Hide In Family",
+  only_family: "In Family Only",
+};
 
 const DEFAULT_SETTINGS: WishlistSettings = {
   itadApiKey: "",
@@ -173,6 +186,9 @@ export const WishlistPage: React.FC = () => {
   const [sortMode, setSortMode] = useState<SortMode>(() => uiStateCache.sortMode);
   const [visibleLimit, setVisibleLimit] = useState(() => uiStateCache.visibleLimit);
   const [hotDealsRefreshNonce, setHotDealsRefreshNonce] = useState(0);
+  const [familyLibrary, setFamilyLibrary] = useState<SteamFamilyLibrary>(
+    () => uiStateCache.familyLibrary ?? readClientFamilyLibrary()
+  );
 
   const [filters, setFilters] = useState<WishlistFilters>(() => ({ ...uiStateCache.filters }));
 
@@ -205,11 +221,15 @@ export const WishlistPage: React.FC = () => {
     mcInflightRef.current.clear();
 
     try {
-      const [savedSettings, detectedCountry] = await Promise.all([
+      const [savedSettings, detectedCountry, fetchedFamily] = await Promise.all([
         call<[], WishlistSettings>("get_settings").catch(() => null),
         detectCountryCode(),
+        fetchSteamFamilyLibrary(forceRefresh).catch(() => readClientFamilyLibrary()),
       ]);
       if (gen !== loadGenRef.current) return;
+
+      uiStateCache.familyLibrary = fetchedFamily;
+      setFamilyLibrary(fetchedFamily);
 
       const loadedSettings = savedSettings ?? DEFAULT_SETTINGS;
       uiStateCache.settings = loadedSettings;
@@ -335,17 +355,57 @@ export const WishlistPage: React.FC = () => {
     }
   }, [filters, sortMode]);
 
-  const nowEpochSec = useMemo(() => Date.now() / 1000, [games]);
-  const releasedGames = useMemo(
-    () => games.filter((g) => !isUnreleasedGame(g, nowEpochSec)),
-    [games, nowEpochSec]
+  const gamesWithFamily = useMemo(
+    () =>
+      games.map((g) => {
+        const copies = familyLibrary.copiesByAppId[g.appId] ?? g.familyCopies ?? 0;
+        return copies === (g.familyCopies ?? 0) ? g : { ...g, familyCopies: copies };
+      }),
+    [games, familyLibrary.copiesByAppId]
   );
 
-  const unreleasedCount = games.length - releasedGames.length;
+  // Enrich copy counts via SteamClient.FamilySharing.GetAvailableLenders for wishlisted apps
+  useEffect(() => {
+    if (loading || games.length === 0 || !familyLibrary.inFamily) return;
+    let cancelled = false;
+    const ids = games.map((g) => g.appId);
+    enrichFamilyCopyCountsForApps(ids, familyLibrary)
+      .then((enriched) => {
+        if (cancelled) return;
+        const changed = Object.entries(enriched).some(
+          ([k, v]) => familyLibrary.copiesByAppId[Number(k)] !== v
+        );
+        if (changed) {
+          setFamilyLibrary((prev) => {
+            const next: SteamFamilyLibrary = {
+              ...prev,
+              inFamily: prev.inFamily || Object.keys(enriched).length > 0,
+              copiesByAppId: { ...prev.copiesByAppId, ...enriched },
+            };
+            uiStateCache.familyLibrary = next;
+            return next;
+          });
+        }
+      })
+      .catch(() => {
+        // Non-fatal family enrichment failure
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [loading, games, familyLibrary.inFamily]);
+
+  const nowEpochSec = useMemo(() => Date.now() / 1000, [gamesWithFamily]);
+  const releasedGames = useMemo(
+    () => gamesWithFamily.filter((g) => !isUnreleasedGame(g, nowEpochSec)),
+    [gamesWithFamily, nowEpochSec]
+  );
+
+  const unreleasedCount = gamesWithFamily.length - releasedGames.length;
 
   const filteredGames = useMemo(
-    () => filterAndSortWishlist(games, filters, sortMode, nowEpochSec),
-    [games, filters, sortMode, nowEpochSec]
+    () => filterAndSortWishlist(gamesWithFamily, filters, sortMode, nowEpochSec),
+    [gamesWithFamily, filters, sortMode, nowEpochSec]
   );
 
   const visibleGames = useMemo(
@@ -635,6 +695,7 @@ export const WishlistPage: React.FC = () => {
       <GameDetailModal
         game={game}
         country={country}
+        familyName={familyLibrary.familyName}
         onHltbLoaded={(appId, hltb) => {
           mergeHltbUpdates({ [String(appId)]: hltb });
           extraCallbacks?.onHltbLoaded?.(appId, hltb);
@@ -687,10 +748,20 @@ export const WishlistPage: React.FC = () => {
     setFilters((prev) => ({ ...prev, minReviewPercent: next }));
   };
 
+  const handleCycleFamily = () => {
+    const curr = filters.familyFilter ?? "all";
+    const idx = FAMILY_FILTER_CYCLE.indexOf(curr);
+    const next = FAMILY_FILTER_CYCLE[(idx + 1) % FAMILY_FILTER_CYCLE.length];
+    setFilters((prev) => ({ ...prev, familyFilter: next }));
+  };
+
+  const activeFamilyFilter: FamilyLibraryFilter = filters.familyFilter ?? "all";
+
   const hasActiveFilters =
     filters.onSaleOnly ||
     filters.historicalLowOnly ||
     filters.deckVerifiedOnly ||
+    activeFamilyFilter !== "all" ||
     filters.maxPrice > 0 ||
     filters.minMetacritic > 0 ||
     filters.minReviewPercent > 0 ||
@@ -808,6 +879,7 @@ export const WishlistPage: React.FC = () => {
             >
               {summary.total} games · {summary.onSaleCount} on sale
               {itadConfigured ? ` · ${summary.historicalLowCount} at all-time low` : ""}
+              {summary.inFamilyCount > 0 ? ` · ${summary.inFamilyCount} in family` : ""}
               {` · ${country}`}
               {(filters.minMetacritic > 0 || sortMode === "metacritic") &&
               mcLoadedReleasedCount < mcTrackableReleasedGames.length
@@ -883,6 +955,7 @@ export const WishlistPage: React.FC = () => {
       {activeTab === "hot_deals" ? (
         <HotDealsTab
           wishlistAppIds={wishlistAppIds}
+          familyLibrary={familyLibrary}
           country={country}
           settings={settings}
           hltbDisplay={settings.hltbDisplay}
@@ -1068,6 +1141,17 @@ export const WishlistPage: React.FC = () => {
           >
             Deck Verified+
           </Focusable>
+
+          {(summary.inFamilyCount > 0 || activeFamilyFilter !== "all") && (
+            <Focusable
+              className={`dwb-chip ${activeFamilyFilter !== "all" ? "dwb-chip-active" : ""}`}
+              focusClassName="dwb-focused"
+              onActivate={handleCycleFamily}
+              onClick={handleCycleFamily}
+            >
+              <FaUsers size={11} /> {FAMILY_FILTER_LABELS[activeFamilyFilter]}
+            </Focusable>
+          )}
         </Focusable>
 
         {/* Row 3: Price, Quality & Length */}
@@ -1378,6 +1462,31 @@ export const WishlistPage: React.FC = () => {
                           }}
                         >
                           {deck.shortLabel}
+                        </span>
+                      )}
+
+                      {/* Bottom-right Steam Family badge */}
+                      {(game.familyCopies ?? 0) > 0 && (
+                        <span
+                          style={{
+                            position: "absolute",
+                            bottom: "8px",
+                            right: "8px",
+                            backgroundColor: "rgba(18, 42, 66, 0.92)",
+                            color: "#8ed1fc",
+                            border: "1px solid rgba(102, 192, 244, 0.65)",
+                            fontSize: "10px",
+                            fontWeight: 700,
+                            padding: "2px 6px",
+                            borderRadius: "4px",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "4px",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          <FaUsers size={10} />
+                          <span>{formatFamilyBadgeLabel(game.familyCopies ?? 0)}</span>
                         </span>
                       )}
                     </div>

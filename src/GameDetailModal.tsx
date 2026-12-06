@@ -9,10 +9,10 @@ import {
   ModalRoot,
   Spinner,
 } from "@decky/ui";
-import { FaSteam } from "react-icons/fa";
+import { FaSteam, FaUsers } from "react-icons/fa";
 import { ItadIcon } from "./ItadIcon";
 import type { GameDealsResponse, HltbData, ItadPriceSummary, WishlistGame } from "./types";
-import { openSteamStorePage, openWebUrl } from "./steamClient";
+import { fetchAppFamilyCopyCount, openSteamStorePage, openWebUrl } from "./steamClient";
 import {
   computeDealMetrics,
   formatPrice,
@@ -24,6 +24,7 @@ import {
 interface GameDetailModalProps {
   game: WishlistGame;
   country: string;
+  familyName?: string;
   onHltbLoaded?: (appId: number, hltb: HltbData) => void;
   onMetacriticLoaded?: (
     appId: number,
@@ -107,12 +108,31 @@ function formatShortDate(isoOrEpoch: string | number | null | undefined): string
 export const GameDetailModal: React.FC<GameDetailModalProps> = ({
   game,
   country,
+  familyName,
   onHltbLoaded,
   onMetacriticLoaded,
   closeModal,
 }) => {
   const [dealsResp, setDealsResp] = useState<GameDealsResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [familyCopies, setFamilyCopies] = useState<number>(() => game.familyCopies ?? 0);
+
+  useEffect(() => {
+    let cancelled = false;
+    setFamilyCopies(game.familyCopies ?? 0);
+    fetchAppFamilyCopyCount(game.appId)
+      .then((count) => {
+        if (!cancelled && count > 0) {
+          setFamilyCopies((prev) => Math.max(prev, count));
+        }
+      })
+      .catch(() => {
+        // Ignore family lookup errors
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [game.appId, game.familyCopies]);
 
   useEffect(() => {
     let cancelled = false;
@@ -289,6 +309,30 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
         </div>
 
         <DialogBody className="dwb-modal-body">
+          {familyCopies > 0 && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "8px",
+                backgroundColor: "rgba(102, 192, 244, 0.14)",
+                border: "1px solid rgba(102, 192, 244, 0.45)",
+                borderRadius: "6px",
+                padding: "6px 10px",
+                marginBottom: "10px",
+                fontSize: "12px",
+                fontWeight: 600,
+                color: "#b8e1fb",
+              }}
+            >
+              <FaUsers size={13} color="#66c0f4" style={{ flexShrink: 0 }} />
+              <span>
+                In {familyName ? `"${familyName}" ` : "Steam "}Family Library · {familyCopies}{" "}
+                {familyCopies === 1 ? "copy" : "copies"} available
+              </span>
+            </div>
+          )}
+
           {game.shortDescription && (
             <div
               style={{

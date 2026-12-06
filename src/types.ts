@@ -16,6 +16,15 @@ export type SortMode =
 
 export type LengthFilter = "any" | "short" | "medium" | "long";
 
+export type FamilyLibraryFilter = "all" | "hide_family" | "only_family";
+
+export interface SteamFamilyLibrary {
+  inFamily: boolean;
+  familyGroupId: string;
+  familyName: string;
+  copiesByAppId: Record<number, number>;
+}
+
 export type ItadDrmFilter = "all" | "steam" | "steam_gog";
 
 export interface ItadShop {
@@ -105,6 +114,7 @@ export interface WishlistGame {
   metacriticScore: number | null;
   metacriticUrl: string | null;
   metacriticLoaded?: boolean;
+  familyCopies?: number;
 }
 
 export interface WishlistResponse {
@@ -129,6 +139,7 @@ export interface WishlistFilters {
   minMetacritic: number;
   minReviewPercent: number;
   lengthFilter: LengthFilter;
+  familyFilter?: FamilyLibraryFilter;
   searchQuery: string;
 }
 
