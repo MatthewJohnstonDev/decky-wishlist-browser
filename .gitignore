@@ -10,3 +10,5 @@ __pycache__/
 settings.json
 .DS_Store
 Thumbs.db
+Agents.md
+AGENTS.md

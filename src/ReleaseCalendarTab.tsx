@@ -25,6 +25,9 @@ interface ReleaseCalendarTabProps {
 
 type CalendarScope = "all" | "upcoming" | "recent";
 
+// Prevents decky-custom-cards from treating Release Calendar cards as Steam Library cards.
+const DCC_IGNORE_CLASS = "dwb-dcc-ignore-modaloverlay";
+
 export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
   games,
   nowEpochSec,
@@ -222,15 +225,20 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
                     return (
                       <Focusable
                         key={game.appId}
-                        className="dwb-card"
+                        className={`dwb-card ${DCC_IGNORE_CLASS}`}
                         focusClassName="dwb-focused"
                         onOKActionDescription="Deals & Details"
                         onSecondaryActionDescription="Open Steam Store"
                         onSecondaryButton={() => openSteamStorePage(game.appId)}
                         onActivate={() => onOpenDetails(game)}
                         onClick={() => onOpenDetails(game)}
+                        {...({ "data-dcc-ignore": "true" } as Record<string, unknown>)}
                       >
-                        <div style={{ position: "relative", aspectRatio: "460 / 215", backgroundColor: "#111720" }}>
+                        <div
+                          className={`dwb-card-cover ${DCC_IGNORE_CLASS}`}
+                          data-dcc-ignore="true"
+                          style={{ position: "relative", aspectRatio: "460 / 215", backgroundColor: "#111720" }}
+                        >
                           <img
                             src={game.headerImage}
                             alt={game.name}

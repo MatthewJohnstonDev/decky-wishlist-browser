@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { call } from "@decky/api";
 import {
   DialogButton,
@@ -27,6 +27,7 @@ import { SearchModal } from "./SearchModal";
 import {
   detectCountryCode,
   detectCurrentSteamId,
+  focusGamepadElement,
   openSteamStorePage,
   readClientWishlistAppIds,
 } from "./steamClient";
@@ -44,6 +45,7 @@ import { createResetFilters, getWishlistRequestKey, uiStateCache } from "./uiSta
 import {
   chunkIntoRows,
   computeDealMetrics,
+  computeLoadMoreScrollTop,
   formatHltbPill,
   formatPrice,
   formatPriceFilterLabel,
@@ -144,7 +146,14 @@ const PAGE_CSS = `
     box-shadow: 0 0 0 2px rgba(102, 192, 244, 0.5);
     outline: none;
   }
+  .dwb-page .dcc-overlay,
+  .dwb-card .dcc-overlay {
+    display: none !important;
+  }
 `;
+
+// Prevents decky-custom-cards from treating Wishlist Browser cards as Steam Library cards.
+const DCC_IGNORE_CLASS = "dwb-dcc-ignore-modaloverlay";
 
 export const WishlistPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<BrowserTab>(() => uiStateCache.activeTab);
@@ -163,6 +172,13 @@ export const WishlistPage: React.FC = () => {
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const initialScrollTopRef = useRef(uiStateCache.scrollTop);
+  const cardElementRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const cardNavRefs = useRef<Map<number, any>>(new Map());
+  const pendingLoadMoreRef = useRef<{
+    prevVisibleCount: number;
+    targetAppId: number | null;
+    savedScrollTop: number;
+  } | null>(null);
   const hltbInflightRef = useRef<Set<number>>(new Set());
   const mcInflightRef = useRef<Set<number>>(new Set());
   const loadGenRef = useRef(0);
@@ -329,6 +345,113 @@ export const WishlistPage: React.FC = () => {
     () => chunkIntoRows(visibleGames, settings.cardsPerRow),
     [visibleGames, settings.cardsPerRow]
   );
+
+  // Keep viewport anchored near the newly revealed row when clicking Load More
+  // instead of following the shifted/unmounted button to the bottom of the new page.
+  useLayoutEffect(() => {
+    const pending = pendingLoadMoreRef.current;
+    if (!pending) return;
+    if (visibleGames.length <= pending.prevVisibleCount) return;
+
+    pendingLoadMoreRef.current = null;
+    const container = scrollContainerRef.current;
+    const targetAppId =
+      pending.targetAppId !== null &&
+      visibleGames.some((g) => g.appId === pending.targetAppId)
+        ? pending.targetAppId
+        : visibleGames[pending.prevVisibleCount]?.appId ?? null;
+
+    const getDesiredScrollTop = (cardEl: HTMLDivElement | null): number => {
+      if (!container || !cardEl) {
+        return pending.savedScrollTop;
+      }
+      const containerRect = container.getBoundingClientRect();
+      const cardRect = cardEl.getBoundingClientRect();
+      const cardTop = cardRect.top - containerRect.top + container.scrollTop;
+      const cardBottom = cardTop + cardRect.height;
+      return computeLoadMoreScrollTop(
+        pending.savedScrollTop,
+        container.clientHeight,
+        cardTop,
+        cardBottom
+      );
+    };
+
+    const isCardFocused = (cardEl: HTMLDivElement | null): boolean =>
+      Boolean(
+        cardEl &&
+          (cardEl.classList.contains("gpfocus") ||
+            cardEl.classList.contains("dwb-focused") ||
+            cardEl.ownerDocument?.activeElement === cardEl)
+      );
+
+    const alignToFirstNewCard = () => {
+      const cardEl = targetAppId !== null ? cardElementRefs.current.get(targetAppId) ?? null : null;
+      const navHandle = targetAppId !== null ? cardNavRefs.current.get(targetAppId) ?? null : null;
+
+      if (container) {
+        container.scrollTop = pending.savedScrollTop;
+      }
+
+      if (cardEl || navHandle) {
+        focusGamepadElement(navHandle, cardEl);
+      }
+
+      if (container) {
+        const nextScrollTop = getDesiredScrollTop(cardEl);
+        container.scrollTop = nextScrollTop;
+        uiStateCache.scrollTop = nextScrollTop;
+      }
+    };
+
+    alignToFirstNewCard();
+
+    let frame2 = 0;
+    const frame1 = window.requestAnimationFrame(() => {
+      const cardEl = targetAppId !== null ? cardElementRefs.current.get(targetAppId) ?? null : null;
+      const desired = getDesiredScrollTop(cardEl);
+      if (!isCardFocused(cardEl) || (container && Math.abs(container.scrollTop - desired) > 8)) {
+        alignToFirstNewCard();
+      }
+
+      frame2 = window.requestAnimationFrame(() => {
+        const el = targetAppId !== null ? cardElementRefs.current.get(targetAppId) ?? null : null;
+        const targetTop = getDesiredScrollTop(el);
+        if (!isCardFocused(el) || (container && Math.abs(container.scrollTop - targetTop) > 8)) {
+          alignToFirstNewCard();
+        }
+      });
+    });
+
+    return () => {
+      window.cancelAnimationFrame(frame1);
+      if (frame2) {
+        window.cancelAnimationFrame(frame2);
+      }
+    };
+  }, [visibleGames]);
+
+  const handleLoadMore = () => {
+    const container = scrollContainerRef.current;
+    const savedScrollTop = container ? container.scrollTop : uiStateCache.scrollTop;
+    const prevVisibleCount = visibleGames.length;
+    const targetAppId = filteredGames[prevVisibleCount]?.appId ?? null;
+
+    pendingLoadMoreRef.current = {
+      prevVisibleCount,
+      targetAppId,
+      savedScrollTop,
+    };
+
+    // Blur Load More before rows are inserted above it so the browser does not
+    // auto-scroll to keep the shifted button in view.
+    const activeEl = container?.ownerDocument?.activeElement as HTMLElement | null;
+    if (activeEl && activeEl !== container?.ownerDocument?.body) {
+      activeEl.blur?.();
+    }
+
+    setVisibleLimit((prev) => prev + PAGE_SIZE);
+  };
 
   const summary = useMemo(() => summarizeWishlist(games), [games]);
 
@@ -537,6 +660,8 @@ export const WishlistPage: React.FC = () => {
 
   return (
     <div
+      className="dwb-page"
+      data-dcc-ignore="true"
       style={{
         position: "fixed",
         inset: 0,
@@ -560,6 +685,7 @@ export const WishlistPage: React.FC = () => {
           bottom: "48px",
           overflowY: "auto",
           overflowX: "hidden",
+          overflowAnchor: "none",
           scrollPaddingTop: "60px",
           scrollPaddingBottom: "32px",
           padding: "54px 28px 36px",
@@ -1001,16 +1127,35 @@ export const WishlistPage: React.FC = () => {
                 return (
                   <Focusable
                     key={game.appId}
-                    className="dwb-card"
+                    ref={(el) => {
+                      if (el) {
+                        cardElementRefs.current.set(game.appId, el);
+                      } else {
+                        cardElementRefs.current.delete(game.appId);
+                      }
+                    }}
+                    className={`dwb-card ${DCC_IGNORE_CLASS}`}
                     focusClassName="dwb-focused"
                     onOKActionDescription="Deals & Details"
                     onSecondaryActionDescription="Open Steam Store"
                     onSecondaryButton={() => openSteamStorePage(game.appId)}
                     onActivate={() => handleOpenDetails(game)}
                     onClick={() => handleOpenDetails(game)}
+                    {...({
+                      "data-dcc-ignore": "true",
+                      navRef: (handle: any) => {
+                        if (handle) {
+                          cardNavRefs.current.set(game.appId, handle);
+                        } else {
+                          cardNavRefs.current.delete(game.appId);
+                        }
+                      },
+                    } as Record<string, unknown>)}
                   >
                     {/* Cover Image */}
                     <div
+                      className={`dwb-card-cover ${DCC_IGNORE_CLASS}`}
+                      data-dcc-ignore="true"
                       style={{
                         position: "relative",
                         width: "100%",
@@ -1447,7 +1592,7 @@ export const WishlistPage: React.FC = () => {
           {filteredGames.length > visibleGames.length && (
             <Focusable style={{ display: "flex", justifyContent: "center", marginTop: "8px" }}>
               <DialogButton
-                onClick={() => setVisibleLimit((prev) => prev + PAGE_SIZE)}
+                onClick={handleLoadMore}
                 style={{ width: "auto", minWidth: "240px", padding: "10px 22px" }}
               >
                 Load More ({visibleGames.length} of {filteredGames.length})

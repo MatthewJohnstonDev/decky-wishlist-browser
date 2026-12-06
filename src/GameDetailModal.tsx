@@ -76,7 +76,13 @@ const MODAL_CSS = `
   text-overflow: ellipsis !important;
   box-sizing: border-box !important;
 }
+.dwb-modal-shell .dcc-overlay {
+  display: none !important;
+}
 `;
+
+// Prevents decky-custom-cards from attaching library overlays to modal artwork.
+const DCC_IGNORE_CLASS = "dwb-dcc-ignore-modaloverlay";
 
 function formatShortDate(isoOrEpoch: string | number | null | undefined): string {
   if (!isoOrEpoch) return "";
@@ -165,11 +171,13 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
       bAllowFullSize
       className="dwb-detail-modal"
     >
-      <div className="dwb-modal-shell">
+      <div className="dwb-modal-shell" data-dcc-ignore="true">
         <style>{MODAL_CSS}</style>
 
         {/* Compact Horizontal Header */}
         <div
+          className={DCC_IGNORE_CLASS}
+          data-dcc-ignore="true"
           style={{
             flexShrink: 0,
             display: "flex",

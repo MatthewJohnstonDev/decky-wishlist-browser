@@ -5,6 +5,7 @@ import { getWishlistRequestKey } from "../src/uiStateCache.ts";
 import {
   chunkIntoRows,
   computeDealMetrics,
+  computeLoadMoreScrollTop,
   filterAndSortWishlist,
   formatHltbHours,
   formatHltbPill,
@@ -486,4 +487,18 @@ test("wishlist cache key tracks request inputs and ignores display settings", ()
     getWishlistRequestKey({ ...settings, cardsPerRow: 4, itadShops: [61, 6] }, "account", "US", [1, 2]),
     key
   );
+});
+
+test("computeLoadMoreScrollTop keeps viewport near the first newly revealed card", () => {
+  // Already fully visible (e.g. 4-column partial row filled in place): stay put.
+  assert.equal(computeLoadMoreScrollTop(2400, 752, 2760, 3055), 2400);
+
+  // First new row sits below the bottom edge: nudge just enough to show it, not jump to page bottom.
+  assert.equal(computeLoadMoreScrollTop(2400, 752, 3071, 3366), 2638);
+
+  // Card taller than viewport: never scroll past the top of the first newly revealed card.
+  assert.equal(computeLoadMoreScrollTop(500, 200, 650, 950), 626);
+
+  // Invalid geometry falls back safely to the saved scroll position.
+  assert.equal(computeLoadMoreScrollTop(1200, 0, 1400, 1700), 1200);
 });

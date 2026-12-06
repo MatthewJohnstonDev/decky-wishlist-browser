@@ -475,6 +475,31 @@ export function chunkIntoRows<T>(items: T[], columns: number): T[][] {
   return rows;
 }
 
+export function computeLoadMoreScrollTop(
+  savedScrollTop: number,
+  viewportHeight: number,
+  cardTop: number,
+  cardBottom: number,
+  padding = 24
+): number {
+  const safeSaved = Math.max(0, Number.isFinite(savedScrollTop) ? savedScrollTop : 0);
+  if (
+    !Number.isFinite(viewportHeight) ||
+    viewportHeight <= 0 ||
+    !Number.isFinite(cardTop) ||
+    !Number.isFinite(cardBottom)
+  ) {
+    return safeSaved;
+  }
+
+  const desiredBottomScroll = cardBottom + padding - viewportHeight;
+  const maxAllowedScroll = Math.max(0, cardTop - padding);
+  if (desiredBottomScroll <= safeSaved) {
+    return safeSaved;
+  }
+  return Math.max(safeSaved, Math.min(maxAllowedScroll, desiredBottomScroll));
+}
+
 export function getDeckCompatInfo(category: number): {
   label: string;
   shortLabel: string;
