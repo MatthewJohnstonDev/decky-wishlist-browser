@@ -1,6 +1,7 @@
 import React from "react";
 import { Focusable, NavEntryPositionPreferences } from "@decky/ui";
 import { FaSteam } from "react-icons/fa";
+import { DeckCompatIcon } from "./DeckCompatIcon";
 import { ItadIcon } from "./ItadIcon";
 import { openSteamStorePage } from "./steamClient";
 import type { CalendarSection, HltbDisplayMode, WishlistGame } from "./types";
@@ -10,7 +11,6 @@ import {
   formatCalendarDate,
   formatHltbPill,
   formatPrice,
-  getDeckCompatInfo,
 } from "./utils";
 
 interface ReleaseCalendarTabProps {
@@ -19,6 +19,7 @@ interface ReleaseCalendarTabProps {
   hltbDisplay: HltbDisplayMode;
   cardsPerRow: number;
   onOpenDetails: (game: WishlistGame) => void;
+  onRequestRemoveFromWishlist?: (game: WishlistGame) => void;
 }
 
 // Prevents decky-custom-cards from treating Release Calendar cards as Steam Library cards.
@@ -30,6 +31,7 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
   hltbDisplay,
   cardsPerRow,
   onOpenDetails,
+  onRequestRemoveFromWishlist,
 }) => {
   return (
     <Focusable
@@ -85,7 +87,6 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
                   }}
                 >
                   {row.map((game) => {
-                    const deckInfo = getDeckCompatInfo(game.deckCategory);
                     const deals = computeDealMetrics(game);
                     const hltbText = formatHltbPill(game.hltb, hltbDisplay);
                     const dateBadge = formatCalendarDate(game.releaseDate, game.releaseText);
@@ -123,6 +124,14 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
                         onOKActionDescription="Deals & Details"
                         onSecondaryActionDescription="Open Steam Store"
                         onSecondaryButton={() => openSteamStorePage(game.appId)}
+                        onOptionsActionDescription={
+                          onRequestRemoveFromWishlist ? "Remove from Wishlist" : undefined
+                        }
+                        onOptionsButton={
+                          onRequestRemoveFromWishlist
+                            ? () => onRequestRemoveFromWishlist(game)
+                            : undefined
+                        }
                         onActivate={() => onOpenDetails(game)}
                         onClick={() => onOpenDetails(game)}
                         {...({ "data-dcc-ignore": "true" } as Record<string, unknown>)}
@@ -191,23 +200,21 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
                               <span>-{deals.bestDiscountPct}%</span>
                             </span>
                           )}
-                          <span
-                            style={{
-                              position: "absolute",
-                              bottom: "8px",
-                              left: "8px",
-                              backgroundColor: "rgba(12, 17, 23, 0.88)",
-                              color: deckInfo.color,
-                              border: `1px solid ${deckInfo.color}`,
-                              fontSize: "11px",
-                              fontWeight: 700,
-                              padding: "2px 7px",
-                              borderRadius: "4px",
-                              whiteSpace: "nowrap",
-                            }}
-                          >
-                            {deckInfo.shortLabel}
-                          </span>
+                          {game.deckCategory > 0 && (
+                            <span
+                              style={{
+                                position: "absolute",
+                                bottom: "8px",
+                                left: "8px",
+                                display: "inline-flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                lineHeight: 0,
+                              }}
+                            >
+                              <DeckCompatIcon category={game.deckCategory} size={22} withShadow />
+                            </span>
+                          )}
                         </div>
 
                         <div

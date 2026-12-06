@@ -10,6 +10,7 @@ import {
   Spinner,
 } from "@decky/ui";
 import { FaSteam, FaUsers } from "react-icons/fa";
+import { DeckCompatIcon } from "./DeckCompatIcon";
 import { ItadIcon } from "./ItadIcon";
 import type { GameDealsResponse, HltbData, ItadPriceSummary, WishlistGame } from "./types";
 import { fetchAppFamilyCopyCount, openSteamStorePage, openWebUrl } from "./steamClient";
@@ -30,6 +31,7 @@ interface GameDetailModalProps {
     appId: number,
     mc: { score: number | null; url: string | null; loaded: boolean }
   ) => void;
+  onRequestRemoveFromWishlist?: (game: WishlistGame) => void;
   closeModal?: () => void;
 }
 
@@ -111,6 +113,7 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
   familyName,
   onHltbLoaded,
   onMetacriticLoaded,
+  onRequestRemoveFromWishlist,
   closeModal,
 }) => {
   const [dealsResp, setDealsResp] = useState<GameDealsResponse | null>(null);
@@ -190,7 +193,7 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
     dealsResp?.deals?.find((offer) => isThirdPartyOffer(offer)) ??
     (isThirdPartyOffer(game.itad?.current) ? game.itad!.current : null);
   const topStoreUrl = topItadOffer?.url?.trim() || null;
-  const actionCount = topStoreUrl ? 4 : 3;
+  const actionCount = 3 + (topStoreUrl ? 1 : 0) + (onRequestRemoveFromWishlist ? 1 : 0);
 
   return (
     <ModalRoot
@@ -267,16 +270,21 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
               )}
               <span
                 style={{
-                  backgroundColor: deckInfo.color,
-                  color: "#0b1117",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "5px",
+                  backgroundColor: "rgba(255, 255, 255, 0.08)",
+                  border: `1px solid ${deckInfo.color}`,
+                  color: "#ffffff",
                   fontWeight: 700,
-                  padding: "2px 6px",
-                  borderRadius: "4px",
+                  padding: "2px 7px 2px 4px",
+                  borderRadius: "999px",
                   fontSize: "11px",
                   whiteSpace: "nowrap",
                 }}
               >
-                {deckInfo.label}
+                <DeckCompatIcon category={game.deckCategory} size={14} />
+                <span>{deckInfo.label}</span>
               </span>
               {game.reviewPercent !== null && (
                 <span
@@ -589,6 +597,16 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
             <DialogButton onClick={() => closeModal?.()}>
               Close
             </DialogButton>
+            {onRequestRemoveFromWishlist && (
+              <DialogButton
+                onClick={() => {
+                  closeModal?.();
+                  onRequestRemoveFromWishlist(game);
+                }}
+              >
+                Remove
+              </DialogButton>
+            )}
             <DialogButton
               onClick={() => {
                 closeModal?.();

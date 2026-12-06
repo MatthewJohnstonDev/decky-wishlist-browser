@@ -9,6 +9,7 @@ import {
   NavEntryPositionPreferences,
 } from "@decky/ui";
 import { FaCalendarAlt, FaCheck, FaClock, FaFilter, FaTag, FaUndo, FaUsers } from "react-icons/fa";
+import { DeckCompatIcon } from "./DeckCompatIcon";
 import type {
   FamilyLibraryFilter,
   LengthFilter,
@@ -347,7 +348,12 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
                     setDraft((p) => ({ ...p, deckVerifiedOnly: !p.deckVerifiedOnly }))
                   }
                 >
-                  {draft.deckVerifiedOnly && <FaCheck size={10} />} Deck Verified / Playable
+                  {draft.deckVerifiedOnly ? (
+                    <FaCheck size={10} />
+                  ) : (
+                    <DeckCompatIcon category={3} size={13} />
+                  )}{" "}
+                  Deck Verified / Playable
                 </Focusable>
 
                 {showDiscoverFamilyToggle && (

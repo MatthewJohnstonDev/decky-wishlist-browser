@@ -990,6 +990,142 @@ function markAppWishlistedLocally(appId: number): void {
   }
 }
 
+function markAppRemovedFromWishlistLocally(appId: number): void {
+  const prev = interestStateCache.get(appId);
+  interestStateCache.set(appId, {
+    owned: prev?.owned ?? false,
+    wishlist: false,
+    ignored: prev?.ignored ?? false,
+    temporarilyOwned: prev?.temporarilyOwned ?? false,
+  });
+  try {
+    resolveDynamicStore()?.m_setWishlistedApps?.delete?.(appId);
+  } catch {
+    // Ignore read-only collections
+  }
+}
+
+/**
+ * Attempt to remove an app from the user's Steam Wishlist via Steam's authenticated
+ * CM ServiceTransport (`Wishlist.RemoveFromWishlist#1`), dynamicStore, or store web session.
+ * Returns `{ synced: true }` when Steam confirmed or accepted the update.
+ */
+export async function removeAppFromSteamWishlist(
+  appId: number
+): Promise<{ synced: boolean; method: string; debug?: string }> {
+  if (!Number.isInteger(appId) || appId <= 0) {
+    return { synced: false, method: "invalid", debug: "invalid_appid" };
+  }
+
+  const trace: string[] = [];
+
+  // 1. Direct authenticated Steam CM RPC (`Wishlist.RemoveFromWishlist#1`)
+  const wishlistSvc = resolveSteamWishlistService();
+  const cmRes = await sendSteamAppIdServiceMsg("Wishlist.RemoveFromWishlist#1", appId, {
+    reqProtoName: "CWishlist_RemoveFromWishlist_Request",
+    respProtoName: "CWishlist_RemoveFromWishlist_Response",
+    allowNoResponseClass: true,
+    serviceCall: wishlistSvc
+      ? (transport, reqMsg) => wishlistSvc.RemoveFromWishlist(transport, reqMsg)
+      : undefined,
+  });
+  if (cmRes.ok) {
+    markAppRemovedFromWishlistLocally(appId);
+    return { synced: true, method: wishlistSvc ? "cm_wishlist_svc" : "cm_wishlist_raw" };
+  }
+  trace.push(`cm=${cmRes.detail}`);
+
+  // 2. Fallback: Steam dynamicStore methods if loaded in this context
+  let dynTried = false;
+  try {
+    const dyn = resolveDynamicStore();
+    if (dyn) {
+      const candidates: Array<{ name: string; fn?: (...args: any[]) => any; args: any[] }> = [
+        { name: "UpdateAppWishlist", fn: dyn.UpdateAppWishlist, args: [appId, false] },
+        { name: "RemoveFromWishlist", fn: dyn.RemoveFromWishlist, args: [appId] },
+        { name: "SetAppWishlisted", fn: dyn.SetAppWishlisted, args: [appId, false] },
+        { name: "ModifyWishlist", fn: dyn.ModifyWishlist, args: [appId, false] },
+      ];
+      for (const cand of candidates) {
+        if (typeof cand.fn === "function") {
+          dynTried = true;
+          try {
+            const res = await cand.fn.apply(dyn, cand.args);
+            const confirmedGone =
+              typeof dyn.BIsAppWishlisted === "function" && !dyn.BIsAppWishlisted(appId);
+            if (isSteamActionSuccess(res) || confirmedGone) {
+              markAppRemovedFromWishlistLocally(appId);
+              return { synced: true, method: cand.name };
+            }
+            trace.push(`dyn:${cand.name}=${typeof res}`);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            trace.push(`dyn:${cand.name}=err:${msg.slice(0, 24)}`);
+          }
+        }
+      }
+      if (!dynTried) {
+        trace.push("dyn=nomethod");
+      }
+    } else {
+      trace.push("dyn=none");
+    }
+  } catch {
+    trace.push("dyn=throw");
+  }
+
+  // 3. Fallback: Store web session endpoint (`mode: "no-cors"`)
+  try {
+    const sessionId = await SteamClient?.URL?.GetWebSessionID?.();
+    if (typeof sessionId === "string" && sessionId.length > 0 && typeof fetch === "function") {
+      const body = new URLSearchParams({
+        sessionid: sessionId,
+        appid: String(appId),
+      });
+      const resp = await fetch("https://store.steampowered.com/api/removefromwishlist", {
+        method: "POST",
+        mode: "no-cors",
+        credentials: "include",
+        body,
+      });
+      if (resp.type === "opaque") {
+        markAppRemovedFromWishlistLocally(appId);
+        return { synced: true, method: "web_session_no_cors" };
+      }
+      if (resp.ok) {
+        const data = await resp.json().catch(() => null);
+        if (
+          data === null ||
+          isSteamActionSuccess(data) ||
+          (typeof data === "object" && data.success !== false && data.success !== 0)
+        ) {
+          markAppRemovedFromWishlistLocally(appId);
+          return { synced: true, method: "web_session" };
+        }
+        trace.push("web=json_fail");
+      } else {
+        trace.push(`web=http_${resp.status}_${resp.type}`);
+      }
+    } else {
+      trace.push("web=nosess");
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    trace.push(`web=err:${msg.slice(0, 24)}`);
+  }
+
+  // 4. Final authoritative check via GetUserGameInterestState
+  const verified = await fetchSteamUserGameInterestState(appId, { bypassCache: true });
+  if (verified && !verified.wishlist) {
+    markAppRemovedFromWishlistLocally(appId);
+    return { synced: true, method: "verified_interest" };
+  }
+
+  const debug = trace.join("|");
+  console.warn("[WishlistBrowser] removeAppFromSteamWishlist failed", appId, debug);
+  return { synced: false, method: "none", debug };
+}
+
 /**
  * Attempt to add an app to the user's Steam Wishlist via Steam's authenticated
  * CM ServiceTransport (`Wishlist.AddToWishlist#1`), dynamicStore, or store web session.

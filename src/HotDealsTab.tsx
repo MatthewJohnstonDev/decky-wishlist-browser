@@ -8,6 +8,7 @@ import {
   Spinner,
 } from "@decky/ui";
 import { FaSteam, FaUsers } from "react-icons/fa";
+import { DeckCompatIcon } from "./DeckCompatIcon";
 import { IgnoreReasonModal } from "./IgnoreReasonModal";
 import { ItadIcon } from "./ItadIcon";
 import {
@@ -41,7 +42,6 @@ import {
   formatPrice,
   formatReleaseDateShort,
   formatReviewCount,
-  getDeckCompatInfo,
   getMetacriticColor,
   getReviewColor,
 } from "./utils";
@@ -899,7 +899,6 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
               }}
             >
               {rowGames.map((game) => {
-                const deck = getDeckCompatInfo(game.deckCategory);
                 const deals = computeDealMetrics(game);
                 const hltbText = formatHltbPill(game.hltb, hltbDisplay);
                 const releaseDateLabel = formatReleaseDateShort(
@@ -1079,17 +1078,13 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
                             position: "absolute",
                             bottom: "8px",
                             left: "8px",
-                            backgroundColor: "rgba(11, 17, 23, 0.88)",
-                            color: deck.color,
-                            border: `1px solid ${deck.color}`,
-                            fontSize: "10px",
-                            fontWeight: 700,
-                            padding: "2px 6px",
-                            borderRadius: "4px",
-                            whiteSpace: "nowrap",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            lineHeight: 0,
                           }}
                         >
-                          {deck.shortLabel}
+                          <DeckCompatIcon category={game.deckCategory} size={22} withShadow />
                         </span>
                       )}
 

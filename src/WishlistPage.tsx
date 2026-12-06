@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { call } from "@decky/api";
+import { call, toaster } from "@decky/api";
 import {
+  ConfirmModal,
   DialogButton,
   Dropdown,
   Focusable,
@@ -21,6 +22,7 @@ import {
   FaTimes,
   FaUsers,
 } from "react-icons/fa";
+import { DeckCompatIcon } from "./DeckCompatIcon";
 import { FiltersModal } from "./FiltersModal";
 import { GameDetailModal } from "./GameDetailModal";
 import { HOT_DEALS_SORT_OPTIONS, HotDealsTab, type HotDealsSummary } from "./HotDealsTab";
@@ -36,6 +38,7 @@ import {
   openSteamStorePage,
   readClientFamilyLibrary,
   readClientWishlistAppIds,
+  removeAppFromSteamWishlist,
 } from "./steamClient";
 import type {
   BrowserTab,
@@ -62,7 +65,6 @@ import {
   formatReviewCount,
   filterAndSortWishlist,
   getActiveFilterTags,
-  getDeckCompatInfo,
   getMetacriticColor,
   getReviewColor,
   groupWishlistCalendar,
@@ -296,6 +298,8 @@ export const WishlistPage: React.FC = () => {
     targetAppId: number | null;
     savedScrollTop: number;
   } | null>(null);
+  const pendingRemoveFocusAppIdRef = useRef<number | null>(null);
+  const removingAppIdsRef = useRef<Set<number>>(new Set());
   const hltbInflightRef = useRef<Set<number>>(new Set());
   const mcInflightRef = useRef<Set<number>>(new Set());
   const loadGenRef = useRef(0);
@@ -611,6 +615,21 @@ export const WishlistPage: React.FC = () => {
     };
   }, [visibleGames]);
 
+  // Restore focus to a neighboring card after removing a game from Wishlist.
+  useLayoutEffect(() => {
+    const nextAppId = pendingRemoveFocusAppIdRef.current;
+    if (nextAppId === null) return;
+    pendingRemoveFocusAppIdRef.current = null;
+    const frame = window.requestAnimationFrame(() => {
+      const cardEl = cardElementRefs.current.get(nextAppId) ?? null;
+      const navHandle = cardNavRefs.current.get(nextAppId) ?? null;
+      if (cardEl || navHandle) {
+        focusGamepadElement(navHandle, cardEl);
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [visibleGames]);
+
   const handleLoadMore = () => {
     const container = scrollContainerRef.current;
     const savedScrollTop = container ? container.scrollTop : uiStateCache.scrollTop;
@@ -841,6 +860,60 @@ export const WishlistPage: React.FC = () => {
     );
   };
 
+  const executeRemoveFromWishlist = useCallback(
+    async (game: WishlistGame) => {
+      if (removingAppIdsRef.current.has(game.appId)) return;
+      removingAppIdsRef.current.add(game.appId);
+      try {
+        const res = await removeAppFromSteamWishlist(game.appId);
+        if (res.synced) {
+          const idx = visibleGames.findIndex((g) => g.appId === game.appId);
+          if (idx >= 0) {
+            const neighbor = visibleGames[idx + 1] ?? visibleGames[idx - 1] ?? null;
+            pendingRemoveFocusAppIdRef.current = neighbor ? neighbor.appId : null;
+          }
+          setGames((prev) => {
+            const next = prev.filter((g) => g.appId !== game.appId);
+            uiStateCache.games = next;
+            return next;
+          });
+          toaster.toast({
+            title: "Wishlist Browser",
+            body: `Removed "${game.name}" from your Steam Wishlist.`,
+          });
+        } else {
+          const detail = res.debug ? ` (${res.debug})` : "";
+          toaster.toast({
+            title: "Wishlist Browser",
+            body: `Could not remove "${game.name}" from wishlist${detail}.`,
+          });
+        }
+      } finally {
+        removingAppIdsRef.current.delete(game.appId);
+      }
+    },
+    [visibleGames]
+  );
+
+  const handleRequestRemoveFromWishlist = useCallback(
+    (game: WishlistGame) => {
+      if (removingAppIdsRef.current.has(game.appId)) return;
+      showModal(
+        <ConfirmModal
+          strTitle="Remove from Wishlist?"
+          strDescription={`Are you sure you want to remove "${game.name}" from your Steam Wishlist?`}
+          strOKButtonText="Remove"
+          strCancelButtonText="Cancel"
+          bDestructiveWarning
+          onOK={() => {
+            void executeRemoveFromWishlist(game);
+          }}
+        />
+      );
+    },
+    [executeRemoveFromWishlist]
+  );
+
   const handleOpenDetails = (
     game: WishlistGame,
     extraCallbacks?: {
@@ -856,6 +929,9 @@ export const WishlistPage: React.FC = () => {
         game={game}
         country={country}
         familyName={familyLibrary.familyName}
+        onRequestRemoveFromWishlist={
+          activeTab !== "hot_deals" ? handleRequestRemoveFromWishlist : undefined
+        }
         onHltbLoaded={(appId, hltb) => {
           mergeHltbUpdates({ [String(appId)]: hltb });
           extraCallbacks?.onHltbLoaded?.(appId, hltb);
@@ -1347,6 +1423,7 @@ export const WishlistPage: React.FC = () => {
             hltbDisplay={settings.hltbDisplay}
             cardsPerRow={settings.cardsPerRow}
             onOpenDetails={handleOpenDetails}
+            onRequestRemoveFromWishlist={handleRequestRemoveFromWishlist}
           />
         )
       ) : (
@@ -1481,7 +1558,6 @@ export const WishlistPage: React.FC = () => {
               }}
             >
               {rowGames.map((game) => {
-                const deck = getDeckCompatInfo(game.deckCategory);
                 const deals = computeDealMetrics(game);
                 const hltbText = formatHltbPill(game.hltb, settings.hltbDisplay);
                 const releaseDateLabel = formatReleaseDateShort(
@@ -1532,6 +1608,8 @@ export const WishlistPage: React.FC = () => {
                     onOKActionDescription="Deals & Details"
                     onSecondaryActionDescription="Open Steam Store"
                     onSecondaryButton={() => openSteamStorePage(game.appId)}
+                    onOptionsActionDescription="Remove from Wishlist"
+                    onOptionsButton={() => handleRequestRemoveFromWishlist(game)}
                     onActivate={() => handleOpenDetails(game)}
                     onClick={() => handleOpenDetails(game)}
                     {...({
@@ -1644,17 +1722,13 @@ export const WishlistPage: React.FC = () => {
                             position: "absolute",
                             bottom: "8px",
                             left: "8px",
-                            backgroundColor: "rgba(11, 17, 23, 0.88)",
-                            color: deck.color,
-                            border: `1px solid ${deck.color}`,
-                            fontSize: "10px",
-                            fontWeight: 700,
-                            padding: "2px 6px",
-                            borderRadius: "4px",
-                            whiteSpace: "nowrap",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            lineHeight: 0,
                           }}
                         >
-                          {deck.shortLabel}
+                          <DeckCompatIcon category={game.deckCategory} size={22} withShadow />
                         </span>
                       )}
 
