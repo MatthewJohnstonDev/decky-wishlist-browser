@@ -421,7 +421,10 @@ def build_steam_asset_url(assets: Any, app_id: int) -> str:
 def parse_store_browse_item(item: Dict[str, Any], country: str) -> Dict[str, Any]:
     """Normalize a single IStoreBrowseService/GetItems/v1 item into frontend-ready fields."""
     app_id = _to_int(item.get("appid") or item.get("id"), 0) or 0
-    name = str(item.get("name") or f"App {app_id}").strip()
+    raw_name = str(item.get("name") or "").strip()
+    has_real_name = bool(raw_name)
+    name = raw_name or f"App {app_id}"
+    is_visible = item.get("visible", True) is not False
     basic = item.get("basic_info") if isinstance(item.get("basic_info"), dict) else {}
     short_desc = clean_html_text(basic.get("short_description"))
 
@@ -518,6 +521,8 @@ def parse_store_browse_item(item: Dict[str, Any], country: str) -> Dict[str, Any
         "appId": app_id,
         "country": country,
         "name": name,
+        "hasRealName": has_real_name,
+        "isVisible": is_visible,
         "appType": app_type,
         "isDlc": is_dlc,
         "shortDescription": short_desc,
@@ -643,19 +648,72 @@ def parse_itad_prices_response(data: Any) -> List[Dict[str, Any]]:
 ITAD_HOT_DEALS_TTL_SECONDS = 5 * 60
 
 
-def extract_steam_app_id_from_shop_ids(raw_ids: Any) -> Optional[int]:
-    """Extract a positive Steam AppID from ITAD shop ID strings like 'app/413150'."""
+def extract_steam_app_ids_from_shop_ids(raw_ids: Any) -> List[int]:
+    """Extract all unique positive Steam AppIDs from ITAD shop ID strings like 'app/413150'."""
     if not isinstance(raw_ids, list):
-        return None
+        return []
+    out: List[int] = []
+    seen: set[int] = set()
     for entry in raw_ids:
         if not isinstance(entry, str):
             continue
         text = entry.strip().lower()
         if text.startswith("app/"):
             aid = _to_int(text[4:])
-            if aid and aid > 0:
-                return aid
-    return None
+            if aid and aid > 0 and aid not in seen:
+                seen.add(aid)
+                out.append(aid)
+    return out
+
+
+def extract_steam_app_id_from_shop_ids(raw_ids: Any) -> Optional[int]:
+    """Extract the first positive Steam AppID from ITAD shop ID strings like 'app/413150'."""
+    ids = extract_steam_app_ids_from_shop_ids(raw_ids)
+    return ids[0] if ids else None
+
+
+def _store_has_real_name(store: Optional[Dict[str, Any]], app_id: int) -> bool:
+    if not isinstance(store, dict):
+        return False
+    if store.get("hasRealName") is False:
+        return False
+    name = str(store.get("name") or "").strip()
+    return bool(name) and name != f"App {app_id}"
+
+
+def select_best_steam_candidate(
+    candidate_ids: List[int],
+    store_map: Dict[int, Dict[str, Any]],
+) -> Optional[Tuple[int, Optional[Dict[str, Any]]]]:
+    """
+    Choose the best visible base-game Steam AppID among ITAD candidates (e.g. preferring
+    worldwide App 49520 'Borderlands 2' over regional App 217490 'Borderlands 2 RU').
+    Returns None if every candidate with Steam metadata is DLC or a non-game app type.
+    """
+    scored: List[Tuple[Tuple[int, int, int, int, int], int, Optional[Dict[str, Any]]]] = []
+    saw_non_game_only = False
+
+    for aid in candidate_ids:
+        store = store_map.get(aid)
+        if isinstance(store, dict):
+            app_type = store.get("appType")
+            if store.get("isDlc") or (app_type is not None and app_type != 0):
+                saw_non_game_only = True
+                continue
+            is_visible = 1 if store.get("isVisible", True) is not False else 0
+            has_real_name = 1 if _store_has_real_name(store, aid) else 0
+            has_price = 1 if (store.get("priceCents") is not None or store.get("isFree")) else 0
+            reviews = max(0, _to_int(store.get("reviewCount"), 0) or 0)
+            scored.append(((is_visible, has_real_name, has_price, reviews, -aid), aid, store))
+        else:
+            scored.append(((0, 0, 0, 0, -aid), aid, None))
+
+    if not scored:
+        return None if saw_non_game_only else None
+
+    scored.sort(key=lambda entry: entry[0], reverse=True)
+    _, best_aid, best_store = scored[0]
+    return best_aid, best_store
 
 
 HOT_DEALS_SORT_MAP: Dict[str, str] = {
@@ -1369,7 +1427,7 @@ class Plugin:
 
         return resolved
 
-    def _lookup_steam_ids_from_itad_sync(self, itad_ids: List[str]) -> Dict[str, Optional[int]]:
+    def _lookup_steam_ids_from_itad_sync(self, itad_ids: List[str]) -> Dict[str, List[int]]:
         clean_ids: List[str] = []
         seen: set[str] = set()
         for raw_gid in itad_ids:
@@ -1380,7 +1438,7 @@ class Plugin:
         if not clean_ids:
             return {}
 
-        resolved: Dict[str, Optional[int]] = {}
+        resolved: Dict[str, List[int]] = {}
         reverse_cache: Dict[int, Optional[str]] = {}
         for idx in range(0, len(clean_ids), 200):
             chunk = clean_ids[idx : idx + 200]
@@ -1391,9 +1449,9 @@ class Plugin:
                 )
                 if isinstance(resp, dict):
                     for gid in chunk:
-                        aid = extract_steam_app_id_from_shop_ids(resp.get(gid))
-                        resolved[gid] = aid
-                        if aid is not None:
+                        aids = extract_steam_app_ids_from_shop_ids(resp.get(gid))
+                        resolved[gid] = aids
+                        for aid in aids:
                             reverse_cache[aid] = gid
             except Exception as exc:
                 decky.logger.info(f"ITAD reverse Steam ID lookup failed: {exc}")
@@ -2111,10 +2169,10 @@ class Plugin:
 
         raw_items = parsed_deals.get("items") or []
         itad_ids = [item["itadId"] for item in raw_items if item.get("itadId")]
-        gid_to_appid = await asyncio.to_thread(self._lookup_steam_ids_from_itad_sync, itad_ids)
+        gid_to_appids = await asyncio.to_thread(self._lookup_steam_ids_from_itad_sync, itad_ids)
 
-        kept_entries: List[Tuple[int, Dict[str, Any]]] = []
-        seen_app_ids: set[int] = set()
+        kept_entries: List[Tuple[List[int], Dict[str, Any]]] = []
+        seen_gids: set[str] = set()
         excluded_count = 0
 
         for item in raw_items:
@@ -2122,27 +2180,34 @@ class Plugin:
             if itad_type and itad_type != "game":
                 continue
             gid = item.get("itadId")
-            aid = gid_to_appid.get(gid) if gid else None
-            if not aid or aid <= 0:
+            candidate_aids = gid_to_appids.get(gid) if gid else []
+            if not candidate_aids:
                 continue
-            if aid in excluded_set:
+            if any(aid in excluded_set for aid in candidate_aids):
                 excluded_count += 1
                 continue
-            if aid in seen_app_ids:
+            if gid in seen_gids:
                 continue
             deal_summary = item.get("deal")
             if drm_filter != "all" and not matches_itad_drm_filter(deal_summary, drm_filter):
                 continue
-            seen_app_ids.add(aid)
-            kept_entries.append((aid, item))
+            seen_gids.add(gid)
+            kept_entries.append((candidate_aids, item))
 
-        app_ids = [aid for aid, _ in kept_entries]
+        all_candidate_ids: List[int] = []
+        seen_cand_ids: set[int] = set()
+        for cands, _ in kept_entries:
+            for cid in cands:
+                if cid not in seen_cand_ids:
+                    seen_cand_ids.add(cid)
+                    all_candidate_ids.append(cid)
+
         store_map = (
             {}
             if force_refresh
-            else await asyncio.to_thread(self._read_store_cache, app_ids, effective_country)
+            else await asyncio.to_thread(self._read_store_cache, all_candidate_ids, effective_country)
         )
-        missing_store_ids = [aid for aid in app_ids if aid not in store_map]
+        missing_store_ids = [aid for aid in all_candidate_ids if aid not in store_map]
         if missing_store_ids:
             fetched_store = await asyncio.to_thread(
                 self._fetch_store_browse_batch_sync,
@@ -2151,20 +2216,29 @@ class Plugin:
             )
             store_map.update(fetched_store)
 
+        resolved_entries: List[Tuple[int, Optional[Dict[str, Any]], Dict[str, Any]]] = []
+        seen_app_ids: set[int] = set()
+        for candidate_aids, item in kept_entries:
+            selected = select_best_steam_candidate(candidate_aids, store_map)
+            if selected is None:
+                continue
+            aid, raw_store = selected
+            if aid in seen_app_ids:
+                continue
+            seen_app_ids.add(aid)
+            resolved_entries.append((aid, raw_store, item))
+
+        app_ids = [aid for aid, _, _ in resolved_entries]
         hltb_cached = await asyncio.to_thread(self._read_hltb_cache_batch, app_ids)
         mc_cached = await asyncio.to_thread(self._read_metacritic_cache_batch, app_ids)
 
         combined: List[Dict[str, Any]] = []
-        for idx, (aid, item) in enumerate(kept_entries):
+        for idx, (aid, raw_store, item) in enumerate(resolved_entries):
             deal_summary = item["deal"]
             slug = item.get("slug")
             gid = item["itadId"]
-            raw_store = store_map.get(aid)
-            if isinstance(raw_store, dict):
-                app_type = raw_store.get("appType")
-                if raw_store.get("isDlc") or (app_type is not None and app_type != 0):
-                    continue
-            store = raw_store or {
+            use_store = raw_store if _store_has_real_name(raw_store, aid) else None
+            store = use_store or {
                 "appId": aid,
                 "country": effective_country,
                 "name": item["title"],

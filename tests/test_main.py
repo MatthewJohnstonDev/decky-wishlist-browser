@@ -765,6 +765,111 @@ class PluginEndToEndTest(unittest.TestCase):
             self.assertTrue(unign["ok"])
             self.assertEqual(asyncio.run(self.plugin.get_ignored_apps()), [])
 
+    def test_discover_prefers_visible_regional_appid_and_never_shows_stub_app_name(self):
+        asyncio.run(self.plugin.save_settings({"itadApiKey": "valid-key"}))
+        self.assertEqual(
+            main.extract_steam_app_ids_from_shop_ids(["sub/1", "app/217490", "app/49520", "app/217490"]),
+            [217490, 49520],
+        )
+
+        def fake_post(url, _payload):
+            if "/deals/v2" in url:
+                return {
+                    "nextOffset": 3,
+                    "hasMore": False,
+                    "list": [
+                        {
+                            "id": "gid-bl2",
+                            "slug": "borderlands-2",
+                            "title": "Borderlands 2",
+                            "type": "game",
+                            "assets": {"banner600": "https://assets.example/bl2.jpg"},
+                            "deal": {
+                                "shop": {"id": 61, "name": "Steam"},
+                                "price": {"amount": 4.99, "amountInt": 499, "currency": "USD"},
+                                "regular": {"amount": 19.99, "amountInt": 1999, "currency": "USD"},
+                                "cut": 75,
+                                "drm": [{"name": "Steam"}],
+                                "url": "https://itad.example/bl2",
+                            },
+                        },
+                        {
+                            "id": "gid-stub-only",
+                            "slug": "delisted-gem",
+                            "title": "Delisted Gem",
+                            "type": "game",
+                            "assets": {"banner600": "https://assets.example/gem.jpg"},
+                            "deal": {
+                                "shop": {"id": 6, "name": "Fanatical"},
+                                "price": {"amount": 2.99, "amountInt": 299, "currency": "USD"},
+                                "regular": {"amount": 14.99, "amountInt": 1499, "currency": "USD"},
+                                "cut": 80,
+                                "drm": [{"name": "Steam"}],
+                                "url": "https://itad.example/gem",
+                            },
+                        },
+                    ],
+                }
+            if "/lookup/shop/61/id/v1" in url:
+                return {
+                    "gid-bl2": ["app/217490", "app/49520"],
+                    "gid-stub-only": ["app/99999"],
+                }
+            raise AssertionError(f"Unexpected POST URL: {url}")
+
+        def fake_get(url, headers=None):
+            if "IStoreBrowseService/GetItems" in url:
+                return {
+                    "response": {
+                        "store_items": [
+                            {"appid": 217490, "visible": False},
+                            {
+                                "appid": 49520,
+                                "name": "Borderlands 2",
+                                "type": 0,
+                                "visible": True,
+                                "best_purchase_option": {
+                                    "final_price_in_cents": 499,
+                                    "original_price_in_cents": 1999,
+                                    "formatted_final_price": "$4.99",
+                                    "formatted_original_price": "$19.99",
+                                    "discount_pct": 75,
+                                },
+                                "reviews": {
+                                    "summary_filtered": {
+                                        "review_count": 200000,
+                                        "percent_positive": 95,
+                                    }
+                                },
+                            },
+                            {"appid": 99999, "visible": False},
+                        ]
+                    }
+                }
+            raise AssertionError(f"Unexpected GET URL: {url}")
+
+        with (
+            mock.patch.object(self.plugin, "_http_post_json", side_effect=fake_post),
+            mock.patch.object(self.plugin, "_http_get_json", side_effect=fake_get),
+        ):
+            res = asyncio.run(self.plugin.get_hot_deals("US", [], "hot", 0, 50, False))
+            self.assertEqual(res["status"], "ok")
+            by_id = {item["appId"]: item for item in res["items"]}
+            self.assertIn(49520, by_id)
+            self.assertNotIn(217490, by_id)
+            self.assertEqual(by_id[49520]["name"], "Borderlands 2")
+            self.assertEqual(by_id[49520]["reviewCount"], 200000)
+
+            # Stub-only app falls back to ITAD title & banner instead of 'App 99999'
+            self.assertIn(99999, by_id)
+            self.assertEqual(by_id[99999]["name"], "Delisted Gem")
+            self.assertEqual(by_id[99999]["headerImage"], "https://assets.example/gem.jpg")
+
+            # Owning worldwide app 49520 also excludes the ITAD game (no regional 217490 leak)
+            res_owned = asyncio.run(self.plugin.get_hot_deals("US", [49520], "hot", 0, 50, False))
+            self.assertEqual([item["appId"] for item in res_owned["items"]], [99999])
+            self.assertEqual(res_owned["excludedCount"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
