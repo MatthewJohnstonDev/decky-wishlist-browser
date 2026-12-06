@@ -1,4 +1,9 @@
-import { findModule, getFocusNavController, Navigation } from "@decky/ui";
+import { findModule, findModuleExport, getFocusNavController, Navigation } from "@decky/ui";
+import {
+  decodeSteamInterestStateProtobuf,
+  encodeSteamAppIdProtobuf,
+  type SteamUserInterestState,
+} from "./utils";
 
 declare const App: any;
 declare const SteamClient: any;
@@ -265,10 +270,161 @@ function isSteamActionSuccess(res: any): boolean {
   return false;
 }
 
+let cachedProtoMsgClass: any | undefined;
+const interestStateCache = new Map<number, SteamUserInterestState>();
+
+function resolveServiceTransport(): any {
+  try {
+    const g = globalThis as any;
+    const w = window as any;
+    return (
+      g.App?.m_cm?.m_ServiceTransport ??
+      w.App?.m_cm?.m_ServiceTransport ??
+      g.storeItemCache?.GetServiceTransport?.() ??
+      w.storeItemCache?.GetServiceTransport?.() ??
+      null
+    );
+  } catch {
+    return null;
+  }
+}
+
+function resolveProtoMsgClass(): any {
+  if (cachedProtoMsgClass !== undefined) {
+    return cachedProtoMsgClass;
+  }
+  try {
+    cachedProtoMsgClass =
+      findModuleExport(
+        (e: any) =>
+          typeof e === "function" &&
+          typeof e.Init === "function" &&
+          typeof e.prototype?.BSuccess === "function" &&
+          typeof e.prototype?.GetEResult === "function" &&
+          typeof e.prototype?.Body === "function"
+      ) ?? null;
+  } catch {
+    cachedProtoMsgClass = null;
+  }
+  return cachedProtoMsgClass;
+}
+
+function toUint8Array(data: unknown): Uint8Array {
+  if (data instanceof Uint8Array) return data;
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (ArrayBuffer.isView(data)) {
+    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  }
+  if (Array.isArray(data)) return new Uint8Array(data);
+  return new Uint8Array(0);
+}
+
+async function sendSteamAppIdServiceMsg(
+  methodName: string,
+  appId: number
+): Promise<{ ok: boolean; rawBytes: Uint8Array | null; eresult: number | null }> {
+  const transport = resolveServiceTransport();
+  const ProtoMsgClass = resolveProtoMsgClass();
+  if (!transport || typeof transport.SendMsg !== "function" || !ProtoMsgClass) {
+    return { ok: false, rawBytes: null, eresult: null };
+  }
+
+  const encoded = encodeSteamAppIdProtobuf(appId);
+
+  class AppIdRequestProto {
+    serializeBinary(): Uint8Array {
+      return encoded;
+    }
+    toObject(): Record<string, unknown> {
+      return { appid: appId };
+    }
+    static fromObject(): AppIdRequestProto {
+      return new AppIdRequestProto();
+    }
+  }
+
+  class RawResponseProto {
+    rawBytes: Uint8Array;
+    constructor(bytes?: unknown) {
+      this.rawBytes = toUint8Array(bytes);
+    }
+    serializeBinary(): Uint8Array {
+      return this.rawBytes;
+    }
+    toObject(): Record<string, unknown> {
+      return {};
+    }
+    static deserializeBinary(bytes: unknown): RawResponseProto {
+      return new RawResponseProto(bytes);
+    }
+    static fromObject(): RawResponseProto {
+      return new RawResponseProto();
+    }
+  }
+
+  try {
+    if (typeof transport.MakeReady === "function") {
+      await transport.MakeReady();
+    }
+    const reqMsg = ProtoMsgClass.Init(AppIdRequestProto);
+    const resp = await transport.SendMsg(methodName, reqMsg, RawResponseProto);
+    const eresult = typeof resp?.GetEResult === "function" ? Number(resp.GetEResult()) : null;
+    const ok = Boolean(resp?.BSuccess?.() || eresult === 1);
+    const body = typeof resp?.Body === "function" ? resp.Body() : null;
+    const rawBytes =
+      body?.rawBytes instanceof Uint8Array
+        ? body.rawBytes
+        : typeof body?.serializeBinary === "function"
+          ? toUint8Array(body.serializeBinary())
+          : null;
+    return { ok, rawBytes, eresult };
+  } catch {
+    return { ok: false, rawBytes: null, eresult: null };
+  }
+}
+
 /**
- * Attempt to add an app to the user's Steam Wishlist via Steam's dynamicStore
- * or authenticated store web session. Returns `{ synced: true }` when Steam
- * confirmed the update, or `{ synced: false }` so callers can fall back cleanly.
+ * Query Steam's authenticated `Store.GetUserGameInterestState#1` RPC for an app's
+ * authoritative owned / wishlisted / ignored status for the signed-in user.
+ */
+export async function fetchSteamUserGameInterestState(
+  appId: number
+): Promise<SteamUserInterestState | null> {
+  if (!Number.isInteger(appId) || appId <= 0) return null;
+  const cached = interestStateCache.get(appId);
+  if (cached) return cached;
+
+  const res = await sendSteamAppIdServiceMsg("Store.GetUserGameInterestState#1", appId);
+  if (!res.ok || !res.rawBytes) {
+    return null;
+  }
+
+  const state = decodeSteamInterestStateProtobuf(res.rawBytes);
+  interestStateCache.set(appId, state);
+
+  try {
+    const dyn = resolveDynamicStore();
+    if (dyn) {
+      if (state.owned) dyn.m_setOwnedApps?.add?.(appId);
+      if (state.wishlist) dyn.m_setWishlistedApps?.add?.(appId);
+      if (state.ignored) {
+        dyn.m_setIgnoredApps?.add?.(appId);
+        if (dyn.m_mapIgnoredApps instanceof Map) {
+          dyn.m_mapIgnoredApps.set(appId, 0);
+        }
+      }
+    }
+  } catch {
+    // Ignore read-only client store collections
+  }
+
+  return state;
+}
+
+/**
+ * Attempt to add an app to the user's Steam Wishlist via Steam's authenticated
+ * CM ServiceTransport (`Wishlist.AddToWishlist#1`), dynamicStore, or store web session.
+ * Returns `{ synced: true }` when Steam confirmed the update.
  */
 export async function addAppToSteamWishlist(
   appId: number
@@ -277,6 +433,24 @@ export async function addAppToSteamWishlist(
     return { synced: false, method: "invalid" };
   }
 
+  // 1. Direct authenticated Steam CM RPC (`Wishlist.AddToWishlist#1`) — no browser/CORS needed
+  const cmRes = await sendSteamAppIdServiceMsg("Wishlist.AddToWishlist#1", appId);
+  if (cmRes.ok) {
+    interestStateCache.set(appId, {
+      owned: false,
+      wishlist: true,
+      ignored: false,
+      temporarilyOwned: false,
+    });
+    try {
+      resolveDynamicStore()?.m_setWishlistedApps?.add?.(appId);
+    } catch {
+      // Ignore read-only collections
+    }
+    return { synced: true, method: "cm_wishlist_service" };
+  }
+
+  // 2. Fallback: Steam dynamicStore methods if loaded in this context
   try {
     const dyn = resolveDynamicStore();
     if (dyn) {
@@ -304,6 +478,7 @@ export async function addAppToSteamWishlist(
     // Fall through to web session fallback
   }
 
+  // 3. Fallback: Store web session endpoint
   try {
     const sessionId = await SteamClient?.URL?.GetWebSessionID?.();
     if (typeof sessionId === "string" && sessionId.length > 0 && typeof fetch === "function") {

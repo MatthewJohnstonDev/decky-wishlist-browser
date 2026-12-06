@@ -6,6 +6,8 @@ import {
   chunkIntoRows,
   computeDealMetrics,
   computeLoadMoreScrollTop,
+  decodeSteamInterestStateProtobuf,
+  encodeSteamAppIdProtobuf,
   filterAndSortWishlist,
   filterHotDeals,
   formatHltbHours,
@@ -558,4 +560,32 @@ test("filterHotDeals applies search, historical low, deck, price, MC, reviews, a
   assert.deepEqual(filterHotDeals(deals, { ...base, minMetacritic: 80 }).map((g) => g.appId), [10]);
   assert.deepEqual(filterHotDeals(deals, { ...base, minReviewPercent: 90 }).map((g) => g.appId), [10]);
   assert.deepEqual(filterHotDeals(deals, { ...base, lengthFilter: "long" }).map((g) => g.appId), [20]);
+});
+
+test("encodeSteamAppIdProtobuf and decodeSteamInterestStateProtobuf handle Steam wire format", () => {
+  // 1145360 -> tag 0x08 + varint [0x90, 0xf4, 0x45]
+  assert.deepEqual(Array.from(encodeSteamAppIdProtobuf(1145360)), [0x08, 0x90, 0xf4, 0x45]);
+  assert.deepEqual(Array.from(encodeSteamAppIdProtobuf(10)), [0x08, 0x0a]);
+
+  // field 1 (owned=0), field 2 (wishlist=1), field 3 (ignored=1), field 10 (length-delimited skip), field 9 (temporarily_owned=1)
+  const payload = new Uint8Array([
+    0x08, 0x00, // field 1: owned = false
+    0x10, 0x01, // field 2: wishlist = true
+    0x18, 0x01, // field 3: ignored = true
+    0x52, 0x03, 0xaa, 0xbb, 0xcc, // field 10: length-delimited (3 bytes)
+    0x48, 0x01, // field 9: temporarily_owned = true
+  ]);
+  assert.deepEqual(decodeSteamInterestStateProtobuf(payload), {
+    owned: false,
+    wishlist: true,
+    ignored: true,
+    temporarilyOwned: true,
+  });
+
+  assert.deepEqual(decodeSteamInterestStateProtobuf(new Uint8Array(0)), {
+    owned: false,
+    wishlist: false,
+    ignored: false,
+    temporarilyOwned: false,
+  });
 });

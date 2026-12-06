@@ -564,6 +564,93 @@ export function computeLoadMoreScrollTop(
   return Math.max(safeSaved, Math.min(maxAllowedScroll, desiredBottomScroll));
 }
 
+export interface SteamUserInterestState {
+  owned: boolean;
+  wishlist: boolean;
+  ignored: boolean;
+  temporarilyOwned: boolean;
+}
+
+/**
+ * Encode a Protobuf message containing a single `optional uint32 appid = 1;` field.
+ * Matches CWishlist_AddToWishlist_Request and CStore_GetUserGameInterestState_Request.
+ */
+export function encodeSteamAppIdProtobuf(appId: number): Uint8Array {
+  const safeId = Math.max(0, Math.floor(appId)) >>> 0;
+  const bytes: number[] = [0x08]; // field 1, wire type 0 (varint)
+  let value = safeId;
+  while (value >= 0x80) {
+    bytes.push((value & 0x7f) | 0x80);
+    value >>>= 7;
+  }
+  bytes.push(value);
+  return new Uint8Array(bytes);
+}
+
+/**
+ * Decode owned/wishlist/ignored booleans from a serialized
+ * CStore_GetUserGameInterestState_Response protobuf payload.
+ */
+export function decodeSteamInterestStateProtobuf(bytes: Uint8Array): SteamUserInterestState {
+  const result: SteamUserInterestState = {
+    owned: false,
+    wishlist: false,
+    ignored: false,
+    temporarilyOwned: false,
+  };
+  if (!bytes || bytes.length === 0) {
+    return result;
+  }
+
+  let offset = 0;
+  const readVarint = (): { value: number; ok: boolean } => {
+    let value = 0;
+    let shift = 0;
+    while (offset < bytes.length) {
+      const b = bytes[offset++];
+      if (shift < 35) {
+        value += (b & 0x7f) * Math.pow(2, shift);
+      }
+      if ((b & 0x80) === 0) {
+        return { value, ok: true };
+      }
+      shift += 7;
+      if (shift > 70) {
+        return { value: 0, ok: false };
+      }
+    }
+    return { value: 0, ok: false };
+  };
+
+  while (offset < bytes.length) {
+    const tag = readVarint();
+    if (!tag.ok || tag.value <= 0) break;
+    const fieldNumber = Math.floor(tag.value / 8);
+    const wireType = tag.value & 7;
+
+    if (wireType === 0) {
+      const val = readVarint();
+      if (!val.ok) break;
+      if (fieldNumber === 1) result.owned = val.value !== 0;
+      else if (fieldNumber === 2) result.wishlist = val.value !== 0;
+      else if (fieldNumber === 3) result.ignored = val.value !== 0;
+      else if (fieldNumber === 9) result.temporarilyOwned = val.value !== 0;
+    } else if (wireType === 1) {
+      offset += 8;
+    } else if (wireType === 2) {
+      const len = readVarint();
+      if (!len.ok) break;
+      offset += len.value;
+    } else if (wireType === 5) {
+      offset += 4;
+    } else {
+      break;
+    }
+  }
+
+  return result;
+}
+
 export function getDeckCompatInfo(category: number): {
   label: string;
   shortLabel: string;

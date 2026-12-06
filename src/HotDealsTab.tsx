@@ -8,11 +8,12 @@ import {
   showModal,
   Spinner,
 } from "@decky/ui";
-import { FaClock, FaEyeSlash, FaFilter, FaHeart, FaSearch, FaSteam } from "react-icons/fa";
+import { FaClock, FaEyeSlash, FaFilter, FaRegHeart, FaSearch, FaSteam } from "react-icons/fa";
 import { ItadIcon } from "./ItadIcon";
 import { SearchModal } from "./SearchModal";
 import {
   addAppToSteamWishlist,
+  fetchSteamUserGameInterestState,
   focusGamepadElement,
   ignoreAppInSteamClient,
   isAppExcludedInClient,
@@ -126,6 +127,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
   const pendingFocusAppIdRef = useRef<number | null>(null);
   const hltbInflightRef = useRef<Set<number>>(new Set());
   const mcInflightRef = useRef<Set<number>>(new Set());
+  const interestCheckedRef = useRef<Set<number>>(new Set());
   const fetchGenRef = useRef(0);
   const prevRefreshNonceRef = useRef(refreshNonce);
 
@@ -194,6 +196,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
         setNeedsItadKey(false);
         hltbInflightRef.current.clear();
         mcInflightRef.current.clear();
+        interestCheckedRef.current.clear();
       }
 
       try {
@@ -372,6 +375,67 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
       window.clearTimeout(timer);
     };
   }, [loading, visibleDeals.length, scrollContainerRef]);
+
+  // Verify authoritative Steam owned / wishlisted / ignored status via Steam CM
+  // (`Store.GetUserGameInterestState#1`) to catch Steam-ignored games even when
+  // dynamicStore hasn't hydrated yet.
+  useEffect(() => {
+    if (loading || visibleDeals.length === 0) return;
+
+    const batch = visibleDeals
+      .filter((g) => g.appId > 0 && !interestCheckedRef.current.has(g.appId))
+      .slice(0, 6);
+    if (batch.length === 0) return;
+
+    let cancelled = false;
+    const gen = fetchGenRef.current;
+    for (const g of batch) {
+      interestCheckedRef.current.add(g.appId);
+    }
+
+    Promise.all(
+      batch.map(async (g) => ({
+        appId: g.appId,
+        state: await fetchSteamUserGameInterestState(g.appId),
+      }))
+    )
+      .then((results) => {
+        if (cancelled || gen !== fetchGenRef.current) return;
+        const newlyExcluded = new Set<number>();
+        const newlyIgnored: number[] = [];
+        for (const { appId, state } of results) {
+          if (!state) continue;
+          if (state.owned || state.wishlist || state.ignored || state.temporarilyOwned) {
+            newlyExcluded.add(appId);
+            if (state.ignored) {
+              newlyIgnored.push(appId);
+            }
+          }
+        }
+        if (newlyExcluded.size > 0) {
+          setItems((prev) => {
+            const next = prev.filter((g) => !newlyExcluded.has(g.appId));
+            uiStateCache.hotDealsItems = next;
+            return next;
+          });
+          setExcludedCount((prev) => {
+            const next = prev + newlyExcluded.size;
+            uiStateCache.hotDealsExcludedCount = next;
+            return next;
+          });
+          for (const aid of newlyIgnored) {
+            void call<[number], { ok: boolean }>("ignore_app", aid).catch(() => {});
+          }
+        }
+      })
+      .catch(() => {
+        // Non-fatal interest state check error
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [visibleDeals, loading]);
 
   // Polite background Metacritic fetching: visible cards first, full loaded list when MC filter is active.
   useEffect(() => {
@@ -1306,15 +1370,15 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
                               justifyContent: "center",
                               padding: "3px 5px",
                               borderRadius: "4px",
-                              border: "1px solid rgba(102, 192, 244, 0.35)",
-                              backgroundColor: "rgba(102, 192, 244, 0.12)",
-                              color: "#66c0f4",
+                              border: "1px solid rgba(255, 255, 255, 0.16)",
+                              backgroundColor: "rgba(255, 255, 255, 0.06)",
+                              color: "#c6d4df",
                               cursor: "pointer",
                               lineHeight: 1,
                               flexShrink: 0,
                             }}
                           >
-                            <FaHeart size={10} />
+                            <FaRegHeart size={10} />
                           </button>
                           <button
                             type="button"
