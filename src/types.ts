@@ -19,6 +19,8 @@ export type LengthFilter = "any" | "short" | "medium" | "long";
 
 export type ReleaseDateFilter = "any" | "30d" | "90d" | "1y" | "older";
 
+export type ControllerSupport = "full" | "partial" | "none" | "unknown";
+
 export type FamilyLibraryFilter = "all" | "hide_family" | "only_family";
 
 export interface SteamFamilyLibrary {
@@ -100,6 +102,7 @@ export interface WishlistGame {
   discountPct: number;
   discountEndDate: number | null;
   deckCategory: number;
+  controllerSupport?: ControllerSupport;
   releaseDate: number | null;
   isComingSoon: boolean;
   isEarlyAccess: boolean;

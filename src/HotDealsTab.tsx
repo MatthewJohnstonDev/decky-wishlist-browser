@@ -8,7 +8,7 @@ import {
   Spinner,
 } from "@decky/ui";
 import { FaSteam, FaUsers } from "react-icons/fa";
-import { DeckCompatIcon } from "./DeckCompatIcon";
+import { DeckCompatBadge } from "./DeckCompatIcon";
 import { IgnoreReasonModal } from "./IgnoreReasonModal";
 import { ItadIcon } from "./ItadIcon";
 import {
@@ -1072,28 +1072,12 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
                         )}
                       </div>
 
-                      {game.deckCategory > 0 && (
-                        <span
-                          style={{
-                            position: "absolute",
-                            bottom: "8px",
-                            left: "8px",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            lineHeight: 0,
-                          }}
-                        >
-                          <DeckCompatIcon category={game.deckCategory} size={22} withShadow />
-                        </span>
-                      )}
-
                       {(game.familyCopies ?? 0) > 0 && (
                         <span
                           style={{
                             position: "absolute",
                             bottom: "8px",
-                            right: "8px",
+                            left: "8px",
                             backgroundColor: "rgba(18, 42, 66, 0.92)",
                             color: "#8ed1fc",
                             border: "1px solid rgba(102, 192, 244, 0.65)",
@@ -1111,6 +1095,11 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
                           <span>{formatFamilyBadgeLabel(game.familyCopies ?? 0)}</span>
                         </span>
                       )}
+
+                      <DeckCompatBadge
+                        category={game.deckCategory}
+                        controllerSupport={game.controllerSupport}
+                      />
                     </div>
 
                     {/* Body */}

@@ -1,7 +1,7 @@
 import React from "react";
 import { Focusable, NavEntryPositionPreferences } from "@decky/ui";
 import { FaSteam } from "react-icons/fa";
-import { DeckCompatIcon } from "./DeckCompatIcon";
+import { DeckCompatBadge } from "./DeckCompatIcon";
 import { ItadIcon } from "./ItadIcon";
 import { openSteamStorePage } from "./steamClient";
 import type { CalendarSection, HltbDisplayMode, WishlistGame } from "./types";
@@ -200,21 +200,10 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
                               <span>-{deals.bestDiscountPct}%</span>
                             </span>
                           )}
-                          {game.deckCategory > 0 && (
-                            <span
-                              style={{
-                                position: "absolute",
-                                bottom: "8px",
-                                left: "8px",
-                                display: "inline-flex",
-                                alignItems: "center",
-                                justifyContent: "center",
-                                lineHeight: 0,
-                              }}
-                            >
-                              <DeckCompatIcon category={game.deckCategory} size={22} withShadow />
-                            </span>
-                          )}
+                          <DeckCompatBadge
+                            category={game.deckCategory}
+                            controllerSupport={game.controllerSupport}
+                          />
                         </div>
 
                         <div

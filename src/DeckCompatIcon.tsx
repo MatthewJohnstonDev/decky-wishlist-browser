@@ -1,4 +1,6 @@
 import React from "react";
+import { FaGamepad, FaKeyboard } from "react-icons/fa";
+import type { ControllerSupport } from "./types";
 import { getDeckCompatInfo } from "./utils";
 
 interface DeckCompatIconProps {
@@ -18,7 +20,7 @@ interface DeckCompatIconProps {
  */
 export const DeckCompatIcon: React.FC<DeckCompatIconProps> = ({
   category,
-  size = 22,
+  size = 20,
   withShadow = false,
   style,
 }) => {
@@ -87,5 +89,102 @@ export const DeckCompatIcon: React.FC<DeckCompatIconProps> = ({
         </>
       )}
     </svg>
+  );
+};
+
+export function getControllerSupportLabel(
+  support: ControllerSupport | undefined
+): string | null {
+  if (support === "full") return "Full Controller";
+  if (support === "partial") return "Partial Controller";
+  if (support === "none") return "Keyboard & Mouse";
+  return null;
+}
+
+interface ControllerSupportIconProps {
+  support: ControllerSupport | undefined;
+  size?: number;
+}
+
+export const ControllerSupportIcon: React.FC<ControllerSupportIconProps> = ({
+  support,
+  size = 15,
+}) => {
+  if (support === "full") {
+    return (
+      <FaGamepad
+        size={size}
+        color="#ffffff"
+        title="Full Controller Support"
+        style={{ flexShrink: 0, display: "block" }}
+      />
+    );
+  }
+  if (support === "partial") {
+    return (
+      <FaGamepad
+        size={size}
+        color="#a9b7c6"
+        title="Partial Controller Support"
+        style={{ flexShrink: 0, display: "block", opacity: 0.78 }}
+      />
+    );
+  }
+  if (support === "none") {
+    return (
+      <FaKeyboard
+        size={size}
+        color="#c6d4df"
+        title="Keyboard & Mouse"
+        style={{ flexShrink: 0, display: "block" }}
+      />
+    );
+  }
+  return null;
+};
+
+interface DeckCompatBadgeProps {
+  category: number;
+  controllerSupport?: ControllerSupport;
+}
+
+/**
+ * SteamOS-style bottom-right card overlay pairing controller/keyboard support
+ * with the circular Steam Deck compatibility badge.
+ */
+export const DeckCompatBadge: React.FC<DeckCompatBadgeProps> = ({
+  category,
+  controllerSupport,
+}) => {
+  const hasDeck = category > 0;
+  const hasInput =
+    controllerSupport === "full" ||
+    controllerSupport === "partial" ||
+    controllerSupport === "none";
+
+  if (!hasDeck && !hasInput) {
+    return null;
+  }
+
+  return (
+    <span
+      style={{
+        position: "absolute",
+        bottom: "8px",
+        right: "8px",
+        display: "inline-flex",
+        alignItems: "center",
+        gap: "6px",
+        backgroundColor: "rgba(12, 18, 25, 0.84)",
+        border: "1px solid rgba(255, 255, 255, 0.12)",
+        borderRadius: "999px",
+        padding: hasDeck && hasInput ? "3px 4px 3px 7px" : hasDeck ? "2px" : "4px 7px",
+        lineHeight: 0,
+        boxShadow: "0 2px 6px rgba(0, 0, 0, 0.55)",
+      }}
+    >
+      {hasInput && <ControllerSupportIcon support={controllerSupport} size={14} />}
+      {hasDeck && <DeckCompatIcon category={category} size={19} />}
+    </span>
   );
 };

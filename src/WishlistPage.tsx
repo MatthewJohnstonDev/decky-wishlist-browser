@@ -22,7 +22,7 @@ import {
   FaTimes,
   FaUsers,
 } from "react-icons/fa";
-import { DeckCompatIcon } from "./DeckCompatIcon";
+import { DeckCompatBadge } from "./DeckCompatIcon";
 import { FiltersModal } from "./FiltersModal";
 import { GameDetailModal } from "./GameDetailModal";
 import { HOT_DEALS_SORT_OPTIONS, HotDealsTab, type HotDealsSummary } from "./HotDealsTab";
@@ -1715,30 +1715,13 @@ export const WishlistPage: React.FC = () => {
                         )}
                       </div>
 
-                      {/* Bottom-left Deck badge */}
-                      {game.deckCategory > 0 && (
-                        <span
-                          style={{
-                            position: "absolute",
-                            bottom: "8px",
-                            left: "8px",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            lineHeight: 0,
-                          }}
-                        >
-                          <DeckCompatIcon category={game.deckCategory} size={22} withShadow />
-                        </span>
-                      )}
-
-                      {/* Bottom-right Steam Family badge */}
+                      {/* Bottom-left Steam Family badge */}
                       {(game.familyCopies ?? 0) > 0 && (
                         <span
                           style={{
                             position: "absolute",
                             bottom: "8px",
-                            right: "8px",
+                            left: "8px",
                             backgroundColor: "rgba(18, 42, 66, 0.92)",
                             color: "#8ed1fc",
                             border: "1px solid rgba(102, 192, 244, 0.65)",
@@ -1756,6 +1739,12 @@ export const WishlistPage: React.FC = () => {
                           <span>{formatFamilyBadgeLabel(game.familyCopies ?? 0)}</span>
                         </span>
                       )}
+
+                      {/* Bottom-right Controller + Deck compatibility badge */}
+                      <DeckCompatBadge
+                        category={game.deckCategory}
+                        controllerSupport={game.controllerSupport}
+                      />
                     </div>
 
                     {/* Body */}

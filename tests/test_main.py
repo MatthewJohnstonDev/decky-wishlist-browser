@@ -136,6 +136,29 @@ class PureHelpersTest(unittest.TestCase):
         self.assertEqual(parsed["reviewPercent"], 98)
         self.assertEqual(parsed["reviewCount"], 700000)
         self.assertEqual(parsed["developers"], ["ConcernedApe"])
+        self.assertEqual(parsed["controllerSupport"], "unknown")
+
+    def test_parse_store_browse_controller_support(self):
+        full_item = {
+            "appid": 1,
+            "name": "Full Pad",
+            "categories": {"controller_categoryids": [28, 55]},
+        }
+        partial_item = {
+            "appid": 2,
+            "name": "Partial Pad",
+            "categories": {"controller_categoryids": [18]},
+        }
+        kb_item = {
+            "appid": 3,
+            "name": "Mouse & Keyboard",
+            "categories": {"supported_player_categoryids": [2]},
+        }
+        self.assertEqual(main.parse_store_browse_item(full_item, "US")["controllerSupport"], "full")
+        self.assertEqual(
+            main.parse_store_browse_item(partial_item, "US")["controllerSupport"], "partial"
+        )
+        self.assertEqual(main.parse_store_browse_item(kb_item, "US")["controllerSupport"], "none")
 
     def test_parse_store_browse_reviews_unfiltered_fallback_and_metacritic(self):
         item = {

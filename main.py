@@ -496,6 +496,25 @@ def parse_store_browse_item(item: Dict[str, Any], country: str) -> Dict[str, Any
     platforms = item.get("platforms") if isinstance(item.get("platforms"), dict) else {}
     deck_category = _to_int(platforms.get("steam_deck_compat_category"), 0) or 0
 
+    categories = item.get("categories")
+    if isinstance(categories, dict):
+        cat_ids: set[int] = set()
+        for cat_key in ("controller_categoryids", "feature_categoryids"):
+            raw_ids = categories.get(cat_key)
+            if isinstance(raw_ids, list):
+                for raw_cid in raw_ids:
+                    cid = _to_int(raw_cid)
+                    if cid is not None:
+                        cat_ids.add(cid)
+        if cat_ids.intersection({28, 55, 57, 59}):
+            controller_support = "full"
+        elif cat_ids.intersection({18, 56, 58, 60}):
+            controller_support = "partial"
+        else:
+            controller_support = "none"
+    else:
+        controller_support = "unknown"
+
     reviews_obj = item.get("reviews") if isinstance(item.get("reviews"), dict) else {}
     summary: Dict[str, Any] = {}
     for key in ("summary_filtered", "summary_language_specific", "summary_unfiltered"):
@@ -539,6 +558,7 @@ def parse_store_browse_item(item: Dict[str, Any], country: str) -> Dict[str, Any
         "discountPct": discount_pct,
         "discountEndDate": discount_end,
         "deckCategory": deck_category,
+        "controllerSupport": controller_support,
         "releaseDate": release_date,
         "isComingSoon": is_coming_soon,
         "isEarlyAccess": is_early_access,
@@ -1097,7 +1117,9 @@ class Plugin:
             for app_id, payload_str, fetched_at in rows:
                 if (now - float(fetched_at)) <= STORE_CACHE_TTL_SECONDS:
                     try:
-                        found[int(app_id)] = json.loads(payload_str)
+                        parsed = json.loads(payload_str)
+                        if isinstance(parsed, dict) and "controllerSupport" in parsed:
+                            found[int(app_id)] = parsed
                     except Exception:
                         pass
         return found
@@ -1844,6 +1866,7 @@ class Plugin:
                 "discountPct": 0,
                 "discountEndDate": None,
                 "deckCategory": 0,
+                "controllerSupport": "unknown",
                 "releaseDate": None,
                 "isComingSoon": False,
                 "isEarlyAccess": False,
@@ -2262,6 +2285,7 @@ class Plugin:
                 ),
                 "discountEndDate": None,
                 "deckCategory": 0,
+                "controllerSupport": "unknown",
                 "releaseDate": None,
                 "isComingSoon": False,
                 "isEarlyAccess": False,

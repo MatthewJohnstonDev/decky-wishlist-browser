@@ -10,7 +10,11 @@ import {
   Spinner,
 } from "@decky/ui";
 import { FaSteam, FaUsers } from "react-icons/fa";
-import { DeckCompatIcon } from "./DeckCompatIcon";
+import {
+  ControllerSupportIcon,
+  DeckCompatIcon,
+  getControllerSupportLabel,
+} from "./DeckCompatIcon";
 import { ItadIcon } from "./ItadIcon";
 import type { GameDealsResponse, HltbData, ItadPriceSummary, WishlistGame } from "./types";
 import { fetchAppFamilyCopyCount, openSteamStorePage, openWebUrl } from "./steamClient";
@@ -286,6 +290,26 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                 <DeckCompatIcon category={game.deckCategory} size={14} />
                 <span>{deckInfo.label}</span>
               </span>
+              {getControllerSupportLabel(game.controllerSupport) && (
+                <span
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "5px",
+                    backgroundColor: "rgba(255, 255, 255, 0.07)",
+                    border: "1px solid rgba(255, 255, 255, 0.16)",
+                    color: "#d7e3ee",
+                    fontWeight: 600,
+                    padding: "2px 7px",
+                    borderRadius: "999px",
+                    fontSize: "11px",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  <ControllerSupportIcon support={game.controllerSupport} size={12} />
+                  <span>{getControllerSupportLabel(game.controllerSupport)}</span>
+                </span>
+              )}
               {game.reviewPercent !== null && (
                 <span
                   style={{
