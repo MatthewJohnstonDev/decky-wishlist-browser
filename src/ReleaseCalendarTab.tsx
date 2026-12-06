@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { DialogButtonPrimary, Focusable, NavEntryPositionPreferences } from "@decky/ui";
-import { FaCalendarAlt, FaExternalLinkAlt, FaSteam, FaTag } from "react-icons/fa";
+import { FaCalendarAlt, FaExternalLinkAlt, FaSteam } from "react-icons/fa";
+import { ItadIcon } from "./ItadIcon";
 import { openPersonalCalendarWeb, openSteamStorePage } from "./steamClient";
 import type { HltbDisplayMode, WishlistGame } from "./types";
 import { uiStateCache } from "./uiStateCache";
@@ -217,10 +218,23 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
                       ? "Free"
                       : formatPrice(game.priceCents, country, game.formattedPrice) ||
                         "Price unavailable";
-                    const primaryPriceStr =
+                    const showItadPrice = Boolean(
                       deals.bestPriceSource === "itad" && game.itad?.current
+                    );
+                    const primaryPriceStr =
+                      showItadPrice && game.itad?.current
                         ? formatPrice(game.itad.current.priceCents, game.itad.current.currency)
                         : steamPriceStr;
+                    const primaryOriginalPriceStr =
+                      showItadPrice && game.itad?.current
+                        ? game.itad.current.regularCents !== null &&
+                          game.itad.current.priceCents !== null &&
+                          game.itad.current.regularCents > game.itad.current.priceCents
+                          ? formatPrice(game.itad.current.regularCents, game.itad.current.currency)
+                          : null
+                        : game.discountPct > 0 && game.formattedOriginalPrice
+                          ? game.formattedOriginalPrice
+                          : null;
 
                     return (
                       <Focusable
@@ -276,14 +290,9 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
                                 position: "absolute",
                                 top: "8px",
                                 right: "8px",
-                                backgroundColor:
-                                  deals.bestDiscountSource === "itad" ? "#1d5e45" : "#4c6b22",
-                                color:
-                                  deals.bestDiscountSource === "itad" ? "#a6ff7a" : "#beee11",
-                                border:
-                                  deals.bestDiscountSource === "itad"
-                                    ? "1px solid rgba(166, 255, 122, 0.45)"
-                                    : "none",
+                                backgroundColor: "#4c6b22",
+                                color: "#beee11",
+                                border: "none",
                                 fontSize: "10.5px",
                                 fontWeight: 800,
                                 padding: "2px 6px",
@@ -296,7 +305,7 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
                               }}
                             >
                               {deals.bestDiscountSource === "itad" ? (
-                                <FaTag size={9} style={{ flexShrink: 0 }} />
+                                <ItadIcon size={9} color="currentColor" />
                               ) : (
                                 <FaSteam size={9} style={{ flexShrink: 0 }} />
                               )}
@@ -363,15 +372,28 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
                                 gap: "5px",
                                 fontWeight: 700,
                                 whiteSpace: "nowrap",
-                                color: deals.bestPriceSource === "itad" ? "#beee11" : "#c6d4df",
+                                color: "#c6d4df",
                               }}
                             >
-                              {deals.bestPriceSource === "itad" ? (
-                                <FaTag size={10} color="#a6ff7a" />
+                              {showItadPrice ? (
+                                <ItadIcon size={11} />
                               ) : (
                                 <FaSteam size={11} color="#66c0f4" />
                               )}
-                              {primaryPriceStr}
+                              <span>{primaryPriceStr}</span>
+                              {primaryOriginalPriceStr && (
+                                <span
+                                  style={{
+                                    fontSize: "11px",
+                                    fontWeight: 500,
+                                    color: "#76808c",
+                                    textDecoration: "line-through",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                >
+                                  {primaryOriginalPriceStr}
+                                </span>
+                              )}
                             </span>
                             {hltbText && (
                               <span

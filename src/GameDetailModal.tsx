@@ -9,7 +9,8 @@ import {
   ModalRoot,
   Spinner,
 } from "@decky/ui";
-import { FaSteam, FaTag } from "react-icons/fa";
+import { FaSteam } from "react-icons/fa";
+import { ItadIcon } from "./ItadIcon";
 import type { GameDealsResponse, HltbData, ItadPriceSummary, WishlistGame } from "./types";
 import { openSteamStorePage, openWebUrl } from "./steamClient";
 import {
@@ -439,7 +440,7 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                     minWidth: 0,
                   }}
                 >
-                  <FaTag size={10} style={{ flexShrink: 0 }} />
+                  <ItadIcon size={12} />
                   <span
                     style={{
                       overflow: "hidden",
@@ -471,9 +472,8 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                       {topItadOffer.cut > 0 && (
                         <span
                           style={{
-                            backgroundColor: "#1d5e45",
-                            color: "#a6ff7a",
-                            border: "1px solid rgba(166, 255, 122, 0.45)",
+                            backgroundColor: "#4c6b22",
+                            color: "#beee11",
                             fontSize: "11px",
                             fontWeight: 700,
                             padding: "1px 5px",
@@ -483,6 +483,19 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                           -{topItadOffer.cut}%
                         </span>
                       )}
+                      {topItadOffer.regularCents !== null &&
+                        topItadOffer.priceCents !== null &&
+                        topItadOffer.regularCents > topItadOffer.priceCents && (
+                          <span
+                            style={{
+                              fontSize: "11px",
+                              color: "#76808c",
+                              textDecoration: "line-through",
+                            }}
+                          >
+                            {formatPrice(topItadOffer.regularCents, topItadOffer.currency)}
+                          </span>
+                        )}
                     </div>
                     {((topItadOffer.drm && topItadOffer.drm.length > 0) || topItadOffer.voucher) && (
                       <div style={{ fontSize: "10.5px", color: "#8f98a0", display: "flex", flexWrap: "wrap", gap: "6px" }}>

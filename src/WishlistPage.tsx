@@ -22,6 +22,7 @@ import {
   FaTag,
 } from "react-icons/fa";
 import { GameDetailModal } from "./GameDetailModal";
+import { ItadIcon } from "./ItadIcon";
 import { ReleaseCalendarTab } from "./ReleaseCalendarTab";
 import { SearchModal } from "./SearchModal";
 import {
@@ -1139,6 +1140,23 @@ export const WishlistPage: React.FC = () => {
                   ? "Free"
                   : formatPrice(game.priceCents, country, game.formattedPrice) ||
                     "Price unavailable";
+                const showItadPrice = Boolean(
+                  deals.bestPriceSource === "itad" && game.itad?.current
+                );
+                const displayPriceStr =
+                  showItadPrice && game.itad?.current
+                    ? formatPrice(game.itad.current.priceCents, game.itad.current.currency)
+                    : steamPriceStr;
+                const displayOriginalPriceStr =
+                  showItadPrice && game.itad?.current
+                    ? game.itad.current.regularCents !== null &&
+                      game.itad.current.priceCents !== null &&
+                      game.itad.current.regularCents > game.itad.current.priceCents
+                      ? formatPrice(game.itad.current.regularCents, game.itad.current.currency)
+                      : null
+                    : game.discountPct > 0 && game.formattedOriginalPrice
+                      ? game.formattedOriginalPrice
+                      : null;
                 const lowest = game.itad?.lowest;
 
                 return (
@@ -1237,14 +1255,9 @@ export const WishlistPage: React.FC = () => {
                             style={{
                               flexShrink: 0,
                               marginLeft: "auto",
-                              backgroundColor:
-                                deals.bestDiscountSource === "itad" ? "#1d5e45" : "#4c6b22",
-                              color:
-                                deals.bestDiscountSource === "itad" ? "#a6ff7a" : "#beee11",
-                              border:
-                                deals.bestDiscountSource === "itad"
-                                  ? "1px solid rgba(166, 255, 122, 0.45)"
-                                  : "none",
+                              backgroundColor: "#4c6b22",
+                              color: "#beee11",
+                              border: "none",
                               fontSize: "11px",
                               fontWeight: 800,
                               padding: "2px 6px",
@@ -1257,7 +1270,7 @@ export const WishlistPage: React.FC = () => {
                             }}
                           >
                             {deals.bestDiscountSource === "itad" ? (
-                              <FaTag size={9} style={{ flexShrink: 0 }} />
+                              <ItadIcon size={10} color="currentColor" />
                             ) : (
                               <FaSteam size={10} style={{ flexShrink: 0 }} />
                             )}
@@ -1315,209 +1328,69 @@ export const WishlistPage: React.FC = () => {
                         {game.name}
                       </div>
 
-                      {/* Price & ITAD row (always lowest first, with source icons) */}
+                      {/* Lowest Price Row (Steam or ITAD) */}
                       <div style={{ minWidth: 0 }}>
-                        {deals.bestPriceSource === "itad" && game.itad?.current ? (
-                          <>
-                            <div
-                              style={{
-                                display: "flex",
-                                justifyContent: "space-between",
-                                alignItems: "baseline",
-                                flexWrap: "wrap",
-                                rowGap: "3px",
-                                columnGap: "8px",
-                                minWidth: 0,
-                              }}
-                            >
-                              <div
-                                style={{
-                                  display: "flex",
-                                  alignItems: "center",
-                                  gap: "5px",
-                                  minWidth: 0,
-                                  maxWidth: "100%",
-                                }}
-                              >
-                                <FaTag size={11} color="#a6ff7a" style={{ flexShrink: 0 }} />
-                                <span
-                                  style={{
-                                    fontSize: "15px",
-                                    fontWeight: 800,
-                                    color: "#beee11",
-                                    whiteSpace: "nowrap",
-                                  }}
-                                >
-                                  {formatPrice(
-                                    game.itad.current.priceCents,
-                                    game.itad.current.currency
-                                  )}
-                                </span>
-                                <span
-                                  style={{
-                                    fontSize: "11px",
-                                    fontWeight: 600,
-                                    color: "#a6ff7a",
-                                    minWidth: 0,
-                                    whiteSpace: "nowrap",
-                                    overflow: "hidden",
-                                    textOverflow: "ellipsis",
-                                  }}
-                                >
-                                  {game.itad.current.shopName}
-                                </span>
-                              </div>
-
-                              {lowest && lowest.priceCents !== null && (
-                                <span
-                                  style={{
-                                    fontSize: "11px",
-                                    color: "#8f98a0",
-                                    whiteSpace: "nowrap",
-                                    flexShrink: 0,
-                                  }}
-                                >
-                                  Low: {formatPrice(lowest.priceCents, lowest.currency)}
-                                </span>
-                              )}
-                            </div>
-
-                            <div
-                              style={{
-                                marginTop: "3px",
-                                display: "flex",
-                                alignItems: "center",
-                                flexWrap: "wrap",
-                                gap: "5px",
-                                fontSize: "11px",
-                                color: "#9eb4c8",
-                                minWidth: 0,
-                              }}
-                            >
-                              <FaSteam size={11} color="#66c0f4" style={{ flexShrink: 0 }} />
-                              <span style={{ fontWeight: 600, whiteSpace: "nowrap" }}>
-                                {steamPriceStr}
-                              </span>
-                              {game.discountPct > 0 && game.formattedOriginalPrice && (
-                                <span
-                                  style={{
-                                    color: "#76808c",
-                                    textDecoration: "line-through",
-                                    whiteSpace: "nowrap",
-                                  }}
-                                >
-                                  {game.formattedOriginalPrice}
-                                </span>
-                              )}
-                              {game.discountPct > 0 && (
-                                <span
-                                  style={{
-                                    color: "#beee11",
-                                    fontWeight: 700,
-                                    whiteSpace: "nowrap",
-                                  }}
-                                >
-                                  (-{game.discountPct}%)
-                                </span>
-                              )}
-                            </div>
-                          </>
-                        ) : (
-                          <>
-                            <div
-                              style={{
-                                display: "flex",
-                                justifyContent: "space-between",
-                                alignItems: "baseline",
-                                flexWrap: "wrap",
-                                rowGap: "3px",
-                                columnGap: "8px",
-                                minWidth: 0,
-                              }}
-                            >
-                              <div
-                                style={{
-                                  display: "flex",
-                                  alignItems: "center",
-                                  gap: "5px",
-                                  minWidth: 0,
-                                }}
-                              >
-                                <FaSteam size={12} color="#66c0f4" style={{ flexShrink: 0 }} />
-                                <span
-                                  style={{
-                                    fontSize: "15px",
-                                    fontWeight: 800,
-                                    color: "#ffffff",
-                                    whiteSpace: "nowrap",
-                                  }}
-                                >
-                                  {steamPriceStr}
-                                </span>
-                                {game.discountPct > 0 && game.formattedOriginalPrice && (
-                                  <span
-                                    style={{
-                                      fontSize: "11px",
-                                      color: "#76808c",
-                                      textDecoration: "line-through",
-                                      whiteSpace: "nowrap",
-                                    }}
-                                  >
-                                    {game.formattedOriginalPrice}
-                                  </span>
-                                )}
-                              </div>
-
-                              {lowest && lowest.priceCents !== null && (
-                                <span
-                                  style={{
-                                    fontSize: "11px",
-                                    color: "#8f98a0",
-                                    whiteSpace: "nowrap",
-                                    flexShrink: 0,
-                                  }}
-                                >
-                                  Low: {formatPrice(lowest.priceCents, lowest.currency)}
-                                </span>
-                              )}
-                            </div>
-
-                            {deals.hasDistinctItadDeal && game.itad?.current && (
-                              <div
-                                style={{
-                                  marginTop: "3px",
-                                  display: "flex",
-                                  alignItems: "center",
-                                  gap: "5px",
-                                  fontSize: "11px",
-                                  color: "#9eb4c8",
-                                  minWidth: 0,
-                                }}
-                              >
-                                <FaTag size={10} color="#a4d007" style={{ flexShrink: 0 }} />
-                                <span
-                                  style={{
-                                    minWidth: 0,
-                                    overflow: "hidden",
-                                    textOverflow: "ellipsis",
-                                    whiteSpace: "nowrap",
-                                  }}
-                                >
-                                  {game.itad.current.shopName}:{" "}
-                                  <strong style={{ color: "#c6d4df" }}>
-                                    {formatPrice(
-                                      game.itad.current.priceCents,
-                                      game.itad.current.currency
-                                    )}
-                                  </strong>
-                                  {game.itad.current.cut > 0
-                                    ? ` (-${game.itad.current.cut}%)`
-                                    : ""}
-                                </span>
-                              </div>
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "baseline",
+                            flexWrap: "wrap",
+                            rowGap: "3px",
+                            columnGap: "8px",
+                            minWidth: 0,
+                          }}
+                        >
+                          <div
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: "5px",
+                              minWidth: 0,
+                            }}
+                          >
+                            {showItadPrice ? (
+                              <ItadIcon size={12} />
+                            ) : (
+                              <FaSteam size={12} color="#66c0f4" style={{ flexShrink: 0 }} />
                             )}
-                          </>
-                        )}
+                            <span
+                              style={{
+                                fontSize: "15px",
+                                fontWeight: 800,
+                                color: "#ffffff",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {displayPriceStr}
+                            </span>
+                            {displayOriginalPriceStr && (
+                              <span
+                                style={{
+                                  fontSize: "11px",
+                                  color: "#76808c",
+                                  textDecoration: "line-through",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                {displayOriginalPriceStr}
+                              </span>
+                            )}
+                          </div>
+
+                          {lowest && lowest.priceCents !== null && (
+                            <span
+                              style={{
+                                fontSize: "11px",
+                                color: "#8f98a0",
+                                whiteSpace: "nowrap",
+                                flexShrink: 0,
+                              }}
+                            >
+                              Low: {formatPrice(lowest.priceCents, lowest.currency)}
+                            </span>
+                          )}
+                        </div>
                       </div>
 
                       {/* Footer Metadata: Reviews + MC + HLTB + Store Link */}
