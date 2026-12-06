@@ -594,9 +594,15 @@ class PluginEndToEndTest(unittest.TestCase):
             country="gb", offset=0, limit=50, sort_mode="hot", shops=[61, 6], drm_filter="steam"
         )
         self.assertEqual(hot_req["country"], "GB")
-        self.assertNotIn("sort", hot_req)
+        self.assertEqual(hot_req["sort"], "-hot")
         self.assertEqual(hot_req["shops"], [6, 61])
         self.assertEqual(hot_req["filter"], {"type": [1], "drm": [61]})
+
+        pop_req = main.build_itad_hot_deals_request(sort_mode="popular")
+        self.assertEqual(pop_req["sort"], "rank")
+
+        wait_req = main.build_itad_hot_deals_request(sort_mode="waitlisted")
+        self.assertEqual(wait_req["sort"], "-waitlisted")
 
         cut_req = main.build_itad_hot_deals_request(sort_mode="cut", drm_filter="steam_gog")
         self.assertEqual(cut_req["sort"], "-cut")

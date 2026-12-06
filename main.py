@@ -652,6 +652,15 @@ def extract_steam_app_id_from_shop_ids(raw_ids: Any) -> Optional[int]:
     return None
 
 
+HOT_DEALS_SORT_MAP: Dict[str, str] = {
+    "hot": "-hot",
+    "popular": "rank",
+    "waitlisted": "-waitlisted",
+    "cut": "-cut",
+    "price": "price",
+}
+
+
 def build_itad_hot_deals_request(
     country: str = "US",
     offset: int = 0,
@@ -665,6 +674,7 @@ def build_itad_hot_deals_request(
     clean_offset = max(0, _to_int(offset, 0) or 0)
     clean_limit = max(1, min(200, _to_int(limit, 100) or 100))
     clean_shops = sorted({int(s) for s in (shops or []) if isinstance(s, int) and s > 0})
+    itad_sort = HOT_DEALS_SORT_MAP.get(sort_mode, "-hot")
 
     game_filter: Dict[str, Any] = {"type": [1]}  # Games only (exclude DLC/packages/software)
     if drm_filter == "steam":
@@ -676,17 +686,13 @@ def build_itad_hot_deals_request(
         "country": clean_country,
         "offset": clean_offset,
         "limit": clean_limit,
+        "sort": itad_sort,
         "nondeals": False,
         "mature": False,
         "filter": game_filter,
     }
     if clean_shops:
         payload["shops"] = clean_shops
-    if sort_mode == "cut":
-        payload["sort"] = "-cut"
-    elif sort_mode == "price":
-        payload["sort"] = "price"
-    # For sort_mode == "hot", omit `sort` so ITAD returns its default "Hottest" deals ranking.
     return payload
 
 
@@ -1989,7 +1995,7 @@ class Plugin:
             {int(s) for s in (settings.get("itadShops") or []) if isinstance(s, int) and s > 0}
         )
         drm_filter = str(settings.get("itadDrmFilter") or "all")
-        clean_sort = sort_mode if sort_mode in ("hot", "cut", "price") else "hot"
+        clean_sort = sort_mode if sort_mode in HOT_DEALS_SORT_MAP else "hot"
         clean_offset = max(0, _to_int(offset, 0) or 0)
         clean_limit = max(1, min(200, _to_int(limit, 100) or 100))
 

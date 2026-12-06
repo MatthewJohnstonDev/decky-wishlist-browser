@@ -45,6 +45,8 @@ interface HotDealsTabProps {
 
 const SORT_CHIPS: { mode: HotDealsSortMode; label: string }[] = [
   { mode: "hot", label: "Hottest" },
+  { mode: "popular", label: "Popular" },
+  { mode: "waitlisted", label: "Waitlisted" },
   { mode: "cut", label: "Biggest Cut" },
   { mode: "price", label: "Lowest Price" },
 ];

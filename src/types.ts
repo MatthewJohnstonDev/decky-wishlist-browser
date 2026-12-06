@@ -183,7 +183,7 @@ export interface DiagnosticsResponse {
 
 export type BrowserTab = "wishlist" | "hot_deals" | "calendar";
 
-export type HotDealsSortMode = "hot" | "cut" | "price";
+export type HotDealsSortMode = "hot" | "popular" | "waitlisted" | "cut" | "price";
 
 export interface HotDealsResponse {
   status: "ok" | "no_itad_key" | "error";
