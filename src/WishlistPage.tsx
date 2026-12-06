@@ -662,6 +662,7 @@ export const WishlistPage: React.FC = () => {
     <div
       className="dwb-page"
       data-dcc-ignore="true"
+      data-dlp-ignore="true"
       style={{
         position: "fixed",
         inset: 0,
@@ -669,6 +670,22 @@ export const WishlistPage: React.FC = () => {
         color: "#ffffff",
       }}
     >
+      {/* Suppress decky-library-preview hover popups while Wishlist Browser is open. */}
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-hidden="true"
+        data-dlp-ignore="true"
+        style={{
+          position: "fixed",
+          top: 0,
+          left: 0,
+          width: "1px",
+          height: "1px",
+          opacity: 0,
+          pointerEvents: "none",
+        }}
+      />
       <style>{PAGE_CSS}</style>
       <Focusable
         ref={scrollContainerRef}

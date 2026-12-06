@@ -65,12 +65,17 @@ const MODAL_CSS = `
   border-top: 1px solid rgba(255,255,255,0.08);
 }
 .dwb-modal-actions button {
-  width: auto !important;
+  display: block !important;
+  width: 100% !important;
   min-width: 0 !important;
+  max-width: 100% !important;
+  height: 38px !important;
+  min-height: 38px !important;
   margin: 0 !important;
-  padding: 8px 10px !important;
+  padding: 0 10px !important;
   font-size: 13px !important;
-  line-height: 1.2 !important;
+  line-height: 38px !important;
+  text-align: center !important;
   white-space: nowrap !important;
   overflow: hidden !important;
   text-overflow: ellipsis !important;
@@ -163,6 +168,8 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
   const topItadOffer: ItadPriceSummary | null =
     dealsResp?.deals?.find((offer) => isThirdPartyOffer(offer)) ??
     (isThirdPartyOffer(game.itad?.current) ? game.itad!.current : null);
+  const topStoreUrl = topItadOffer?.url?.trim() || null;
+  const actionCount = topStoreUrl ? 4 : 3;
 
   return (
     <ModalRoot
@@ -502,18 +509,18 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
           <Focusable
             className="dwb-modal-actions"
             style={{
-              display: "flex",
+              display: "grid",
+              gridTemplateColumns: `repeat(${actionCount}, minmax(0, 1fr))`,
               gap: "8px",
               width: "100%",
               boxSizing: "border-box",
             }}
             flow-children="horizontal"
           >
-            <DialogButton style={{ flex: "0.9 1 0" }} onClick={() => closeModal?.()}>
+            <DialogButton onClick={() => closeModal?.()}>
               Close
             </DialogButton>
             <DialogButton
-              style={{ flex: "1 1 0" }}
               onClick={() => {
                 closeModal?.();
                 openWebUrl(itadUrl);
@@ -521,8 +528,17 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
             >
               ITAD
             </DialogButton>
+            {topStoreUrl && topItadOffer && (
+              <DialogButton
+                onClick={() => {
+                  closeModal?.();
+                  openWebUrl(topStoreUrl);
+                }}
+              >
+                {topItadOffer.shopName}
+              </DialogButton>
+            )}
             <DialogButtonPrimary
-              style={{ flex: "1.4 1 0" }}
               onClick={() => {
                 closeModal?.();
                 openSteamStorePage(game.appId);
