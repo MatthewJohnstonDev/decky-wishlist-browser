@@ -160,9 +160,11 @@ const DCC_IGNORE_CLASS = "dwb-dcc-ignore-modaloverlay";
 
 export const WishlistPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<BrowserTab>(() => uiStateCache.activeTab);
-  const [settings, setSettings] = useState<WishlistSettings>(DEFAULT_SETTINGS);
-  const [games, setGames] = useState<WishlistGame[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [settings, setSettings] = useState<WishlistSettings>(
+    () => uiStateCache.settings ?? DEFAULT_SETTINGS
+  );
+  const [games, setGames] = useState<WishlistGame[]>(() => uiStateCache.games);
+  const [loading, setLoading] = useState(() => uiStateCache.games.length === 0);
   const [refreshing, setRefreshing] = useState(false);
   const [country, setCountry] = useState(() => uiStateCache.country);
   const [itadConfigured, setItadConfigured] = useState(() => uiStateCache.itadConfigured);
@@ -175,7 +177,11 @@ export const WishlistPage: React.FC = () => {
   const [filters, setFilters] = useState<WishlistFilters>(() => ({ ...uiStateCache.filters }));
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const initialScrollTopRef = useRef(uiStateCache.scrollTop);
+  const initialScrollTopRef = useRef(
+    uiStateCache.activeTab === "calendar"
+      ? uiStateCache.calendarScrollTop
+      : uiStateCache.scrollTop
+  );
   const cardElementRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const cardNavRefs = useRef<Map<number, any>>(new Map());
   const pendingLoadMoreRef = useRef<{
@@ -206,6 +212,7 @@ export const WishlistPage: React.FC = () => {
       if (gen !== loadGenRef.current) return;
 
       const loadedSettings = savedSettings ?? DEFAULT_SETTINGS;
+      uiStateCache.settings = loadedSettings;
       setSettings(loadedSettings);
       if (!forceRefresh && !uiStateCache.sortCustomized) {
         const nextDefaultSort = loadedSettings.defaultSort || "discount";
@@ -306,6 +313,7 @@ export const WishlistPage: React.FC = () => {
   }, [games]);
 
   useEffect(() => {
+    if (activeTab === "hot_deals") return;
     if (loading || initialScrollTopRef.current <= 0) return;
     const savedTop = initialScrollTopRef.current;
     const frame = window.requestAnimationFrame(() => {
@@ -315,7 +323,7 @@ export const WishlistPage: React.FC = () => {
       }
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [loading]);
+  }, [loading, activeTab]);
 
   // Reset pagination only when filters or sort change after mount
   const prevFilterSortKeyRef = useRef(JSON.stringify({ filters, sortMode }));
@@ -613,16 +621,47 @@ export const WishlistPage: React.FC = () => {
     );
   };
 
-  const handleOpenDetails = (game: WishlistGame) => {
+  const handleOpenDetails = (
+    game: WishlistGame,
+    extraCallbacks?: {
+      onHltbLoaded?: (appId: number, hltb: HltbData) => void;
+      onMetacriticLoaded?: (
+        appId: number,
+        mc: { score: number | null; url: string | null; loaded: boolean }
+      ) => void;
+    }
+  ) => {
     showModal(
       <GameDetailModal
         game={game}
         country={country}
-        onHltbLoaded={(appId, hltb) => mergeHltbUpdates({ [String(appId)]: hltb })}
-        onMetacriticLoaded={(appId, mc) => mergeMetacriticUpdates({ [String(appId)]: mc })}
+        onHltbLoaded={(appId, hltb) => {
+          mergeHltbUpdates({ [String(appId)]: hltb });
+          extraCallbacks?.onHltbLoaded?.(appId, hltb);
+        }}
+        onMetacriticLoaded={(appId, mc) => {
+          mergeMetacriticUpdates({ [String(appId)]: mc });
+          extraCallbacks?.onMetacriticLoaded?.(appId, mc);
+        }}
       />
     );
   };
+
+  const handleGameWishlistedFromHotDeals = useCallback((game: WishlistGame) => {
+    setGames((prev) => {
+      if (prev.some((g) => g.appId === game.appId)) return prev;
+      const next = [
+        {
+          ...game,
+          dateAdded: Math.floor(Date.now() / 1000),
+          wishlistOrder: prev.length,
+        },
+        ...prev,
+      ];
+      uiStateCache.games = next;
+      return next;
+    });
+  }, []);
 
   const handleCyclePrice = () => {
     const idx = PRICE_CYCLE.indexOf(filters.maxPrice);
@@ -695,7 +734,14 @@ export const WishlistPage: React.FC = () => {
       <Focusable
         ref={scrollContainerRef}
         onScroll={(e) => {
-          uiStateCache.scrollTop = (e.currentTarget as HTMLDivElement).scrollTop;
+          const top = (e.currentTarget as HTMLDivElement).scrollTop;
+          if (activeTab === "hot_deals") {
+            uiStateCache.hotDealsScrollTop = top;
+          } else if (activeTab === "calendar") {
+            uiStateCache.calendarScrollTop = top;
+          } else {
+            uiStateCache.scrollTop = top;
+          }
         }}
         flow-children="column"
         navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
@@ -844,6 +890,7 @@ export const WishlistPage: React.FC = () => {
           refreshNonce={hotDealsRefreshNonce}
           scrollContainerRef={scrollContainerRef}
           onOpenDetails={handleOpenDetails}
+          onGameWishlisted={handleGameWishlistedFromHotDeals}
         />
       ) : activeTab === "calendar" ? (
         loading ? (

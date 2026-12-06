@@ -256,6 +256,152 @@ export function openPersonalCalendarWeb(): void {
   openWebUrl("https://store.steampowered.com/personalcalendar");
 }
 
+function isSteamActionSuccess(res: any): boolean {
+  if (res === true || res === 1) return true;
+  if (res && typeof res === "object") {
+    if (res.success === true || res.success === 1) return true;
+    if (res.bSuccess === true || res.result === 1 || res.eresult === 1) return true;
+  }
+  return false;
+}
+
+/**
+ * Attempt to add an app to the user's Steam Wishlist via Steam's dynamicStore
+ * or authenticated store web session. Returns `{ synced: true }` when Steam
+ * confirmed the update, or `{ synced: false }` so callers can fall back cleanly.
+ */
+export async function addAppToSteamWishlist(
+  appId: number
+): Promise<{ synced: boolean; method: string }> {
+  if (!Number.isInteger(appId) || appId <= 0) {
+    return { synced: false, method: "invalid" };
+  }
+
+  try {
+    const dyn = resolveDynamicStore();
+    if (dyn) {
+      const candidates: Array<{ name: string; fn?: (...args: any[]) => any; args: any[] }> = [
+        { name: "UpdateAppWishlist", fn: dyn.UpdateAppWishlist, args: [appId, true] },
+        { name: "AddToWishlist", fn: dyn.AddToWishlist, args: [appId] },
+        { name: "SetAppWishlisted", fn: dyn.SetAppWishlisted, args: [appId, true] },
+        { name: "ModifyWishlist", fn: dyn.ModifyWishlist, args: [appId, true] },
+      ];
+      for (const cand of candidates) {
+        if (typeof cand.fn === "function") {
+          try {
+            const res = await cand.fn.apply(dyn, cand.args);
+            if (isSteamActionSuccess(res) || dyn.BIsAppWishlisted?.(appId)) {
+              dyn.m_setWishlistedApps?.add?.(appId);
+              return { synced: true, method: cand.name };
+            }
+          } catch {
+            // Try next candidate
+          }
+        }
+      }
+    }
+  } catch {
+    // Fall through to web session fallback
+  }
+
+  try {
+    const sessionId = await SteamClient?.URL?.GetWebSessionID?.();
+    if (typeof sessionId === "string" && sessionId.length > 0 && typeof fetch === "function") {
+      const body = new URLSearchParams({
+        sessionid: sessionId,
+        appid: String(appId),
+      });
+      const resp = await fetch("https://store.steampowered.com/api/addtowishlist", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8" },
+        body: body.toString(),
+      });
+      if (resp.ok) {
+        const data = await resp.json().catch(() => null);
+        if (isSteamActionSuccess(data)) {
+          resolveDynamicStore()?.m_setWishlistedApps?.add?.(appId);
+          return { synced: true, method: "web_session" };
+        }
+      }
+    }
+  } catch {
+    // Ignore CORS / offline failures
+  }
+
+  return { synced: false, method: "none" };
+}
+
+/**
+ * Best-effort sync of an ignored app to Steam's dynamicStore / web session.
+ * Callers also persist the ignore locally in the plugin DB so it always sticks.
+ */
+export async function ignoreAppInSteamClient(appId: number): Promise<boolean> {
+  if (!Number.isInteger(appId) || appId <= 0) return false;
+
+  let synced = false;
+  try {
+    const dyn = resolveDynamicStore();
+    if (dyn) {
+      const candidates: Array<{ fn?: (...args: any[]) => any; args: any[] }> = [
+        { fn: dyn.UpdateAppIgnore, args: [appId, true] },
+        { fn: dyn.SetAppIgnored, args: [appId, true] },
+        { fn: dyn.IgnoreApp, args: [appId, 0] },
+      ];
+      for (const cand of candidates) {
+        if (typeof cand.fn === "function") {
+          try {
+            const res = await cand.fn.apply(dyn, cand.args);
+            if (isSteamActionSuccess(res) || dyn.BIsAppIgnored?.(appId)) {
+              synced = true;
+              break;
+            }
+          } catch {
+            // Try next candidate
+          }
+        }
+      }
+      // Keep local client store in sync for this session regardless
+      try {
+        dyn.m_setIgnoredApps?.add?.(appId);
+        if (dyn.m_mapIgnoredApps instanceof Map) {
+          dyn.m_mapIgnoredApps.set(appId, 0);
+        }
+      } catch {
+        // Ignore read-only collections
+      }
+    }
+  } catch {
+    // Fall through
+  }
+
+  if (!synced) {
+    try {
+      const sessionId = await SteamClient?.URL?.GetWebSessionID?.();
+      if (typeof sessionId === "string" && sessionId.length > 0 && typeof fetch === "function") {
+        const body = new URLSearchParams({
+          sessionid: sessionId,
+          appid: String(appId),
+          snr: "1_5_9__",
+        });
+        const resp = await fetch("https://store.steampowered.com/recommended/ignorerecommendation/", {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8" },
+          body: body.toString(),
+        });
+        if (resp.ok) {
+          synced = true;
+        }
+      }
+    } catch {
+      // Ignore CORS / offline failures
+    }
+  }
+
+  return synced;
+}
+
 const FOCUS_SOURCE_BROWSER = 3; // EFocusSource.BROWSER: focus without triggering Steam auto-scroll
 
 function findNavNodeByElement(root: any, target: Element): any {

@@ -20,11 +20,15 @@ export const DEFAULT_FILTERS: WishlistFilters = {
 
 export interface UiStateCache {
   activeTab: BrowserTab;
+  settings: WishlistSettings | null;
   filters: WishlistFilters;
   sortMode: SortMode;
   sortCustomized: boolean;
   visibleLimit: number;
   scrollTop: number;
+  calendarScrollTop: number;
+  hotDealsScrollTop: number;
+  hotDealsLastAppId: number | null;
   games: WishlistGame[];
   country: string;
   itadConfigured: boolean;
@@ -34,8 +38,7 @@ export interface UiStateCache {
   calendarScope: "all" | "upcoming" | "recent";
   calendarDeckOnly: boolean;
   hotDealsSort: HotDealsSortMode;
-  hotDealsDeckOnly: boolean;
-  hotDealsHistoricalLowOnly: boolean;
+  hotDealsFilters: WishlistFilters;
   hotDealsItems: WishlistGame[];
   hotDealsNextOffset: number;
   hotDealsHasMore: boolean;
@@ -46,11 +49,15 @@ export interface UiStateCache {
 
 export const uiStateCache: UiStateCache = {
   activeTab: "wishlist",
+  settings: null,
   filters: { ...DEFAULT_FILTERS },
   sortMode: "discount",
   sortCustomized: false,
   visibleLimit: 30,
   scrollTop: 0,
+  calendarScrollTop: 0,
+  hotDealsScrollTop: 0,
+  hotDealsLastAppId: null,
   games: [],
   country: "US",
   itadConfigured: false,
@@ -60,8 +67,7 @@ export const uiStateCache: UiStateCache = {
   calendarScope: "all",
   calendarDeckOnly: false,
   hotDealsSort: "hot",
-  hotDealsDeckOnly: false,
-  hotDealsHistoricalLowOnly: false,
+  hotDealsFilters: { ...DEFAULT_FILTERS },
   hotDealsItems: [],
   hotDealsNextOffset: 0,
   hotDealsHasMore: false,

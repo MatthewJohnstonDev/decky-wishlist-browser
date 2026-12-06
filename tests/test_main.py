@@ -713,6 +713,21 @@ class PluginEndToEndTest(unittest.TestCase):
             self.assertEqual(len(res2["items"]), 1)
             self.assertEqual(deals_calls["count"], 1)
 
+            # Locally ignored app is persisted across clear_cache and excluded by get_hot_deals
+            ign = asyncio.run(self.plugin.ignore_app(2002))
+            self.assertTrue(ign["ok"])
+            self.assertEqual(asyncio.run(self.plugin.get_ignored_apps()), [2002])
+            asyncio.run(self.plugin.clear_cache())
+            self.assertEqual(asyncio.run(self.plugin.get_ignored_apps()), [2002])
+
+            res3 = asyncio.run(self.plugin.get_hot_deals("US", [1001], "hot", 0, 50, False))
+            self.assertEqual(res3["items"], [])
+            self.assertEqual(res3["excludedCount"], 2)
+
+            unign = asyncio.run(self.plugin.unignore_app(2002))
+            self.assertTrue(unign["ok"])
+            self.assertEqual(asyncio.run(self.plugin.get_ignored_apps()), [])
+
 
 if __name__ == "__main__":
     unittest.main()

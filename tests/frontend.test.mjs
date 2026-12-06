@@ -7,6 +7,7 @@ import {
   computeDealMetrics,
   computeLoadMoreScrollTop,
   filterAndSortWishlist,
+  filterHotDeals,
   formatHltbHours,
   formatHltbPill,
   formatPrice,
@@ -501,4 +502,60 @@ test("computeLoadMoreScrollTop keeps viewport near the first newly revealed card
 
   // Invalid geometry falls back safely to the saved scroll position.
   assert.equal(computeLoadMoreScrollTop(1200, 0, 1400, 1700), 1200);
+});
+
+test("filterHotDeals applies search, historical low, deck, price, MC, reviews, and length preserving order", () => {
+  const deals = [
+    makeGame({
+      appId: 10,
+      name: "Hot RPG",
+      priceCents: 1499,
+      discountPct: 50,
+      deckCategory: 3,
+      reviewPercent: 95,
+      reviewCount: 3000,
+      metacriticScore: 88,
+      hltb: { status: "ok", gameName: "Hot RPG", mainHours: 8, mainExtraHours: 12, completionistHours: 20, allStylesHours: 10 },
+      itad: {
+        itadId: "g-10",
+        itadUrl: "https://itad.example/10",
+        bundledCount: 0,
+        current: { shopId: 6, shopName: "Fanatical", priceAmount: 9.99, priceCents: 999, regularAmount: 29.99, regularCents: 2999, currency: "USD", cut: 67, url: "https://fanatical.example", timestamp: null, expiry: null, voucher: null },
+        lowest: { shopId: 6, shopName: "Fanatical", priceAmount: 9.99, priceCents: 999, regularAmount: 29.99, regularCents: 2999, currency: "USD", cut: 67, url: null, timestamp: null, expiry: null, voucher: null },
+      },
+    }),
+    makeGame({
+      appId: 20,
+      name: "Mid Action",
+      tags: ["Action"],
+      priceCents: 2499,
+      discountPct: 20,
+      deckCategory: 1,
+      reviewPercent: 72,
+      reviewCount: 500,
+      metacriticScore: 68,
+      hltb: { status: "ok", gameName: "Mid Action", mainHours: 32, mainExtraHours: 45, completionistHours: 70, allStylesHours: 38 },
+      itad: null,
+    }),
+  ];
+
+  const base = {
+    onSaleOnly: false,
+    historicalLowOnly: false,
+    deckVerifiedOnly: false,
+    maxPrice: 0,
+    minMetacritic: 0,
+    minReviewPercent: 0,
+    lengthFilter: "any",
+    searchQuery: "",
+  };
+
+  assert.deepEqual(filterHotDeals(deals, base).map((g) => g.appId), [10, 20]);
+  assert.deepEqual(filterHotDeals(deals, { ...base, searchQuery: "rpg" }).map((g) => g.appId), [10]);
+  assert.deepEqual(filterHotDeals(deals, { ...base, historicalLowOnly: true }).map((g) => g.appId), [10]);
+  assert.deepEqual(filterHotDeals(deals, { ...base, deckVerifiedOnly: true }).map((g) => g.appId), [10]);
+  assert.deepEqual(filterHotDeals(deals, { ...base, maxPrice: 15 }).map((g) => g.appId), [10]);
+  assert.deepEqual(filterHotDeals(deals, { ...base, minMetacritic: 80 }).map((g) => g.appId), [10]);
+  assert.deepEqual(filterHotDeals(deals, { ...base, minReviewPercent: 90 }).map((g) => g.appId), [10]);
+  assert.deepEqual(filterHotDeals(deals, { ...base, lengthFilter: "long" }).map((g) => g.appId), [20]);
 });

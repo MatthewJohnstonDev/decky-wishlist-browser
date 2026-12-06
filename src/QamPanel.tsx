@@ -143,6 +143,7 @@ export const QamPanel: React.FC = () => {
         "save_settings",
         partial
       );
+      uiStateCache.settings = saved;
       setSettings(saved);
       refreshDiagnostics();
     } catch (err) {

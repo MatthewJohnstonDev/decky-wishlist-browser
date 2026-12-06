@@ -436,6 +436,70 @@ export function filterAndSortWishlist(
   return sorted;
 }
 
+export function filterHotDeals(
+  games: WishlistGame[],
+  filters: WishlistFilters
+): WishlistGame[] {
+  const query = filters.searchQuery.trim().toLowerCase();
+  const maxCents = filters.maxPrice > 0 ? filters.maxPrice * 100 : 0;
+
+  return games.filter((game) => {
+    const deals = computeDealMetrics(game);
+
+    if (query) {
+      const haystack = `${game.name} ${game.developers.join(" ")} ${game.tags.join(" ")}`.toLowerCase();
+      if (!haystack.includes(query)) {
+        return false;
+      }
+    }
+
+    if (filters.historicalLowOnly) {
+      if (!deals.isHistoricalLow && !deals.isNearHistoricalLow) {
+        return false;
+      }
+    }
+
+    if (filters.deckVerifiedOnly) {
+      if (game.deckCategory < 2) {
+        return false;
+      }
+    }
+
+    if (maxCents > 0) {
+      if (deals.bestPriceCents === null || deals.bestPriceCents > maxCents) {
+        return false;
+      }
+    }
+
+    if (filters.minMetacritic > 0) {
+      if (
+        game.metacriticScore === null ||
+        game.metacriticScore === undefined ||
+        game.metacriticScore < filters.minMetacritic
+      ) {
+        return false;
+      }
+    }
+
+    if (filters.minReviewPercent > 0) {
+      if (
+        game.reviewCount <= 0 ||
+        game.reviewPercent === null ||
+        game.reviewPercent === undefined ||
+        game.reviewPercent < filters.minReviewPercent
+      ) {
+        return false;
+      }
+    }
+
+    if (!matchesLengthFilter(game, filters.lengthFilter)) {
+      return false;
+    }
+
+    return true;
+  });
+}
+
 export function summarizeWishlist(games: WishlistGame[]): {
   total: number;
   onSaleCount: number;

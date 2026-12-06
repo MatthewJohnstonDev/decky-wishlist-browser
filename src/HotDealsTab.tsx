@@ -1,28 +1,43 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { call } from "@decky/api";
-import { DialogButton, Focusable, NavEntryPositionPreferences, Spinner } from "@decky/ui";
-import { FaExternalLinkAlt, FaFire, FaSteam } from "react-icons/fa";
-import { ItadIcon } from "./ItadIcon";
+import { call, toaster } from "@decky/api";
 import {
+  DialogButton,
+  Dropdown,
+  Focusable,
+  NavEntryPositionPreferences,
+  showModal,
+  Spinner,
+} from "@decky/ui";
+import { FaClock, FaEyeSlash, FaFilter, FaHeart, FaSearch, FaSteam } from "react-icons/fa";
+import { ItadIcon } from "./ItadIcon";
+import { SearchModal } from "./SearchModal";
+import {
+  addAppToSteamWishlist,
   focusGamepadElement,
+  ignoreAppInSteamClient,
   isAppExcludedInClient,
   openSteamStorePage,
   readClientExcludedAppIds,
 } from "./steamClient";
 import type {
+  HltbData,
   HltbDisplayMode,
   HotDealsResponse,
   HotDealsSortMode,
+  LengthFilter,
+  WishlistFilters,
   WishlistGame,
   WishlistSettings,
 } from "./types";
-import { uiStateCache } from "./uiStateCache";
+import { createResetFilters, uiStateCache } from "./uiStateCache";
 import {
   chunkIntoRows,
   computeDealMetrics,
   computeLoadMoreScrollTop,
+  filterHotDeals,
   formatHltbPill,
   formatPrice,
+  formatPriceFilterLabel,
   formatReviewCount,
   getDeckCompatInfo,
   getMetacriticColor,
@@ -30,7 +45,27 @@ import {
 } from "./utils";
 
 const HOT_DEALS_PAGE_LIMIT = 100;
+const HLTB_BATCH_SIZE = 6;
+const MC_BATCH_SIZE = 8;
+const PRICE_CYCLE = [0, 5, 10, 15, 20, 30, 50];
+const MC_CYCLE = [0, 70, 80, 85, 90];
+const REVIEW_CYCLE = [0, 70, 80, 90, 95];
+const LENGTH_CYCLE: LengthFilter[] = ["any", "short", "medium", "long"];
+const LENGTH_LABELS: Record<LengthFilter, string> = {
+  any: "Length: Any",
+  short: "Length: <10h",
+  medium: "Length: 10–25h",
+  long: "Length: 25h+",
+};
 const DCC_IGNORE_CLASS = "dwb-dcc-ignore-modaloverlay";
+
+const SORT_OPTIONS: { data: HotDealsSortMode; label: string }[] = [
+  { data: "hot", label: "Sort: Hottest Deals" },
+  { data: "popular", label: "Sort: Most Popular" },
+  { data: "waitlisted", label: "Sort: Most Waitlisted" },
+  { data: "cut", label: "Sort: Biggest Discount" },
+  { data: "price", label: "Sort: Price (Low → High)" },
+];
 
 interface HotDealsTabProps {
   wishlistAppIds: number[];
@@ -40,16 +75,18 @@ interface HotDealsTabProps {
   cardsPerRow: number;
   refreshNonce: number;
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
-  onOpenDetails: (game: WishlistGame) => void;
+  onOpenDetails: (
+    game: WishlistGame,
+    callbacks?: {
+      onHltbLoaded?: (appId: number, hltb: HltbData) => void;
+      onMetacriticLoaded?: (
+        appId: number,
+        mc: { score: number | null; url: string | null; loaded: boolean }
+      ) => void;
+    }
+  ) => void;
+  onGameWishlisted: (game: WishlistGame) => void;
 }
-
-const SORT_CHIPS: { mode: HotDealsSortMode; label: string }[] = [
-  { mode: "hot", label: "Hottest" },
-  { mode: "popular", label: "Popular" },
-  { mode: "waitlisted", label: "Waitlisted" },
-  { mode: "cut", label: "Biggest Cut" },
-  { mode: "price", label: "Lowest Price" },
-];
 
 export const HotDealsTab: React.FC<HotDealsTabProps> = ({
   wishlistAppIds,
@@ -60,12 +97,12 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
   refreshNonce,
   scrollContainerRef,
   onOpenDetails,
+  onGameWishlisted,
 }) => {
   const [sortMode, setSortMode] = useState<HotDealsSortMode>(() => uiStateCache.hotDealsSort);
-  const [deckOnly, setDeckOnly] = useState<boolean>(() => uiStateCache.hotDealsDeckOnly);
-  const [historicalLowOnly, setHistoricalLowOnly] = useState<boolean>(
-    () => uiStateCache.hotDealsHistoricalLowOnly
-  );
+  const [filters, setFilters] = useState<WishlistFilters>(() => ({
+    ...uiStateCache.hotDealsFilters,
+  }));
   const [items, setItems] = useState<WishlistGame[]>(() => uiStateCache.hotDealsItems);
   const [nextOffset, setNextOffset] = useState<number>(() => uiStateCache.hotDealsNextOffset);
   const [hasMore, setHasMore] = useState<boolean>(() => uiStateCache.hotDealsHasMore);
@@ -76,13 +113,19 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
   const [loadingMore, setLoadingMore] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [needsItadKey, setNeedsItadKey] = useState<boolean>(false);
+  const [busyAppIds, setBusyAppIds] = useState<Set<number>>(() => new Set());
 
   const cardElementRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const cardNavRefs = useRef<Map<number, any>>(new Map());
+  const initialScrollTopRef = useRef(uiStateCache.hotDealsScrollTop);
+  const initialLastAppIdRef = useRef(uiStateCache.hotDealsLastAppId);
   const pendingLoadMoreRef = useRef<{
     prevCount: number;
     savedScrollTop: number;
   } | null>(null);
+  const pendingFocusAppIdRef = useRef<number | null>(null);
+  const hltbInflightRef = useRef<Set<number>>(new Set());
+  const mcInflightRef = useRef<Set<number>>(new Set());
   const fetchGenRef = useRef(0);
   const prevRefreshNonceRef = useRef(refreshNonce);
 
@@ -96,16 +139,8 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
         settings.itadApiKey ? "key" : "nokey",
         [...settings.itadShops].sort((a, b) => a - b),
         settings.itadDrmFilter,
-        wishlistAppIds.length,
       ]),
-    [
-      country,
-      sortMode,
-      settings.itadApiKey,
-      settings.itadShops,
-      settings.itadDrmFilter,
-      wishlistAppIds.length,
-    ]
+    [country, sortMode, settings.itadApiKey, settings.itadShops, settings.itadDrmFilter]
   );
 
   useEffect(() => {
@@ -113,12 +148,40 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
   }, [sortMode]);
 
   useEffect(() => {
-    uiStateCache.hotDealsDeckOnly = deckOnly;
-  }, [deckOnly]);
+    uiStateCache.hotDealsFilters = filters;
+  }, [filters]);
 
-  useEffect(() => {
-    uiStateCache.hotDealsHistoricalLowOnly = historicalLowOnly;
-  }, [historicalLowOnly]);
+  const mergeHltbUpdates = useCallback((updates: Record<string, HltbData>) => {
+    setItems((prev) => {
+      const next = prev.map((g) => {
+        const hit = updates[String(g.appId)];
+        return hit ? { ...g, hltb: hit } : g;
+      });
+      uiStateCache.hotDealsItems = next;
+      return next;
+    });
+  }, []);
+
+  const mergeMetacriticUpdates = useCallback(
+    (updates: Record<string, { score: number | null; url: string | null; loaded: boolean }>) => {
+      setItems((prev) => {
+        const next = prev.map((g) => {
+          const hit = updates[String(g.appId)];
+          return hit
+            ? {
+                ...g,
+                metacriticScore: hit.score,
+                metacriticUrl: hit.url,
+                metacriticLoaded: hit.loaded,
+              }
+            : g;
+        });
+        uiStateCache.hotDealsItems = next;
+        return next;
+      });
+    },
+    []
+  );
 
   const fetchDealsPage = useCallback(
     async (opts: { offset: number; append: boolean; forceRefresh: boolean }) => {
@@ -129,6 +192,8 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
         setLoading(true);
         setStatusMessage(null);
         setNeedsItadKey(false);
+        hltbInflightRef.current.clear();
+        mcInflightRef.current.clear();
       }
 
       try {
@@ -241,28 +306,191 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
     fetchDealsPage({ offset: 0, append: false, forceRefresh: force });
   }, [fetchDealsPage, requestKey, refreshNonce]);
 
-  const visibleDeals = useMemo(() => {
-    return items.filter((game) => {
-      if (isAppExcludedInClient(game.appId, wishlistIdSet)) {
-        return false;
-      }
-      if (deckOnly && game.deckCategory < 2) {
-        return false;
-      }
-      if (historicalLowOnly) {
-        const deals = computeDealMetrics(game);
-        if (!deals.isHistoricalLow && !deals.isNearHistoricalLow) {
-          return false;
-        }
-      }
-      return true;
-    });
-  }, [items, wishlistIdSet, deckOnly, historicalLowOnly]);
+  const unexcludedItems = useMemo(
+    () => items.filter((game) => !isAppExcludedInClient(game.appId, wishlistIdSet)),
+    [items, wishlistIdSet]
+  );
+
+  const visibleDeals = useMemo(
+    () => filterHotDeals(unexcludedItems, filters),
+    [unexcludedItems, filters]
+  );
 
   const rows = useMemo(
     () => chunkIntoRows(visibleDeals, cardsPerRow),
     [visibleDeals, cardsPerRow]
   );
+
+  const mcLoadedCount = useMemo(
+    () => unexcludedItems.filter((g) => g.metacriticLoaded).length,
+    [unexcludedItems]
+  );
+
+  // Restore scroll position & card focus when returning from Steam Store or switching back to Hot Deals.
+  useLayoutEffect(() => {
+    if (loading || visibleDeals.length === 0) return;
+    const savedTop = initialScrollTopRef.current;
+    const savedAppId = initialLastAppIdRef.current;
+    if (savedTop <= 0 && savedAppId === null) return;
+
+    initialScrollTopRef.current = 0;
+    initialLastAppIdRef.current = null;
+    const container = scrollContainerRef.current;
+
+    const restorePosition = () => {
+      if (savedAppId !== null) {
+        const cardEl = cardElementRefs.current.get(savedAppId) ?? null;
+        const navHandle = cardNavRefs.current.get(savedAppId) ?? null;
+        if (cardEl || navHandle) {
+          focusGamepadElement(navHandle, cardEl);
+        }
+      }
+      if (container && savedTop > 0) {
+        container.scrollTop = savedTop;
+        uiStateCache.hotDealsScrollTop = savedTop;
+      }
+    };
+
+    restorePosition();
+
+    let frame2 = 0;
+    const frame1 = window.requestAnimationFrame(() => {
+      restorePosition();
+      frame2 = window.requestAnimationFrame(() => {
+        restorePosition();
+      });
+    });
+    const timer = window.setTimeout(() => {
+      if (container && savedTop > 0 && Math.abs(container.scrollTop - savedTop) > 16) {
+        restorePosition();
+      }
+    }, 90);
+
+    return () => {
+      window.cancelAnimationFrame(frame1);
+      if (frame2) window.cancelAnimationFrame(frame2);
+      window.clearTimeout(timer);
+    };
+  }, [loading, visibleDeals.length, scrollContainerRef]);
+
+  // Polite background Metacritic fetching: visible cards first, full loaded list when MC filter is active.
+  useEffect(() => {
+    if (loading || unexcludedItems.length === 0) return;
+
+    const visibleCandidates = visibleDeals
+      .filter(
+        (g) =>
+          g.appId > 0 &&
+          !g.isComingSoon &&
+          !g.metacriticLoaded &&
+          !mcInflightRef.current.has(g.appId)
+      )
+      .map((g) => g.appId);
+
+    const fullScanCandidates =
+      filters.minMetacritic > 0
+        ? unexcludedItems
+            .filter(
+              (g) =>
+                g.appId > 0 &&
+                !g.isComingSoon &&
+                !g.metacriticLoaded &&
+                !mcInflightRef.current.has(g.appId)
+            )
+            .map((g) => g.appId)
+        : [];
+
+    const batchIds = (visibleCandidates.length > 0 ? visibleCandidates : fullScanCandidates).slice(
+      0,
+      MC_BATCH_SIZE
+    );
+    if (batchIds.length === 0) return;
+
+    let cancelled = false;
+    const gen = fetchGenRef.current;
+    for (const id of batchIds) {
+      mcInflightRef.current.add(id);
+    }
+
+    call<
+      [number[]],
+      { results: Record<string, { score: number | null; url: string | null; loaded: boolean }> }
+    >("fetch_metacritic_batch", batchIds)
+      .then((res) => {
+        if (cancelled || gen !== fetchGenRef.current) return;
+        if (res && res.results && Object.keys(res.results).length > 0) {
+          mergeMetacriticUpdates(res.results);
+        }
+      })
+      .catch(() => {
+        // Non-fatal background Metacritic error
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [visibleDeals, unexcludedItems, filters.minMetacritic, loading, mergeMetacriticUpdates]);
+
+  // Polite background HLTB fetching for visible Hot Deals cards
+  useEffect(() => {
+    if (!settings.autoFetchHltb || hltbDisplay === "off" || loading || visibleDeals.length === 0) {
+      return;
+    }
+
+    const candidates = visibleDeals
+      .filter(
+        (g) =>
+          g.appId > 0 &&
+          g.name &&
+          g.hltb === null &&
+          !g.isComingSoon &&
+          !hltbInflightRef.current.has(g.appId)
+      )
+      .slice(0, HLTB_BATCH_SIZE);
+
+    if (candidates.length === 0) return;
+
+    let cancelled = false;
+    const gen = fetchGenRef.current;
+    for (const c of candidates) {
+      hltbInflightRef.current.add(c.appId);
+    }
+
+    const payload = candidates.map((c) => ({ appId: c.appId, name: c.name }));
+    call<[{ appId: number; name: string }[]], { results: Record<string, HltbData> }>(
+      "fetch_hltb_batch",
+      payload
+    )
+      .then((res) => {
+        if (cancelled || gen !== fetchGenRef.current) return;
+        if (res && res.results && Object.keys(res.results).length > 0) {
+          mergeHltbUpdates(res.results);
+        }
+      })
+      .catch(() => {
+        // Non-fatal background HLTB error
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [visibleDeals, settings.autoFetchHltb, hltbDisplay, loading, mergeHltbUpdates]);
+
+  // Keep focus on the next remaining card after quick-wishlisting or quick-ignoring a card.
+  useLayoutEffect(() => {
+    const nextAppId = pendingFocusAppIdRef.current;
+    if (nextAppId === null) return;
+    pendingFocusAppIdRef.current = null;
+
+    const frame = window.requestAnimationFrame(() => {
+      const cardEl = cardElementRefs.current.get(nextAppId) ?? null;
+      const navHandle = cardNavRefs.current.get(nextAppId) ?? null;
+      if (cardEl || navHandle) {
+        focusGamepadElement(navHandle, cardEl);
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [visibleDeals]);
 
   // Preserve viewport and focus the first newly appended card after Load More Deals.
   useLayoutEffect(() => {
@@ -304,7 +532,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
       if (container) {
         const nextTop = getDesiredScrollTop(cardEl);
         container.scrollTop = nextTop;
-        uiStateCache.scrollTop = nextTop;
+        uiStateCache.hotDealsScrollTop = nextTop;
       }
     };
 
@@ -332,10 +560,137 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
     };
   }, [visibleDeals, scrollContainerRef]);
 
+  const removeCardAndAdvanceFocus = useCallback(
+    (appId: number) => {
+      const idx = visibleDeals.findIndex((g) => g.appId === appId);
+      if (idx >= 0) {
+        const nextNeighbor = visibleDeals[idx + 1] ?? visibleDeals[idx - 1] ?? null;
+        pendingFocusAppIdRef.current = nextNeighbor ? nextNeighbor.appId : null;
+        uiStateCache.hotDealsLastAppId = nextNeighbor ? nextNeighbor.appId : null;
+      }
+      setItems((prev) => {
+        const next = prev.filter((g) => g.appId !== appId);
+        uiStateCache.hotDealsItems = next;
+        return next;
+      });
+      setExcludedCount((prev) => {
+        const next = prev + 1;
+        uiStateCache.hotDealsExcludedCount = next;
+        return next;
+      });
+    },
+    [visibleDeals]
+  );
+
+  const handleQuickWishlist = useCallback(
+    async (game: WishlistGame) => {
+      if (busyAppIds.has(game.appId)) return;
+      uiStateCache.hotDealsLastAppId = game.appId;
+      setBusyAppIds((prev) => new Set(prev).add(game.appId));
+      try {
+        const res = await addAppToSteamWishlist(game.appId);
+        if (res.synced) {
+          removeCardAndAdvanceFocus(game.appId);
+          onGameWishlisted(game);
+          toaster.toast({
+            title: "Wishlist Browser",
+            body: `Added "${game.name}" to your Steam Wishlist.`,
+          });
+        } else {
+          toaster.toast({
+            title: "Wishlist Browser",
+            body: `Opening Steam Store to add "${game.name}" to your Wishlist.`,
+          });
+          openSteamStorePage(game.appId);
+        }
+      } finally {
+        setBusyAppIds((prev) => {
+          const next = new Set(prev);
+          next.delete(game.appId);
+          return next;
+        });
+      }
+    },
+    [busyAppIds, removeCardAndAdvanceFocus, onGameWishlisted]
+  );
+
+  const handleQuickIgnore = useCallback(
+    async (game: WishlistGame) => {
+      if (busyAppIds.has(game.appId)) return;
+      setBusyAppIds((prev) => new Set(prev).add(game.appId));
+      removeCardAndAdvanceFocus(game.appId);
+      try {
+        await Promise.allSettled([
+          call<[number], { ok: boolean }>("ignore_app", game.appId),
+          ignoreAppInSteamClient(game.appId),
+        ]);
+        toaster.toast({
+          title: "Wishlist Browser",
+          body: `Ignored "${game.name}".`,
+        });
+      } finally {
+        setBusyAppIds((prev) => {
+          const next = new Set(prev);
+          next.delete(game.appId);
+          return next;
+        });
+      }
+    },
+    [busyAppIds, removeCardAndAdvanceFocus]
+  );
+
+  const handleOpenSearch = () => {
+    showModal(
+      <SearchModal
+        initialQuery={filters.searchQuery}
+        onApply={(q) => setFilters((prev) => ({ ...prev, searchQuery: q }))}
+      />
+    );
+  };
+
+  const handleCyclePrice = () => {
+    const idx = PRICE_CYCLE.indexOf(filters.maxPrice);
+    const next = PRICE_CYCLE[(idx + 1) % PRICE_CYCLE.length];
+    setFilters((prev) => ({ ...prev, maxPrice: next }));
+  };
+
+  const handleCycleMetacritic = () => {
+    const idx = MC_CYCLE.indexOf(filters.minMetacritic);
+    const next = MC_CYCLE[(idx + 1) % MC_CYCLE.length];
+    setFilters((prev) => ({ ...prev, minMetacritic: next }));
+  };
+
+  const handleCycleReviews = () => {
+    const idx = REVIEW_CYCLE.indexOf(filters.minReviewPercent);
+    const next = REVIEW_CYCLE[(idx + 1) % REVIEW_CYCLE.length];
+    setFilters((prev) => ({ ...prev, minReviewPercent: next }));
+  };
+
+  const handleCycleLength = () => {
+    const idx = LENGTH_CYCLE.indexOf(filters.lengthFilter);
+    const next = LENGTH_CYCLE[(idx + 1) % LENGTH_CYCLE.length];
+    setFilters((prev) => ({ ...prev, lengthFilter: next }));
+  };
+
+  const hasActiveFilters =
+    filters.historicalLowOnly ||
+    filters.deckVerifiedOnly ||
+    filters.maxPrice > 0 ||
+    filters.minMetacritic > 0 ||
+    filters.minReviewPercent > 0 ||
+    filters.lengthFilter !== "any" ||
+    filters.searchQuery.trim().length > 0;
+
+  const resetFilters = () => {
+    uiStateCache.hotDealsScrollTop = 0;
+    uiStateCache.hotDealsLastAppId = null;
+    setFilters(createResetFilters());
+  };
+
   const handleLoadMoreDeals = () => {
     if (loadingMore || !hasMore) return;
     const container = scrollContainerRef.current;
-    const savedScrollTop = container ? container.scrollTop : uiStateCache.scrollTop;
+    const savedScrollTop = container ? container.scrollTop : uiStateCache.hotDealsScrollTop;
     pendingLoadMoreRef.current = {
       prevCount: visibleDeals.length,
       savedScrollTop,
@@ -353,73 +708,158 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
       navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
       style={{ display: "flex", flexDirection: "column", gap: "16px" }}
     >
-      {/* Toolbar */}
+      {/* Filter & Sort Toolbar (matches WishlistPage layout) */}
       <Focusable
-        flow-children="row"
+        flow-children="column"
         navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
         style={{
           display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          flexWrap: "wrap",
+          flexDirection: "column",
           gap: "10px",
           backgroundColor: "rgba(0,0,0,0.26)",
           borderRadius: "10px",
-          padding: "10px 14px",
+          padding: "12px 14px",
           border: "1px solid rgba(255,255,255,0.06)",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
-          <span
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "6px",
-              fontSize: "13.5px",
-              fontWeight: 700,
-              marginRight: "4px",
-            }}
-          >
-            <FaFire color="#ff9838" size={13} /> ITAD Hot Deals
-          </span>
-
-          {SORT_CHIPS.map((chip) => (
+        {/* Row 1: Search, Sort Dropdown, Clear Filters & Count */}
+        <Focusable
+          flow-children="row"
+          navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "10px",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
             <Focusable
-              key={chip.mode}
-              className={`dwb-chip ${sortMode === chip.mode ? "dwb-chip-active" : ""}`}
+              className={`dwb-chip ${filters.searchQuery ? "dwb-chip-active" : ""}`}
               focusClassName="dwb-focused"
-              onActivate={() => setSortMode(chip.mode)}
-              onClick={() => setSortMode(chip.mode)}
+              onActivate={handleOpenSearch}
+              onClick={handleOpenSearch}
             >
-              {chip.label}
+              <FaSearch size={11} />{" "}
+              {filters.searchQuery ? `"${filters.searchQuery}"` : "Search"}
             </Focusable>
-          ))}
 
+            <div style={{ minWidth: "255px", flexShrink: 0 }}>
+              <Dropdown
+                rgOptions={SORT_OPTIONS}
+                selectedOption={sortMode}
+                onChange={(opt) => {
+                  if (opt?.data && opt.data !== sortMode) {
+                    uiStateCache.hotDealsScrollTop = 0;
+                    uiStateCache.hotDealsLastAppId = null;
+                    setSortMode(opt.data as HotDealsSortMode);
+                  }
+                }}
+              />
+            </div>
+
+            {hasActiveFilters && (
+              <Focusable
+                className="dwb-chip"
+                focusClassName="dwb-focused"
+                onActivate={resetFilters}
+                onClick={resetFilters}
+              >
+                <FaFilter size={11} /> Clear Filters
+              </Focusable>
+            )}
+          </div>
+
+          {!loading && !needsItadKey && (
+            <span style={{ fontSize: "12px", color: "#9eb4c8", whiteSpace: "nowrap" }}>
+              Showing {visibleDeals.length} of {unexcludedItems.length}
+              {excludedCount > 0 ? ` · ${excludedCount} hidden` : ""}
+              {filters.minMetacritic > 0 && mcLoadedCount < unexcludedItems.length
+                ? ` · Scanning MC ${mcLoadedCount}/${unexcludedItems.length}`
+                : ""}
+              {" · X: Wishlist · Y: Ignore"}
+            </span>
+          )}
+        </Focusable>
+
+        {/* Row 2: Quick Filters */}
+        <Focusable
+          flow-children="row"
+          navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+          style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}
+        >
           <Focusable
-            className={`dwb-chip ${historicalLowOnly ? "dwb-chip-active" : ""}`}
+            className={`dwb-chip ${filters.historicalLowOnly ? "dwb-chip-active" : ""}`}
             focusClassName="dwb-focused"
-            onActivate={() => setHistoricalLowOnly((prev) => !prev)}
-            onClick={() => setHistoricalLowOnly((prev) => !prev)}
+            onActivate={() =>
+              setFilters((p) => ({ ...p, historicalLowOnly: !p.historicalLowOnly }))
+            }
+            onClick={() =>
+              setFilters((p) => ({ ...p, historicalLowOnly: !p.historicalLowOnly }))
+            }
           >
             ★ Historical Low
           </Focusable>
 
           <Focusable
-            className={`dwb-chip ${deckOnly ? "dwb-chip-active" : ""}`}
+            className={`dwb-chip ${filters.deckVerifiedOnly ? "dwb-chip-active" : ""}`}
             focusClassName="dwb-focused"
-            onActivate={() => setDeckOnly((prev) => !prev)}
-            onClick={() => setDeckOnly((prev) => !prev)}
+            onActivate={() =>
+              setFilters((p) => ({ ...p, deckVerifiedOnly: !p.deckVerifiedOnly }))
+            }
+            onClick={() =>
+              setFilters((p) => ({ ...p, deckVerifiedOnly: !p.deckVerifiedOnly }))
+            }
           >
             Deck Verified+
           </Focusable>
-        </div>
+        </Focusable>
 
-        {!loading && !needsItadKey && (
-          <span style={{ fontSize: "12px", color: "#9eb4c8", whiteSpace: "nowrap" }}>
-            {visibleDeals.length} deal{visibleDeals.length === 1 ? "" : "s"}
-            {excludedCount > 0 ? ` · ${excludedCount} owned/ignored/wishlisted hidden` : ""}
-          </span>
-        )}
+        {/* Row 3: Price, Quality & Length */}
+        <Focusable
+          flow-children="row"
+          navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+          style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}
+        >
+          <Focusable
+            className={`dwb-chip ${filters.maxPrice > 0 ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={handleCyclePrice}
+            onClick={handleCyclePrice}
+          >
+            {formatPriceFilterLabel(filters.maxPrice, country)}
+          </Focusable>
+
+          <Focusable
+            className={`dwb-chip ${filters.minMetacritic > 0 ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={handleCycleMetacritic}
+            onClick={handleCycleMetacritic}
+          >
+            {filters.minMetacritic > 0 ? `MC ${filters.minMetacritic}+` : "MC: Any"}
+          </Focusable>
+
+          <Focusable
+            className={`dwb-chip ${filters.minReviewPercent > 0 ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={handleCycleReviews}
+            onClick={handleCycleReviews}
+          >
+            {filters.minReviewPercent > 0
+              ? `Reviews ${filters.minReviewPercent}%+`
+              : "Reviews: Any"}
+          </Focusable>
+
+          <Focusable
+            className={`dwb-chip ${filters.lengthFilter !== "any" ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={handleCycleLength}
+            onClick={handleCycleLength}
+          >
+            <FaClock size={11} /> {LENGTH_LABELS[filters.lengthFilter]}
+          </Focusable>
+        </Focusable>
       </Focusable>
 
       {loading ? (
@@ -475,9 +915,23 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
             color: "#c6d4df",
           }}
         >
-          No hot deals match the current filters after hiding owned, ignored, and wishlisted games.
-          {hasMore && (
-            <div style={{ marginTop: "14px" }}>
+          <div style={{ fontSize: "16px", fontWeight: 700, marginBottom: "8px", color: "#ffffff" }}>
+            No hot deals match the current filters
+          </div>
+          <div style={{ fontSize: "13px", color: "#8f98a0", marginBottom: "16px" }}>
+            {unexcludedItems.length} hot deals loaded (owned, ignored, and wishlisted games are
+            hidden).
+          </div>
+          <Focusable
+            flow-children="horizontal"
+            style={{ display: "inline-flex", gap: "10px", justifyContent: "center" }}
+          >
+            {hasActiveFilters && (
+              <DialogButton onClick={resetFilters} style={{ width: "auto", padding: "8px 18px" }}>
+                Reset Filters
+              </DialogButton>
+            )}
+            {hasMore && (
               <DialogButton
                 onClick={handleLoadMoreDeals}
                 disabled={loadingMore}
@@ -485,8 +939,8 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
               >
                 {loadingMore ? "Loading..." : "Load More Deals"}
               </DialogButton>
-            </div>
-          )}
+            )}
+          </Focusable>
         </div>
       ) : (
         <>
@@ -532,6 +986,17 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
                 );
                 const lowest = game.itad?.lowest;
 
+                const openCardDetails = () => {
+                  uiStateCache.hotDealsLastAppId = game.appId;
+                  if (scrollContainerRef.current) {
+                    uiStateCache.hotDealsScrollTop = scrollContainerRef.current.scrollTop;
+                  }
+                  onOpenDetails(game, {
+                    onHltbLoaded: (aid, hltb) => mergeHltbUpdates({ [String(aid)]: hltb }),
+                    onMetacriticLoaded: (aid, mc) => mergeMetacriticUpdates({ [String(aid)]: mc }),
+                  });
+                };
+
                 return (
                   <Focusable
                     key={game.appId}
@@ -541,11 +1006,16 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
                     }}
                     className={`dwb-card ${DCC_IGNORE_CLASS}`}
                     focusClassName="dwb-focused"
+                    onGamepadFocus={() => {
+                      uiStateCache.hotDealsLastAppId = game.appId;
+                    }}
                     onOKActionDescription="Deals & Details"
-                    onSecondaryActionDescription="Open Steam Store"
-                    onSecondaryButton={() => openSteamStorePage(game.appId)}
-                    onActivate={() => onOpenDetails(game)}
-                    onClick={() => onOpenDetails(game)}
+                    onSecondaryActionDescription="Wishlist"
+                    onSecondaryButton={() => void handleQuickWishlist(game)}
+                    onOptionsActionDescription="Ignore"
+                    onOptionsButton={() => void handleQuickIgnore(game)}
+                    onActivate={openCardDetails}
+                    onClick={openCardDetails}
                     {...({
                       "data-dcc-ignore": "true",
                       navRef: (handle: any) => {
@@ -757,7 +1227,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
                         </div>
                       </div>
 
-                      {/* Footer Metadata */}
+                      {/* Footer Metadata + Quick Wishlist & Ignore */}
                       <div
                         style={{
                           display: "flex",
@@ -822,16 +1292,54 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
                               ⏱ {hltbText}
                             </span>
                           )}
-                          <span
+                          <button
+                            type="button"
+                            tabIndex={-1}
                             onClick={(e) => {
                               e.stopPropagation();
-                              openSteamStorePage(game.appId);
+                              void handleQuickWishlist(game);
                             }}
-                            style={{ color: "#8f98a0", display: "inline-flex", flexShrink: 0 }}
-                            title="Steam Store"
+                            title="Add to Steam Wishlist (X)"
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              padding: "3px 5px",
+                              borderRadius: "4px",
+                              border: "1px solid rgba(102, 192, 244, 0.35)",
+                              backgroundColor: "rgba(102, 192, 244, 0.12)",
+                              color: "#66c0f4",
+                              cursor: "pointer",
+                              lineHeight: 1,
+                              flexShrink: 0,
+                            }}
                           >
-                            <FaExternalLinkAlt size={10} />
-                          </span>
+                            <FaHeart size={10} />
+                          </button>
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleQuickIgnore(game);
+                            }}
+                            title="Ignore / Hide (Y)"
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              padding: "3px 5px",
+                              borderRadius: "4px",
+                              border: "1px solid rgba(255, 255, 255, 0.16)",
+                              backgroundColor: "rgba(255, 255, 255, 0.06)",
+                              color: "#9eb4c8",
+                              cursor: "pointer",
+                              lineHeight: 1,
+                              flexShrink: 0,
+                            }}
+                          >
+                            <FaEyeSlash size={10} />
+                          </button>
                         </div>
                       </div>
                     </div>

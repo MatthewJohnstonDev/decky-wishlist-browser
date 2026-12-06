@@ -900,6 +900,14 @@ class Plugin:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS ignored_apps (
+                    app_id INTEGER PRIMARY KEY,
+                    ignored_at REAL NOT NULL
+                )
+                """
+            )
             conn.commit()
             self._db_conn = conn
 
@@ -2022,6 +2030,8 @@ class Plugin:
                 aid = _to_int(raw_id)
                 if aid and aid > 0:
                     excluded_set.add(aid)
+        local_ignored = await asyncio.to_thread(self._read_ignored_app_ids_sync)
+        excluded_set.update(local_ignored)
 
         req_payload = build_itad_hot_deals_request(
             country=effective_country,
@@ -2245,6 +2255,45 @@ class Plugin:
             "fetchedAt": time.time(),
             "message": None,
         }
+
+    def _read_ignored_app_ids_sync(self) -> set[int]:
+        out: set[int] = set()
+        with self._db_lock:
+            if self._db_conn is None:
+                return out
+            rows = self._db_conn.execute("SELECT app_id FROM ignored_apps").fetchall()
+            for (aid,) in rows:
+                parsed = _to_int(aid)
+                if parsed and parsed > 0:
+                    out.add(parsed)
+        return out
+
+    async def ignore_app(self, app_id: int) -> Dict[str, Any]:
+        aid = _to_int(app_id, 0) or 0
+        if aid <= 0:
+            return {"ok": False, "appId": aid}
+        with self._db_lock:
+            if self._db_conn is not None:
+                self._db_conn.execute(
+                    "INSERT OR REPLACE INTO ignored_apps (app_id, ignored_at) VALUES (?, ?)",
+                    (aid, time.time()),
+                )
+                self._db_conn.commit()
+        return {"ok": True, "appId": aid}
+
+    async def unignore_app(self, app_id: int) -> Dict[str, Any]:
+        aid = _to_int(app_id, 0) or 0
+        if aid <= 0:
+            return {"ok": False, "appId": aid}
+        with self._db_lock:
+            if self._db_conn is not None:
+                self._db_conn.execute("DELETE FROM ignored_apps WHERE app_id = ?", (aid,))
+                self._db_conn.commit()
+        return {"ok": True, "appId": aid}
+
+    async def get_ignored_apps(self) -> List[int]:
+        ids = await asyncio.to_thread(self._read_ignored_app_ids_sync)
+        return sorted(ids)
 
     async def get_itad_shops(self, country: str = "US") -> List[Dict[str, Any]]:
         effective_country = normalize_country(country, fallback="US")
