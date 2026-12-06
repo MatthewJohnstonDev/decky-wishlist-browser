@@ -12,9 +12,12 @@ export type SortMode =
   | "metacritic"
   | "hltb_asc"
   | "date_added"
-  | "release_date";
+  | "release_date"
+  | "release_date_asc";
 
 export type LengthFilter = "any" | "short" | "medium" | "long";
+
+export type ReleaseDateFilter = "any" | "30d" | "90d" | "1y" | "older";
 
 export type FamilyLibraryFilter = "all" | "hide_family" | "only_family";
 
@@ -139,6 +142,7 @@ export interface WishlistFilters {
   minMetacritic: number;
   minReviewPercent: number;
   lengthFilter: LengthFilter;
+  releaseDateFilter?: ReleaseDateFilter;
   familyFilter?: FamilyLibraryFilter;
   searchQuery: string;
 }
@@ -212,6 +216,6 @@ export interface HotDealsResponse {
 export interface CalendarSection {
   key: string;
   title: string;
-  kind: "recent" | "month" | "tba";
+  kind: "month" | "tba";
   items: WishlistGame[];
 }

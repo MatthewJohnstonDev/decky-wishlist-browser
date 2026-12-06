@@ -50,8 +50,9 @@ const DEFAULT_SORT_OPTIONS: { data: SortMode; label: string }[] = [
   { data: "reviews", label: "Highest Rated" },
   { data: "metacritic", label: "Highest Metacritic" },
   { data: "hltb_asc", label: "Shortest to Beat (HLTB)" },
+  { data: "release_date", label: "Release Date (Newest)" },
+  { data: "release_date_asc", label: "Release Date (Oldest)" },
   { data: "date_added", label: "Recently Added" },
-  { data: "release_date", label: "Release Date" },
 ];
 
 const HLTB_OPTIONS: { data: HltbDisplayMode; label: string }[] = [

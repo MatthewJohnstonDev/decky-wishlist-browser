@@ -17,10 +17,12 @@ import {
   formatHltbPill,
   formatPrice,
   formatPriceFilterLabel,
+  formatReleaseDateShort,
   formatShortPriceLimit,
   getActiveFilterTags,
   getDeckCompatInfo,
   getMetacriticColor,
+  matchesReleaseDateFilter,
   steamId64ToAccountId,
   summarizeWishlist,
 } from "../src/utils.ts";
@@ -462,7 +464,6 @@ test("groupWishlistCalendar and formatCalendarDate group releases chronologicall
   assert.deepEqual(
     calendar.map((s) => ({ key: s.key, ids: s.items.map((g) => g.appId) })),
     [
-      { key: "recent", ids: [1] },
       { key: "2026-12", ids: [4] },
       { key: "2027-01", ids: [3] },
       { key: "tba", ids: [5] },
@@ -721,4 +722,80 @@ test("formatShortPriceLimit, getActiveFilterTags, countActiveModalFilters, and c
 
   const afterClearLength = clearSingleFilter(wishlistActive, "lengthFilter");
   assert.equal(afterClearLength.lengthFilter, "any");
+
+  const withRelease = { ...empty, releaseDateFilter: "30d" };
+  assert.equal(countActiveModalFilters(withRelease, { mode: "wishlist" }), 1);
+  assert.deepEqual(getActiveFilterTags(withRelease, { mode: "wishlist", country: "US" }), [
+    { key: "releaseDateFilter", label: "Released: Last 30d" },
+  ]);
+  assert.equal(clearSingleFilter(withRelease, "releaseDateFilter").releaseDateFilter, "any");
+});
+
+test("formatReleaseDateShort, releaseDateFilter, and release_date / release_date_asc sorts work", () => {
+  const now = Date.UTC(2026, 10, 15, 0, 0, 0) / 1000; // Nov 15, 2026
+  const daysAgo = (d) => now - d * 86400;
+
+  assert.equal(formatReleaseDateShort(Date.UTC(2024, 10, 14) / 1000), "Nov 2024");
+  assert.equal(formatReleaseDateShort(null, "Q2 2027"), "Q2 2027");
+  assert.equal(formatReleaseDateShort(null, null), null);
+
+  const games = [
+    makeGame({ appId: 1, name: "Brand New", releaseDate: daysAgo(10), wishlistOrder: 0 }),
+    makeGame({ appId: 2, name: "Two Months Ago", releaseDate: daysAgo(60), wishlistOrder: 1 }),
+    makeGame({ appId: 3, name: "Six Months Ago", releaseDate: daysAgo(200), wishlistOrder: 2 }),
+    makeGame({ appId: 4, name: "Classic", releaseDate: daysAgo(600), wishlistOrder: 3 }),
+    makeGame({ appId: 5, name: "No Date", releaseDate: null, wishlistOrder: 4 }),
+  ];
+
+  const base = {
+    onSaleOnly: false,
+    historicalLowOnly: false,
+    deckVerifiedOnly: false,
+    maxPrice: 0,
+    minMetacritic: 0,
+    minReviewPercent: 0,
+    lengthFilter: "any",
+    releaseDateFilter: "any",
+    familyFilter: "all",
+    searchQuery: "",
+  };
+
+  assert.equal(matchesReleaseDateFilter(games[0], "30d", now), true);
+  assert.equal(matchesReleaseDateFilter(games[1], "30d", now), false);
+
+  assert.deepEqual(
+    filterAndSortWishlist(games, { ...base, releaseDateFilter: "30d" }, "priority", now).map(
+      (g) => g.appId
+    ),
+    [1]
+  );
+  assert.deepEqual(
+    filterAndSortWishlist(games, { ...base, releaseDateFilter: "90d" }, "priority", now).map(
+      (g) => g.appId
+    ),
+    [1, 2]
+  );
+  assert.deepEqual(
+    filterAndSortWishlist(games, { ...base, releaseDateFilter: "1y" }, "priority", now).map(
+      (g) => g.appId
+    ),
+    [1, 2, 3]
+  );
+  assert.deepEqual(
+    filterAndSortWishlist(games, { ...base, releaseDateFilter: "older" }, "priority", now).map(
+      (g) => g.appId
+    ),
+    [4]
+  );
+
+  // Newest first puts known dates newest->oldest, undated last
+  assert.deepEqual(
+    filterAndSortWishlist(games, base, "release_date", now).map((g) => g.appId),
+    [1, 2, 3, 4, 5]
+  );
+  // Oldest first puts known dates oldest->newest, undated last
+  assert.deepEqual(
+    filterAndSortWishlist(games, base, "release_date_asc", now).map((g) => g.appId),
+    [4, 3, 2, 1, 5]
+  );
 });

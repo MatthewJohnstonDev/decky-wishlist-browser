@@ -4,6 +4,7 @@ import type {
   HltbData,
   HltbDisplayMode,
   LengthFilter,
+  ReleaseDateFilter,
   SortMode,
   WishlistFilters,
   WishlistGame,
@@ -277,6 +278,35 @@ export function isUnreleasedGame(
     (releaseDate !== null && Number.isFinite(releaseDate) && releaseDate > nowEpochSec);
 }
 
+export function matchesReleaseDateFilter(
+  game: WishlistGame,
+  releaseDateFilter: ReleaseDateFilter | undefined,
+  nowEpochSec = Date.now() / 1000
+): boolean {
+  const mode = releaseDateFilter ?? "any";
+  if (mode === "any") {
+    return true;
+  }
+  const rd = game.releaseDate;
+  if (typeof rd !== "number" || !Number.isFinite(rd) || rd <= 0) {
+    return false;
+  }
+  const ageSec = nowEpochSec - rd;
+  if (mode === "30d") {
+    return ageSec >= 0 && ageSec <= 30 * 86400;
+  }
+  if (mode === "90d") {
+    return ageSec >= 0 && ageSec <= 90 * 86400;
+  }
+  if (mode === "1y") {
+    return ageSec >= 0 && ageSec <= 365 * 86400;
+  }
+  if (mode === "older") {
+    return ageSec > 365 * 86400;
+  }
+  return true;
+}
+
 export function filterAndSortWishlist(
   games: WishlistGame[],
   filters: WishlistFilters,
@@ -348,6 +378,10 @@ export function filterAndSortWishlist(
     }
 
     if (!matchesLengthFilter(game, filters.lengthFilter)) {
+      return false;
+    }
+
+    if (!matchesReleaseDateFilter(game, filters.releaseDateFilter, nowEpochSec)) {
       return false;
     }
 
@@ -445,6 +479,13 @@ export function filterAndSortWishlist(
       return a.wishlistOrder - b.wishlistOrder;
     }
 
+    if (sortMode === "release_date_asc") {
+      const rA = a.releaseDate && a.releaseDate > 0 ? a.releaseDate : Number.MAX_SAFE_INTEGER;
+      const rB = b.releaseDate && b.releaseDate > 0 ? b.releaseDate : Number.MAX_SAFE_INTEGER;
+      if (rA !== rB) return rA - rB;
+      return a.wishlistOrder - b.wishlistOrder;
+    }
+
     // Default: "priority" (wishlist priority > 0 first, then original wishlist order)
     const prioA = a.priority > 0 ? a.priority : Number.MAX_SAFE_INTEGER;
     const prioB = b.priority > 0 ? b.priority : Number.MAX_SAFE_INTEGER;
@@ -457,7 +498,8 @@ export function filterAndSortWishlist(
 
 export function filterHotDeals(
   games: WishlistGame[],
-  filters: WishlistFilters
+  filters: WishlistFilters,
+  nowEpochSec = Date.now() / 1000
 ): WishlistGame[] {
   const query = filters.searchQuery.trim().toLowerCase();
   const maxCents = filters.maxPrice > 0 ? filters.maxPrice * 100 : 0;
@@ -512,6 +554,10 @@ export function filterHotDeals(
     }
 
     if (!matchesLengthFilter(game, filters.lengthFilter)) {
+      return false;
+    }
+
+    if (!matchesReleaseDateFilter(game, filters.releaseDateFilter, nowEpochSec)) {
       return false;
     }
 
@@ -843,6 +889,24 @@ export function formatCalendarDate(
   return "TBA";
 }
 
+export function formatReleaseDateShort(
+  epochSec: number | null | undefined,
+  releaseText?: string | null
+): string | null {
+  if (typeof epochSec === "number" && Number.isFinite(epochSec) && epochSec > 0) {
+    const dt = new Date(epochSec * 1000);
+    if (!Number.isNaN(dt.getTime())) {
+      const m = UTC_SHORT_MONTHS[dt.getUTCMonth()];
+      const y = dt.getUTCFullYear();
+      return `${m} ${y}`;
+    }
+  }
+  if (releaseText && releaseText.trim()) {
+    return releaseText.trim();
+  }
+  return null;
+}
+
 export function groupWishlistCalendar(
   games: WishlistGame[],
   nowEpochSec?: number
@@ -851,21 +915,18 @@ export function groupWishlistCalendar(
     typeof nowEpochSec === "number" && Number.isFinite(nowEpochSec)
       ? nowEpochSec
       : Date.now() / 1000;
-  const thirtyDaysAgo = now - 30 * 86400;
 
-  const recent: WishlistGame[] = [];
   const monthMap = new Map<string, { title: string; items: WishlistGame[] }>();
   const tba: WishlistGame[] = [];
 
   for (const game of games) {
+    if (!isUnreleasedGame(game, now)) {
+      continue;
+    }
     const rd = game.releaseDate;
     const hasDate = typeof rd === "number" && Number.isFinite(rd) && rd > 0;
 
-    if (!isUnreleasedGame(game, now)) {
-      if (hasDate && rd >= thirtyDaysAgo) {
-        recent.push(game);
-      }
-    } else if (hasDate && rd > now) {
+    if (hasDate && rd > now) {
       const dt = new Date(rd * 1000);
       const year = dt.getUTCFullYear();
       const monthIdx = dt.getUTCMonth();
@@ -884,18 +945,7 @@ export function groupWishlistCalendar(
     }
   }
 
-  recent.sort((a, b) => (b.releaseDate ?? 0) - (a.releaseDate ?? 0) || a.name.localeCompare(b.name));
-
   const sections: CalendarSection[] = [];
-
-  if (recent.length > 0) {
-    sections.push({
-      key: "recent",
-      title: "Recently Released (Last 30 Days)",
-      kind: "recent",
-      items: recent,
-    });
-  }
 
   const sortedMonthKeys = Array.from(monthMap.keys()).sort();
   for (const key of sortedMonthKeys) {
@@ -938,7 +988,8 @@ export type ActiveFilterKey =
   | "maxPrice"
   | "minMetacritic"
   | "minReviewPercent"
-  | "lengthFilter";
+  | "lengthFilter"
+  | "releaseDateFilter";
 
 export interface ActiveFilterTag {
   key: ActiveFilterKey;
@@ -950,6 +1001,14 @@ const LENGTH_TAG_LABELS: Record<LengthFilter, string> = {
   short: "<10h",
   medium: "10–25h",
   long: "25h+",
+};
+
+const RELEASE_DATE_TAG_LABELS: Record<ReleaseDateFilter, string> = {
+  any: "Any",
+  "30d": "Released: Last 30d",
+  "90d": "Released: Last 90d",
+  "1y": "Released: Last Year",
+  older: "Released: 1+ Year Old",
 };
 
 export function getActiveFilterTags(
@@ -993,6 +1052,10 @@ export function getActiveFilterTags(
   if (filters.lengthFilter !== "any") {
     tags.push({ key: "lengthFilter", label: `Length ${LENGTH_TAG_LABELS[filters.lengthFilter]}` });
   }
+  const releaseFilter = filters.releaseDateFilter ?? "any";
+  if (releaseFilter !== "any") {
+    tags.push({ key: "releaseDateFilter", label: RELEASE_DATE_TAG_LABELS[releaseFilter] });
+  }
 
   return tags;
 }
@@ -1028,6 +1091,8 @@ export function clearSingleFilter(
       return { ...filters, minReviewPercent: 0 };
     case "lengthFilter":
       return { ...filters, lengthFilter: "any" };
+    case "releaseDateFilter":
+      return { ...filters, releaseDateFilter: "any" };
     default:
       return filters;
   }

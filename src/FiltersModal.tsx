@@ -8,10 +8,11 @@ import {
   ModalRoot,
   NavEntryPositionPreferences,
 } from "@decky/ui";
-import { FaCheck, FaClock, FaFilter, FaTag, FaUndo, FaUsers } from "react-icons/fa";
+import { FaCalendarAlt, FaCheck, FaClock, FaFilter, FaTag, FaUndo, FaUsers } from "react-icons/fa";
 import type {
   FamilyLibraryFilter,
   LengthFilter,
+  ReleaseDateFilter,
   WishlistFilters,
   WishlistGame,
 } from "./types";
@@ -31,10 +32,17 @@ const LENGTH_OPTIONS: { value: LengthFilter; label: string }[] = [
   { value: "medium", label: "10–25h" },
   { value: "long", label: "25h+" },
 ];
+const RELEASE_DATE_OPTIONS: { value: ReleaseDateFilter; label: string }[] = [
+  { value: "any", label: "Any" },
+  { value: "30d", label: "Last 30 Days" },
+  { value: "90d", label: "Last 90 Days" },
+  { value: "1y", label: "Last Year" },
+  { value: "older", label: "1+ Year Old" },
+];
 const FAMILY_OPTIONS: { value: FamilyLibraryFilter; label: string }[] = [
-  { value: "all", label: "All Games" },
-  { value: "hide_family", label: "Hide In Family" },
-  { value: "only_family", label: "In Family Only" },
+  { value: "all", label: "All" },
+  { value: "hide_family", label: "Hide Family" },
+  { value: "only_family", label: "In Family" },
 ];
 
 const FILTERS_MODAL_CSS = `
@@ -181,7 +189,7 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
       initialIncludeFamilyGames && !draftIncludeFamily
         ? gamesForCount.filter((g) => (g.familyCopies ?? 0) === 0)
         : gamesForCount;
-    return filterHotDeals(base, draft).length;
+    return filterHotDeals(base, draft, nowEpochSec).length;
   }, [
     gamesForCount,
     willReloadForFamily,
@@ -201,6 +209,7 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
       minMetacritic: 0,
       minReviewPercent: 0,
       lengthFilter: "any",
+      releaseDateFilter: "any",
       familyFilter: "all",
       searchQuery: prev.searchQuery,
     }));
@@ -213,6 +222,7 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
   };
 
   const activeFamilyFilter: FamilyLibraryFilter = draft.familyFilter ?? "all";
+  const activeReleaseFilter: ReleaseDateFilter = draft.releaseDateFilter ?? "any";
   const showWishlistFamilyRow =
     mode === "wishlist" && (showFamilyOption || activeFamilyFilter !== "all");
   const showDiscoverFamilyToggle =
@@ -381,75 +391,25 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
               </Focusable>
             </div>
 
-            {/* Min Metacritic */}
-            <div>
-              <SectionLabel>Minimum Metacritic Score</SectionLabel>
-              <Focusable
-                flow-children="row"
-                navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-                style={{ display: "flex", flexWrap: "wrap", gap: "7px" }}
-              >
-                {MC_OPTIONS.map((score) => {
-                  const selected = draft.minMetacritic === score;
-                  return (
-                    <Focusable
-                      key={score}
-                      className={`dwb-filter-pill ${selected ? "dwb-filter-pill-active" : ""}`}
-                      focusClassName="dwb-focused"
-                      onActivate={() => setDraft((p) => ({ ...p, minMetacritic: score }))}
-                      onClick={() => setDraft((p) => ({ ...p, minMetacritic: score }))}
-                    >
-                      {score === 0 ? "Any" : `${score}+`}
-                    </Focusable>
-                  );
-                })}
-              </Focusable>
-            </div>
-
-            {/* Min Steam Reviews */}
-            <div>
-              <SectionLabel>Minimum Steam Reviews</SectionLabel>
-              <Focusable
-                flow-children="row"
-                navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-                style={{ display: "flex", flexWrap: "wrap", gap: "7px" }}
-              >
-                {REVIEW_OPTIONS.map((pct) => {
-                  const selected = draft.minReviewPercent === pct;
-                  return (
-                    <Focusable
-                      key={pct}
-                      className={`dwb-filter-pill ${selected ? "dwb-filter-pill-active" : ""}`}
-                      focusClassName="dwb-focused"
-                      onActivate={() => setDraft((p) => ({ ...p, minReviewPercent: pct }))}
-                      onClick={() => setDraft((p) => ({ ...p, minReviewPercent: pct }))}
-                    >
-                      {pct === 0 ? "Any" : `${pct}%+`}
-                    </Focusable>
-                  );
-                })}
-              </Focusable>
-            </div>
-
-            {/* Game Length */}
+            {/* Release Date */}
             <div>
               <SectionLabel>
-                <FaClock size={10} /> Game Length (HLTB)
+                <FaCalendarAlt size={10} /> Release Date
               </SectionLabel>
               <Focusable
                 flow-children="row"
                 navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-                style={{ display: "flex", flexWrap: "wrap", gap: "7px" }}
+                style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}
               >
-                {LENGTH_OPTIONS.map((opt) => {
-                  const selected = draft.lengthFilter === opt.value;
+                {RELEASE_DATE_OPTIONS.map((opt) => {
+                  const selected = activeReleaseFilter === opt.value;
                   return (
                     <Focusable
                       key={opt.value}
                       className={`dwb-filter-pill ${selected ? "dwb-filter-pill-active" : ""}`}
                       focusClassName="dwb-focused"
-                      onActivate={() => setDraft((p) => ({ ...p, lengthFilter: opt.value }))}
-                      onClick={() => setDraft((p) => ({ ...p, lengthFilter: opt.value }))}
+                      onActivate={() => setDraft((p) => ({ ...p, releaseDateFilter: opt.value }))}
+                      onClick={() => setDraft((p) => ({ ...p, releaseDateFilter: opt.value }))}
                     >
                       {opt.label}
                     </Focusable>
@@ -458,26 +418,89 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
               </Focusable>
             </div>
 
-            {/* Steam Family (Wishlist only) */}
-            {showWishlistFamilyRow && (
+            {/* Min Metacritic & Min Steam Reviews (2-column compact row) */}
+            <Focusable
+              flow-children="row"
+              navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+              style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "14px" }}
+            >
+              <div>
+                <SectionLabel>Min Metacritic</SectionLabel>
+                <Focusable
+                  flow-children="row"
+                  navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+                  style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}
+                >
+                  {MC_OPTIONS.map((score) => {
+                    const selected = draft.minMetacritic === score;
+                    return (
+                      <Focusable
+                        key={score}
+                        className={`dwb-filter-pill ${selected ? "dwb-filter-pill-active" : ""}`}
+                        focusClassName="dwb-focused"
+                        onActivate={() => setDraft((p) => ({ ...p, minMetacritic: score }))}
+                        onClick={() => setDraft((p) => ({ ...p, minMetacritic: score }))}
+                      >
+                        {score === 0 ? "Any" : `${score}+`}
+                      </Focusable>
+                    );
+                  })}
+                </Focusable>
+              </div>
+
+              <div>
+                <SectionLabel>Min Steam Reviews</SectionLabel>
+                <Focusable
+                  flow-children="row"
+                  navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+                  style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}
+                >
+                  {REVIEW_OPTIONS.map((pct) => {
+                    const selected = draft.minReviewPercent === pct;
+                    return (
+                      <Focusable
+                        key={pct}
+                        className={`dwb-filter-pill ${selected ? "dwb-filter-pill-active" : ""}`}
+                        focusClassName="dwb-focused"
+                        onActivate={() => setDraft((p) => ({ ...p, minReviewPercent: pct }))}
+                        onClick={() => setDraft((p) => ({ ...p, minReviewPercent: pct }))}
+                      >
+                        {pct === 0 ? "Any" : `${pct}%+`}
+                      </Focusable>
+                    );
+                  })}
+                </Focusable>
+              </div>
+            </Focusable>
+
+            {/* Game Length & Steam Family (2-column compact row when Family is shown) */}
+            <Focusable
+              flow-children="row"
+              navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+              style={
+                showWishlistFamilyRow
+                  ? { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "14px" }
+                  : { display: "block" }
+              }
+            >
               <div>
                 <SectionLabel>
-                  <FaUsers size={10} /> Steam Family Library
+                  <FaClock size={10} /> Game Length (HLTB)
                 </SectionLabel>
                 <Focusable
                   flow-children="row"
                   navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-                  style={{ display: "flex", flexWrap: "wrap", gap: "7px" }}
+                  style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}
                 >
-                  {FAMILY_OPTIONS.map((opt) => {
-                    const selected = activeFamilyFilter === opt.value;
+                  {LENGTH_OPTIONS.map((opt) => {
+                    const selected = draft.lengthFilter === opt.value;
                     return (
                       <Focusable
                         key={opt.value}
                         className={`dwb-filter-pill ${selected ? "dwb-filter-pill-active" : ""}`}
                         focusClassName="dwb-focused"
-                        onActivate={() => setDraft((p) => ({ ...p, familyFilter: opt.value }))}
-                        onClick={() => setDraft((p) => ({ ...p, familyFilter: opt.value }))}
+                        onActivate={() => setDraft((p) => ({ ...p, lengthFilter: opt.value }))}
+                        onClick={() => setDraft((p) => ({ ...p, lengthFilter: opt.value }))}
                       >
                         {opt.label}
                       </Focusable>
@@ -485,7 +508,35 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
                   })}
                 </Focusable>
               </div>
-            )}
+
+              {showWishlistFamilyRow && (
+                <div>
+                  <SectionLabel>
+                    <FaUsers size={10} /> Steam Family
+                  </SectionLabel>
+                  <Focusable
+                    flow-children="row"
+                    navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+                    style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}
+                  >
+                    {FAMILY_OPTIONS.map((opt) => {
+                      const selected = activeFamilyFilter === opt.value;
+                      return (
+                        <Focusable
+                          key={opt.value}
+                          className={`dwb-filter-pill ${selected ? "dwb-filter-pill-active" : ""}`}
+                          focusClassName="dwb-focused"
+                          onActivate={() => setDraft((p) => ({ ...p, familyFilter: opt.value }))}
+                          onClick={() => setDraft((p) => ({ ...p, familyFilter: opt.value }))}
+                        >
+                          {opt.label}
+                        </Focusable>
+                      );
+                    })}
+                  </Focusable>
+                </div>
+              )}
+            </Focusable>
 
             {willReloadForFamily && (
               <div style={{ fontSize: "12px", color: "#9eb4c8" }}>

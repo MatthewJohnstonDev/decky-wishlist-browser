@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React from "react";
 import { Focusable, NavEntryPositionPreferences } from "@decky/ui";
 import { FaSteam } from "react-icons/fa";
 import { ItadIcon } from "./ItadIcon";
@@ -13,11 +13,8 @@ import {
   getDeckCompatInfo,
 } from "./utils";
 
-export type CalendarScope = "all" | "upcoming" | "recent";
-
 interface ReleaseCalendarTabProps {
   sections: CalendarSection[];
-  scope: CalendarScope;
   country: string;
   hltbDisplay: HltbDisplayMode;
   cardsPerRow: number;
@@ -29,29 +26,18 @@ const DCC_IGNORE_CLASS = "dwb-dcc-ignore-modaloverlay";
 
 export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
   sections,
-  scope,
   country,
   hltbDisplay,
   cardsPerRow,
   onOpenDetails,
 }) => {
-  const visibleSections = useMemo(() => {
-    if (scope === "upcoming") {
-      return sections.filter((sec) => sec.kind === "month" || sec.kind === "tba");
-    }
-    if (scope === "recent") {
-      return sections.filter((sec) => sec.kind === "recent");
-    }
-    return sections;
-  }, [sections, scope]);
-
   return (
     <Focusable
       flow-children="column"
       navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
       style={{ display: "flex", flexDirection: "column", gap: "16px" }}
     >
-      {visibleSections.length === 0 ? (
+      {sections.length === 0 ? (
         <div
           style={{
             backgroundColor: "rgba(255,255,255,0.04)",
@@ -62,10 +48,10 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
             color: "#c6d4df",
           }}
         >
-          No recent or upcoming wishlist releases match this view.
+          No upcoming wishlist releases found.
         </div>
       ) : (
-        visibleSections.map((section) => {
+        sections.map((section) => {
           const rows = chunkIntoRows(section.items, cardsPerRow);
           return (
             <div key={section.key} style={{ display: "flex", flexDirection: "column", gap: "10px" }}>

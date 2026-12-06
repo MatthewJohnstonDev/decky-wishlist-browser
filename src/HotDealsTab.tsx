@@ -39,6 +39,7 @@ import {
   formatFamilyBadgeLabel,
   formatHltbPill,
   formatPrice,
+  formatReleaseDateShort,
   formatReviewCount,
   getDeckCompatInfo,
   getMetacriticColor,
@@ -901,6 +902,12 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
                 const deck = getDeckCompatInfo(game.deckCategory);
                 const deals = computeDealMetrics(game);
                 const hltbText = formatHltbPill(game.hltb, hltbDisplay);
+                const releaseDateLabel = formatReleaseDateShort(
+                  game.releaseDate,
+                  game.releaseText
+                );
+                const hasMc =
+                  game.metacriticScore !== null && game.metacriticScore !== undefined;
                 const steamPriceStr = game.isFree
                   ? "Free"
                   : formatPrice(game.priceCents, country, game.formattedPrice) ||
@@ -1211,7 +1218,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
                           alignItems: "center",
                           flexWrap: "wrap",
                           rowGap: "5px",
-                          columnGap: "8px",
+                          columnGap: "6px",
                           paddingTop: "6px",
                           borderTop: "1px solid rgba(255,255,255,0.06)",
                           fontSize: "11px",
@@ -1230,45 +1237,59 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
                             : "No reviews"}
                         </span>
 
-                        <div
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            flexWrap: "wrap",
-                            gap: "5px",
-                            minWidth: 0,
-                          }}
-                        >
-                          {game.metacriticScore !== null && game.metacriticScore !== undefined && (
-                            <span
-                              style={{
-                                backgroundColor: "rgba(0, 0, 0, 0.35)",
-                                color: getMetacriticColor(game.metacriticScore),
-                                border: `1px solid ${getMetacriticColor(game.metacriticScore)}`,
-                                padding: "1px 5px",
-                                borderRadius: "4px",
-                                fontWeight: 700,
-                                whiteSpace: "nowrap",
-                              }}
-                            >
-                              MC {game.metacriticScore}
-                            </span>
-                          )}
-                          {hltbText && (
-                            <span
-                              style={{
-                                backgroundColor: "rgba(102, 192, 244, 0.16)",
-                                color: "#9fd6f9",
-                                padding: "2px 6px",
-                                borderRadius: "4px",
-                                fontWeight: 600,
-                                whiteSpace: "nowrap",
-                              }}
-                            >
-                              ⏱ {hltbText}
-                            </span>
-                          )}
-                        </div>
+                        {releaseDateLabel && (
+                          <span
+                            style={{
+                              color: "#8f98a0",
+                              fontWeight: 500,
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {releaseDateLabel}
+                          </span>
+                        )}
+
+                        {(hasMc || hltbText) && (
+                          <div
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              flexWrap: "wrap",
+                              gap: "5px",
+                              minWidth: 0,
+                            }}
+                          >
+                            {hasMc && (
+                              <span
+                                style={{
+                                  backgroundColor: "rgba(0, 0, 0, 0.35)",
+                                  color: getMetacriticColor(game.metacriticScore!),
+                                  border: `1px solid ${getMetacriticColor(game.metacriticScore!)}`,
+                                  padding: "1px 5px",
+                                  borderRadius: "4px",
+                                  fontWeight: 700,
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                MC {game.metacriticScore}
+                              </span>
+                            )}
+                            {hltbText && (
+                              <span
+                                style={{
+                                  backgroundColor: "rgba(102, 192, 244, 0.16)",
+                                  color: "#9fd6f9",
+                                  padding: "2px 6px",
+                                  borderRadius: "4px",
+                                  fontWeight: 600,
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                ⏱ {hltbText}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
                   </Focusable>

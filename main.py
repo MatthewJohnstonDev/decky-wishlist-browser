@@ -48,6 +48,7 @@ ALLOWED_SORTS = (
     "hltb_asc",
     "date_added",
     "release_date",
+    "release_date_asc",
 )
 
 POPULAR_ITAD_SHOP_IDS = (61, 6, 37, 36, 35, 16, 27, 24, 42, 48, 62, 52)

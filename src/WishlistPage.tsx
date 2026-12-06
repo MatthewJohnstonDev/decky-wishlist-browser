@@ -13,7 +13,6 @@ import {
   FaArrowLeft,
   FaCalendarAlt,
   FaCompass,
-  FaExternalLinkAlt,
   FaFilter,
   FaHeart,
   FaSearch,
@@ -59,6 +58,7 @@ import {
   formatFamilyBadgeLabel,
   formatHltbPill,
   formatPrice,
+  formatReleaseDateShort,
   formatReviewCount,
   filterAndSortWishlist,
   getActiveFilterTags,
@@ -96,8 +96,9 @@ const SORT_OPTIONS: { data: SortMode; label: string }[] = [
   { data: "reviews", label: "Sort: Highest Rated" },
   { data: "metacritic", label: "Sort: Metacritic" },
   { data: "hltb_asc", label: "Sort: Shortest (HLTB)" },
+  { data: "release_date", label: "Sort: Newest Releases" },
+  { data: "release_date_asc", label: "Sort: Oldest Releases" },
   { data: "date_added", label: "Sort: Date Added" },
-  { data: "release_date", label: "Sort: Release Date" },
 ];
 
 const PAGE_CSS = `
@@ -272,9 +273,6 @@ export const WishlistPage: React.FC = () => {
   const [hotDealsIncludeFamily, setHotDealsIncludeFamily] = useState<boolean>(
     () => uiStateCache.hotDealsIncludeFamily
   );
-  const [calendarScope, setCalendarScope] = useState<"all" | "upcoming" | "recent">(
-    () => uiStateCache.calendarScope
-  );
   const [hotDealsSummary, setHotDealsSummary] = useState<HotDealsSummary>(() => ({
     visibleCount: uiStateCache.hotDealsItems.length,
     loadedCount: uiStateCache.hotDealsItems.length,
@@ -432,10 +430,6 @@ export const WishlistPage: React.FC = () => {
   }, [hotDealsIncludeFamily]);
 
   useEffect(() => {
-    uiStateCache.calendarScope = calendarScope;
-  }, [calendarScope]);
-
-  useEffect(() => {
     if (games.length > 0) {
       uiStateCache.games = games;
     }
@@ -515,20 +509,6 @@ export const WishlistPage: React.FC = () => {
   const calendarSections = useMemo(
     () => groupWishlistCalendar(games, nowEpochSec),
     [games, nowEpochSec]
-  );
-  const calendarUpcomingCount = useMemo(
-    () =>
-      calendarSections
-        .filter((s) => s.kind === "month" || s.kind === "tba")
-        .reduce((acc, s) => acc + s.items.length, 0),
-    [calendarSections]
-  );
-  const calendarRecentCount = useMemo(
-    () =>
-      calendarSections
-        .filter((s) => s.kind === "recent")
-        .reduce((acc, s) => acc + s.items.length, 0),
-    [calendarSections]
   );
 
   const filteredGames = useMemo(
@@ -830,6 +810,7 @@ export const WishlistPage: React.FC = () => {
           showFamilyOption={familyLibrary.inFamily || hotDealsIncludeFamily}
           initialIncludeFamilyGames={hotDealsIncludeFamily}
           gamesForCount={hotDealsUnexcludedRef.current}
+          nowEpochSec={nowEpochSec}
           onApply={(nextFilters, nextIncludeFamily) => {
             if (
               typeof nextIncludeFamily === "boolean" &&
@@ -1174,36 +1155,7 @@ export const WishlistPage: React.FC = () => {
           </Focusable>
         </div>
 
-        {activeTab === "calendar" ? (
-          <div className="dwb-tab-group">
-            <Focusable
-              className={`dwb-chip ${calendarScope === "all" ? "dwb-chip-active" : ""}`}
-              focusClassName="dwb-focused"
-              onActivate={() => setCalendarScope("all")}
-              onClick={() => setCalendarScope("all")}
-            >
-              All ({calendarRecentCount + calendarUpcomingCount})
-            </Focusable>
-
-            <Focusable
-              className={`dwb-chip ${calendarScope === "upcoming" ? "dwb-chip-active" : ""}`}
-              focusClassName="dwb-focused"
-              onActivate={() => setCalendarScope("upcoming")}
-              onClick={() => setCalendarScope("upcoming")}
-            >
-              Upcoming ({calendarUpcomingCount})
-            </Focusable>
-
-            <Focusable
-              className={`dwb-chip ${calendarScope === "recent" ? "dwb-chip-active" : ""}`}
-              focusClassName="dwb-focused"
-              onActivate={() => setCalendarScope("recent")}
-              onClick={() => setCalendarScope("recent")}
-            >
-              Last 30 Days ({calendarRecentCount})
-            </Focusable>
-          </div>
-        ) : (
+        {activeTab !== "calendar" && (
           <div className="dwb-tab-group">
             <Focusable
               className={`dwb-chip ${currentSearchQuery ? "dwb-chip-active" : ""}`}
@@ -1391,7 +1343,6 @@ export const WishlistPage: React.FC = () => {
         ) : (
           <ReleaseCalendarTab
             sections={calendarSections}
-            scope={calendarScope}
             country={country}
             hltbDisplay={settings.hltbDisplay}
             cardsPerRow={settings.cardsPerRow}
@@ -1533,6 +1484,12 @@ export const WishlistPage: React.FC = () => {
                 const deck = getDeckCompatInfo(game.deckCategory);
                 const deals = computeDealMetrics(game);
                 const hltbText = formatHltbPill(game.hltb, settings.hltbDisplay);
+                const releaseDateLabel = formatReleaseDateShort(
+                  game.releaseDate,
+                  game.releaseText
+                );
+                const hasMc =
+                  game.metacriticScore !== null && game.metacriticScore !== undefined;
                 const steamPriceStr = game.isFree
                   ? "Free"
                   : formatPrice(game.priceCents, country, game.formattedPrice) ||
@@ -1819,7 +1776,7 @@ export const WishlistPage: React.FC = () => {
                         </div>
                       </div>
 
-                      {/* Footer Metadata: Reviews + MC + HLTB + Store Link */}
+                      {/* Footer Metadata: Reviews + Release Date + MC + HLTB */}
                       <div
                         style={{
                           display: "flex",
@@ -1827,7 +1784,7 @@ export const WishlistPage: React.FC = () => {
                           alignItems: "center",
                           flexWrap: "wrap",
                           rowGap: "5px",
-                          columnGap: "8px",
+                          columnGap: "6px",
                           paddingTop: "6px",
                           borderTop: "1px solid rgba(255,255,255,0.06)",
                           fontSize: "11px",
@@ -1848,55 +1805,59 @@ export const WishlistPage: React.FC = () => {
                               : "No reviews"}
                         </span>
 
-                        <div
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            flexWrap: "wrap",
-                            gap: "5px",
-                            minWidth: 0,
-                          }}
-                        >
-                          {game.metacriticScore !== null && game.metacriticScore !== undefined && (
-                            <span
-                              style={{
-                                backgroundColor: "rgba(0, 0, 0, 0.35)",
-                                color: getMetacriticColor(game.metacriticScore),
-                                border: `1px solid ${getMetacriticColor(game.metacriticScore)}`,
-                                padding: "1px 5px",
-                                borderRadius: "4px",
-                                fontWeight: 700,
-                                whiteSpace: "nowrap",
-                              }}
-                            >
-                              MC {game.metacriticScore}
-                            </span>
-                          )}
-                          {hltbText && (
-                            <span
-                              style={{
-                                backgroundColor: "rgba(102, 192, 244, 0.16)",
-                                color: "#9fd6f9",
-                                padding: "2px 6px",
-                                borderRadius: "4px",
-                                fontWeight: 600,
-                                whiteSpace: "nowrap",
-                              }}
-                            >
-                              ⏱ {hltbText}
-                            </span>
-                          )}
+                        {releaseDateLabel && (
                           <span
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openSteamStorePage(game.appId);
+                            style={{
+                              color: "#8f98a0",
+                              fontWeight: 500,
+                              whiteSpace: "nowrap",
                             }}
-                            style={{ color: "#8f98a0", display: "inline-flex", flexShrink: 0 }}
-                            title="Steam Store"
                           >
-                            <FaExternalLinkAlt size={10} />
+                            {releaseDateLabel}
                           </span>
-                        </div>
+                        )}
+
+                        {(hasMc || hltbText) && (
+                          <div
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              flexWrap: "wrap",
+                              gap: "5px",
+                              minWidth: 0,
+                            }}
+                          >
+                            {hasMc && (
+                              <span
+                                style={{
+                                  backgroundColor: "rgba(0, 0, 0, 0.35)",
+                                  color: getMetacriticColor(game.metacriticScore!),
+                                  border: `1px solid ${getMetacriticColor(game.metacriticScore!)}`,
+                                  padding: "1px 5px",
+                                  borderRadius: "4px",
+                                  fontWeight: 700,
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                MC {game.metacriticScore}
+                              </span>
+                            )}
+                            {hltbText && (
+                              <span
+                                style={{
+                                  backgroundColor: "rgba(102, 192, 244, 0.16)",
+                                  color: "#9fd6f9",
+                                  padding: "2px 6px",
+                                  borderRadius: "4px",
+                                  fontWeight: 600,
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                ⏱ {hltbText}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
                   </Focusable>

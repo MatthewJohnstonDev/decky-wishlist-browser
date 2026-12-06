@@ -16,6 +16,7 @@ export const DEFAULT_FILTERS: WishlistFilters = {
   minMetacritic: 0,
   minReviewPercent: 0,
   lengthFilter: "any",
+  releaseDateFilter: "any",
   familyFilter: "all",
   searchQuery: "",
 };
@@ -37,7 +38,6 @@ export interface UiStateCache {
   itadError: string | null;
   fetchedAt: number;
   requestKey: string | null;
-  calendarScope: "all" | "upcoming" | "recent";
   hotDealsSort: HotDealsSortMode;
   hotDealsFilters: WishlistFilters;
   hotDealsItems: WishlistGame[];
@@ -67,7 +67,6 @@ export const uiStateCache: UiStateCache = {
   itadError: null,
   fetchedAt: 0,
   requestKey: null,
-  calendarScope: "all",
   hotDealsSort: "hot",
   hotDealsFilters: { ...DEFAULT_FILTERS },
   hotDealsItems: [],
