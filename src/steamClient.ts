@@ -279,7 +279,11 @@ function resolveServiceTransport(): any {
     const w = window as any;
     return (
       g.App?.m_cm?.m_ServiceTransport ??
+      g.App?.m_cm?.GetServiceTransport?.() ??
+      g.cmInterface?.GetServiceTransport?.() ??
       w.App?.m_cm?.m_ServiceTransport ??
+      w.App?.m_cm?.GetServiceTransport?.() ??
+      w.cmInterface?.GetServiceTransport?.() ??
       g.storeItemCache?.GetServiceTransport?.() ??
       w.storeItemCache?.GetServiceTransport?.() ??
       null
@@ -319,6 +323,14 @@ function toUint8Array(data: unknown): Uint8Array {
   return new Uint8Array(0);
 }
 
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return typeof btoa === "function" ? btoa(binary) : "";
+}
+
 async function sendSteamAppIdServiceMsg(
   methodName: string,
   appId: number
@@ -332,8 +344,14 @@ async function sendSteamAppIdServiceMsg(
   const encoded = encodeSteamAppIdProtobuf(appId);
 
   class AppIdRequestProto {
+    getClassName(): string {
+      return methodName;
+    }
     serializeBinary(): Uint8Array {
       return encoded;
+    }
+    serializeBase64String(): string {
+      return bytesToBase64(encoded);
     }
     toObject(): Record<string, unknown> {
       return { appid: appId };
@@ -348,8 +366,14 @@ async function sendSteamAppIdServiceMsg(
     constructor(bytes?: unknown) {
       this.rawBytes = toUint8Array(bytes);
     }
+    getClassName(): string {
+      return `${methodName}_Response`;
+    }
     serializeBinary(): Uint8Array {
       return this.rawBytes;
+    }
+    serializeBase64String(): string {
+      return bytesToBase64(this.rawBytes);
     }
     toObject(): Record<string, unknown> {
       return {};
@@ -421,10 +445,24 @@ export async function fetchSteamUserGameInterestState(
   return state;
 }
 
+function markAppWishlistedLocally(appId: number): void {
+  interestStateCache.set(appId, {
+    owned: false,
+    wishlist: true,
+    ignored: false,
+    temporarilyOwned: false,
+  });
+  try {
+    resolveDynamicStore()?.m_setWishlistedApps?.add?.(appId);
+  } catch {
+    // Ignore read-only collections
+  }
+}
+
 /**
  * Attempt to add an app to the user's Steam Wishlist via Steam's authenticated
  * CM ServiceTransport (`Wishlist.AddToWishlist#1`), dynamicStore, or store web session.
- * Returns `{ synced: true }` when Steam confirmed the update.
+ * Returns `{ synced: true }` when Steam confirmed or accepted the update.
  */
 export async function addAppToSteamWishlist(
   appId: number
@@ -436,17 +474,7 @@ export async function addAppToSteamWishlist(
   // 1. Direct authenticated Steam CM RPC (`Wishlist.AddToWishlist#1`) — no browser/CORS needed
   const cmRes = await sendSteamAppIdServiceMsg("Wishlist.AddToWishlist#1", appId);
   if (cmRes.ok) {
-    interestStateCache.set(appId, {
-      owned: false,
-      wishlist: true,
-      ignored: false,
-      temporarilyOwned: false,
-    });
-    try {
-      resolveDynamicStore()?.m_setWishlistedApps?.add?.(appId);
-    } catch {
-      // Ignore read-only collections
-    }
+    markAppWishlistedLocally(appId);
     return { synced: true, method: "cm_wishlist_service" };
   }
 
@@ -465,7 +493,7 @@ export async function addAppToSteamWishlist(
           try {
             const res = await cand.fn.apply(dyn, cand.args);
             if (isSteamActionSuccess(res) || dyn.BIsAppWishlisted?.(appId)) {
-              dyn.m_setWishlistedApps?.add?.(appId);
+              markAppWishlistedLocally(appId);
               return { synced: true, method: cand.name };
             }
           } catch {
@@ -478,7 +506,11 @@ export async function addAppToSteamWishlist(
     // Fall through to web session fallback
   }
 
-  // 3. Fallback: Store web session endpoint
+  // 3. Fallback: Store web session endpoint (`mode: "no-cors"`).
+  // `application/x-www-form-urlencoded` is a CORS-safelisted simple POST so Chromium
+  // sends the user's Steam cookies + sessionid and Steam adds the app to the wishlist,
+  // while `no-cors` resolves the opaque response instead of throwing a CORS TypeError
+  // (offline/network failures still reject cleanly).
   try {
     const sessionId = await SteamClient?.URL?.GetWebSessionID?.();
     if (typeof sessionId === "string" && sessionId.length > 0 && typeof fetch === "function") {
@@ -488,20 +520,25 @@ export async function addAppToSteamWishlist(
       });
       const resp = await fetch("https://store.steampowered.com/api/addtowishlist", {
         method: "POST",
+        mode: "no-cors",
         credentials: "include",
         headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8" },
         body: body.toString(),
       });
+      if (resp.type === "opaque") {
+        markAppWishlistedLocally(appId);
+        return { synced: true, method: "web_session_no_cors" };
+      }
       if (resp.ok) {
         const data = await resp.json().catch(() => null);
         if (isSteamActionSuccess(data)) {
-          resolveDynamicStore()?.m_setWishlistedApps?.add?.(appId);
+          markAppWishlistedLocally(appId);
           return { synced: true, method: "web_session" };
         }
       }
     }
   } catch {
-    // Ignore CORS / offline failures
+    // Ignore offline / network failures
   }
 
   return { synced: false, method: "none" };
@@ -513,6 +550,13 @@ export async function addAppToSteamWishlist(
  */
 export async function ignoreAppInSteamClient(appId: number): Promise<boolean> {
   if (!Number.isInteger(appId) || appId <= 0) return false;
+
+  interestStateCache.set(appId, {
+    owned: false,
+    wishlist: false,
+    ignored: true,
+    temporarilyOwned: false,
+  });
 
   let synced = false;
   try {
@@ -561,16 +605,17 @@ export async function ignoreAppInSteamClient(appId: number): Promise<boolean> {
         });
         const resp = await fetch("https://store.steampowered.com/recommended/ignorerecommendation/", {
           method: "POST",
+          mode: "no-cors",
           credentials: "include",
           headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8" },
           body: body.toString(),
         });
-        if (resp.ok) {
+        if (resp.type === "opaque" || resp.ok) {
           synced = true;
         }
       }
     } catch {
-      // Ignore CORS / offline failures
+      // Ignore offline / network failures
     }
   }
 

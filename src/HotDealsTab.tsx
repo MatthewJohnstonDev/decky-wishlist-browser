@@ -17,7 +17,6 @@ import {
   focusGamepadElement,
   ignoreAppInSteamClient,
   isAppExcludedInClient,
-  openSteamStorePage,
   readClientExcludedAppIds,
 } from "./steamClient";
 import type {
@@ -663,9 +662,8 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
         } else {
           toaster.toast({
             title: "Wishlist Browser",
-            body: `Opening Steam Store to add "${game.name}" to your Wishlist.`,
+            body: `Could not reach Steam to wishlist "${game.name}". Open Details to use the Steam Store.`,
           });
-          openSteamStorePage(game.appId);
         }
       } finally {
         setBusyAppIds((prev) => {
