@@ -1,10 +1,9 @@
-import React, { useMemo, useState } from "react";
-import { DialogButtonPrimary, Focusable, NavEntryPositionPreferences } from "@decky/ui";
-import { FaCalendarAlt, FaExternalLinkAlt, FaSteam } from "react-icons/fa";
+import React, { useMemo } from "react";
+import { Focusable, NavEntryPositionPreferences } from "@decky/ui";
+import { FaSteam } from "react-icons/fa";
 import { ItadIcon } from "./ItadIcon";
-import { openPersonalCalendarWeb, openSteamStorePage } from "./steamClient";
-import type { HltbDisplayMode, WishlistGame } from "./types";
-import { uiStateCache } from "./uiStateCache";
+import { openSteamStorePage } from "./steamClient";
+import type { CalendarSection, HltbDisplayMode, WishlistGame } from "./types";
 import {
   chunkIntoRows,
   computeDealMetrics,
@@ -12,68 +11,39 @@ import {
   formatHltbPill,
   formatPrice,
   getDeckCompatInfo,
-  groupWishlistCalendar,
 } from "./utils";
 
+export type CalendarScope = "all" | "upcoming" | "recent";
+
 interface ReleaseCalendarTabProps {
-  games: WishlistGame[];
-  nowEpochSec: number;
+  sections: CalendarSection[];
+  scope: CalendarScope;
   country: string;
   hltbDisplay: HltbDisplayMode;
   cardsPerRow: number;
   onOpenDetails: (game: WishlistGame) => void;
 }
 
-type CalendarScope = "all" | "upcoming" | "recent";
-
 // Prevents decky-custom-cards from treating Release Calendar cards as Steam Library cards.
 const DCC_IGNORE_CLASS = "dwb-dcc-ignore-modaloverlay";
 
 export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
-  games,
-  nowEpochSec,
+  sections,
+  scope,
   country,
   hltbDisplay,
   cardsPerRow,
   onOpenDetails,
 }) => {
-  const [scope, setScope] = useState<CalendarScope>(() => uiStateCache.calendarScope);
-  const [deckOnly, setDeckOnly] = useState<boolean>(() => uiStateCache.calendarDeckOnly);
-
-  React.useEffect(() => {
-    uiStateCache.calendarScope = scope;
-  }, [scope]);
-
-  React.useEffect(() => {
-    uiStateCache.calendarDeckOnly = deckOnly;
-  }, [deckOnly]);
-
-  const filteredGames = useMemo(
-    () => (deckOnly ? games.filter((g) => g.deckCategory >= 2) : games),
-    [games, deckOnly]
-  );
-
-  const allSections = useMemo(
-    () => groupWishlistCalendar(filteredGames, nowEpochSec),
-    [filteredGames, nowEpochSec]
-  );
-
   const visibleSections = useMemo(() => {
     if (scope === "upcoming") {
-      return allSections.filter((sec) => sec.kind === "month" || sec.kind === "tba");
+      return sections.filter((sec) => sec.kind === "month" || sec.kind === "tba");
     }
     if (scope === "recent") {
-      return allSections.filter((sec) => sec.kind === "recent");
+      return sections.filter((sec) => sec.kind === "recent");
     }
-    return allSections;
-  }, [allSections, scope]);
-
-  const upcomingCount = allSections
-    .filter((s) => s.kind === "month" || s.kind === "tba")
-    .reduce((acc, s) => acc + s.items.length, 0);
-  const recentCount = allSections
-    .filter((s) => s.kind === "recent")
-    .reduce((acc, s) => acc + s.items.length, 0);
+    return sections;
+  }, [sections, scope]);
 
   return (
     <Focusable
@@ -81,86 +51,6 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
       navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
       style={{ display: "flex", flexDirection: "column", gap: "16px" }}
     >
-      {/* Calendar Header & Steam Personal Calendar Shortcut */}
-      <Focusable
-        flow-children="row"
-        navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          flexWrap: "wrap",
-          gap: "10px",
-          backgroundColor: "rgba(0,0,0,0.26)",
-          borderRadius: "8px",
-          padding: "10px 14px",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
-          <span
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "7px",
-              fontSize: "14px",
-              fontWeight: 700,
-              marginRight: "6px",
-            }}
-          >
-            <FaCalendarAlt color="#66c0f4" size={14} /> Wishlist Release Calendar
-          </span>
-
-          <Focusable
-            className={`dwb-chip ${scope === "all" ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={() => setScope("all")}
-            onClick={() => setScope("all")}
-          >
-            All ({recentCount + upcomingCount})
-          </Focusable>
-
-          <Focusable
-            className={`dwb-chip ${scope === "upcoming" ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={() => setScope("upcoming")}
-            onClick={() => setScope("upcoming")}
-          >
-            Upcoming ({upcomingCount})
-          </Focusable>
-
-          <Focusable
-            className={`dwb-chip ${scope === "recent" ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={() => setScope("recent")}
-            onClick={() => setScope("recent")}
-          >
-            Last 30 Days ({recentCount})
-          </Focusable>
-
-          <Focusable
-            className={`dwb-chip ${deckOnly ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={() => setDeckOnly((prev) => !prev)}
-            onClick={() => setDeckOnly((prev) => !prev)}
-          >
-            Deck Verified+
-          </Focusable>
-        </div>
-
-        <DialogButtonPrimary
-          onClick={() => openPersonalCalendarWeb()}
-          style={{
-            width: "auto",
-            padding: "8px 14px",
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "7px",
-          }}
-        >
-          <FaExternalLinkAlt size={11} /> Open Steam Personal Calendar
-        </DialogButtonPrimary>
-      </Focusable>
-
       {visibleSections.length === 0 ? (
         <div
           style={{
@@ -172,8 +62,7 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
             color: "#c6d4df",
           }}
         >
-          No recent or upcoming wishlist releases match this filter. You can still browse Steam's
-          full Personal Calendar using the button above.
+          No recent or upcoming wishlist releases match this view.
         </div>
       ) : (
         visibleSections.map((section) => {

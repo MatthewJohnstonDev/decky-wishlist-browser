@@ -65,6 +65,7 @@ import {
   getDeckCompatInfo,
   getMetacriticColor,
   getReviewColor,
+  groupWishlistCalendar,
   isUnreleasedGame,
   summarizeWishlist,
   type ActiveFilterKey,
@@ -87,15 +88,15 @@ const DEFAULT_SETTINGS: WishlistSettings = {
 };
 
 const SORT_OPTIONS: { data: SortMode; label: string }[] = [
-  { data: "discount", label: "Sort: Biggest Discount" },
-  { data: "savings", label: "Sort: Biggest Savings (Amount Off)" },
-  { data: "priority", label: "Sort: Wishlist Priority" },
+  { data: "discount", label: "Sort: Discount" },
+  { data: "savings", label: "Sort: Savings" },
+  { data: "priority", label: "Sort: Priority" },
   { data: "price_asc", label: "Sort: Price (Low → High)" },
-  { data: "deal_score", label: "Sort: Best vs Historical Low" },
+  { data: "deal_score", label: "Sort: Best vs Low" },
   { data: "reviews", label: "Sort: Highest Rated" },
-  { data: "metacritic", label: "Sort: Highest Metacritic" },
-  { data: "hltb_asc", label: "Sort: Shortest to Beat (HLTB)" },
-  { data: "date_added", label: "Sort: Recently Added" },
+  { data: "metacritic", label: "Sort: Metacritic" },
+  { data: "hltb_asc", label: "Sort: Shortest (HLTB)" },
+  { data: "date_added", label: "Sort: Date Added" },
   { data: "release_date", label: "Sort: Release Date" },
 ];
 
@@ -189,6 +190,48 @@ const PAGE_CSS = `
     color: #0d1622;
     box-sizing: border-box;
   }
+  .dwb-tab-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+  .dwb-tab-group {
+    display: flex;
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: 6px;
+    min-width: 0;
+  }
+  .dwb-tab-bar .dwb-chip {
+    padding: 7px 10px;
+    font-size: 12px;
+    gap: 5px;
+  }
+  .dwb-sort-dropdown {
+    width: 185px;
+    min-width: 160px;
+    max-width: 185px;
+    flex-shrink: 0;
+  }
+  .dwb-sort-dropdown > div {
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+  }
+  .dwb-sort-dropdown button,
+  .dwb-sort-dropdown [role="button"] {
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
+    padding-top: 6px !important;
+    padding-bottom: 6px !important;
+    font-size: 12px !important;
+    white-space: nowrap !important;
+    overflow: hidden !important;
+  }
   .dwb-page .dcc-overlay,
   .dwb-card .dcc-overlay {
     display: none !important;
@@ -228,6 +271,9 @@ export const WishlistPage: React.FC = () => {
   }));
   const [hotDealsIncludeFamily, setHotDealsIncludeFamily] = useState<boolean>(
     () => uiStateCache.hotDealsIncludeFamily
+  );
+  const [calendarScope, setCalendarScope] = useState<"all" | "upcoming" | "recent">(
+    () => uiStateCache.calendarScope
   );
   const [hotDealsSummary, setHotDealsSummary] = useState<HotDealsSummary>(() => ({
     visibleCount: uiStateCache.hotDealsItems.length,
@@ -386,6 +432,10 @@ export const WishlistPage: React.FC = () => {
   }, [hotDealsIncludeFamily]);
 
   useEffect(() => {
+    uiStateCache.calendarScope = calendarScope;
+  }, [calendarScope]);
+
+  useEffect(() => {
     if (games.length > 0) {
       uiStateCache.games = games;
     }
@@ -461,6 +511,25 @@ export const WishlistPage: React.FC = () => {
   );
 
   const unreleasedCount = gamesWithFamily.length - releasedGames.length;
+
+  const calendarSections = useMemo(
+    () => groupWishlistCalendar(games, nowEpochSec),
+    [games, nowEpochSec]
+  );
+  const calendarUpcomingCount = useMemo(
+    () =>
+      calendarSections
+        .filter((s) => s.kind === "month" || s.kind === "tba")
+        .reduce((acc, s) => acc + s.items.length, 0),
+    [calendarSections]
+  );
+  const calendarRecentCount = useMemo(
+    () =>
+      calendarSections
+        .filter((s) => s.kind === "recent")
+        .reduce((acc, s) => acc + s.items.length, 0),
+    [calendarSections]
+  );
 
   const filteredGames = useMemo(
     () => filterAndSortWishlist(gamesWithFamily, filters, sortMode, nowEpochSec),
@@ -1066,19 +1135,15 @@ export const WishlistPage: React.FC = () => {
 
       {/* Merged Navigation Tabs + Compact Controls */}
       <Focusable
+        className="dwb-tab-bar"
         flow-children="row"
         navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
         style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          gap: "10px",
-          flexWrap: "wrap",
           marginBottom:
             activeTab !== "calendar" && currentHasAnyFilters ? "10px" : "14px",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+        <div className="dwb-tab-group">
           <Focusable
             className={`dwb-chip ${activeTab === "wishlist" ? "dwb-chip-active" : ""}`}
             focusClassName="dwb-focused"
@@ -1109,14 +1174,43 @@ export const WishlistPage: React.FC = () => {
           </Focusable>
         </div>
 
-        {activeTab !== "calendar" && (
-          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+        {activeTab === "calendar" ? (
+          <div className="dwb-tab-group">
+            <Focusable
+              className={`dwb-chip ${calendarScope === "all" ? "dwb-chip-active" : ""}`}
+              focusClassName="dwb-focused"
+              onActivate={() => setCalendarScope("all")}
+              onClick={() => setCalendarScope("all")}
+            >
+              All ({calendarRecentCount + calendarUpcomingCount})
+            </Focusable>
+
+            <Focusable
+              className={`dwb-chip ${calendarScope === "upcoming" ? "dwb-chip-active" : ""}`}
+              focusClassName="dwb-focused"
+              onActivate={() => setCalendarScope("upcoming")}
+              onClick={() => setCalendarScope("upcoming")}
+            >
+              Upcoming ({calendarUpcomingCount})
+            </Focusable>
+
+            <Focusable
+              className={`dwb-chip ${calendarScope === "recent" ? "dwb-chip-active" : ""}`}
+              focusClassName="dwb-focused"
+              onActivate={() => setCalendarScope("recent")}
+              onClick={() => setCalendarScope("recent")}
+            >
+              Last 30 Days ({calendarRecentCount})
+            </Focusable>
+          </div>
+        ) : (
+          <div className="dwb-tab-group">
             <Focusable
               className={`dwb-chip ${currentSearchQuery ? "dwb-chip-active" : ""}`}
               focusClassName="dwb-focused"
               onActivate={handleOpenSearch}
               onClick={handleOpenSearch}
-              style={{ maxWidth: "170px" }}
+              style={{ maxWidth: "120px" }}
             >
               <FaSearch size={11} style={{ flexShrink: 0 }} />
               <span
@@ -1143,12 +1237,7 @@ export const WishlistPage: React.FC = () => {
               )}
             </Focusable>
 
-            <div
-              style={{
-                minWidth: activeTab === "hot_deals" ? "205px" : "235px",
-                flexShrink: 0,
-              }}
-            >
+            <div className="dwb-sort-dropdown">
               {activeTab === "hot_deals" ? (
                 <Dropdown
                   key="hot-deals-sort"
@@ -1301,8 +1390,8 @@ export const WishlistPage: React.FC = () => {
           </div>
         ) : (
           <ReleaseCalendarTab
-            games={games}
-            nowEpochSec={nowEpochSec}
+            sections={calendarSections}
+            scope={calendarScope}
             country={country}
             hltbDisplay={settings.hltbDisplay}
             cardsPerRow={settings.cardsPerRow}

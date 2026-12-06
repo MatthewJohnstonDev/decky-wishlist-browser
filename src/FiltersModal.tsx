@@ -41,8 +41,9 @@ const FILTERS_MODAL_CSS = `
 .dwb-filters-modal {
   width: min(680px, calc(100vw - 80px)) !important;
   max-width: min(680px, calc(100vw - 80px)) !important;
-  max-height: calc(100vh - 64px) !important;
-  padding: 16px 20px !important;
+  max-height: calc(100vh - 36px) !important;
+  padding: 12px 18px !important;
+  overflow-y: auto !important;
   box-sizing: border-box !important;
 }
 .dwb-filters-modal [class*="DialogContent_InnerWidth"] {
@@ -57,26 +58,25 @@ const FILTERS_MODAL_CSS = `
   box-sizing: border-box;
 }
 .dwb-filters-body {
-  flex: 1 1 auto !important;
+  flex: 0 0 auto !important;
   padding: 0 !important;
   margin: 0 !important;
-  overflow-y: auto !important;
-  max-height: calc(100vh - 196px);
+  overflow: visible !important;
   box-sizing: border-box !important;
 }
 .dwb-filters-footer {
   flex-shrink: 0 !important;
-  margin-top: 14px !important;
-  padding-top: 12px !important;
+  margin-top: 10px !important;
+  padding-top: 10px !important;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 .dwb-filter-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 7px 12px;
+  gap: 5px;
+  padding: 5px 11px;
   border-radius: 6px;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 1.2;
   white-space: nowrap;
@@ -101,10 +101,10 @@ const FILTERS_MODAL_CSS = `
 }
 .dwb-filters-footer-actions button {
   width: auto !important;
-  min-width: 104px !important;
-  padding: 8px 16px !important;
+  min-width: 100px !important;
+  padding: 7px 14px !important;
   margin: 0 !important;
-  font-size: 13px !important;
+  font-size: 12.5px !important;
   white-space: nowrap !important;
 }
 `;
@@ -126,12 +126,12 @@ export interface FiltersModalProps {
 const SectionLabel: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <div
     style={{
-      fontSize: "11px",
+      fontSize: "10.5px",
       fontWeight: 700,
       textTransform: "uppercase",
       letterSpacing: "0.7px",
       color: "#8f98a0",
-      marginBottom: "6px",
+      marginBottom: "4px",
       display: "flex",
       alignItems: "center",
       gap: "6px",
@@ -240,12 +240,12 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
             justifyContent: "space-between",
             alignItems: "center",
             gap: "12px",
-            marginBottom: "12px",
+            marginBottom: "10px",
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: "9px" }}>
-            <FaFilter color="#66c0f4" size={15} />
-            <span style={{ fontSize: "19px", fontWeight: 800, color: "#ffffff" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <FaFilter color="#66c0f4" size={14} />
+            <span style={{ fontSize: "17px", fontWeight: 800, color: "#ffffff" }}>
               {mode === "wishlist" ? "Wishlist Filters" : "Discover Filters"}
             </span>
             {activeCount > 0 && (
@@ -285,7 +285,7 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
           <Focusable
             flow-children="column"
             navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-            style={{ display: "flex", flexDirection: "column", gap: "13px" }}
+            style={{ display: "flex", flexDirection: "column", gap: "9px" }}
           >
             {/* Quick Toggles */}
             <div>

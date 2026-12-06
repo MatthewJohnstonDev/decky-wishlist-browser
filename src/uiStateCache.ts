@@ -38,7 +38,6 @@ export interface UiStateCache {
   fetchedAt: number;
   requestKey: string | null;
   calendarScope: "all" | "upcoming" | "recent";
-  calendarDeckOnly: boolean;
   hotDealsSort: HotDealsSortMode;
   hotDealsFilters: WishlistFilters;
   hotDealsItems: WishlistGame[];
@@ -69,7 +68,6 @@ export const uiStateCache: UiStateCache = {
   fetchedAt: 0,
   requestKey: null,
   calendarScope: "all",
-  calendarDeckOnly: false,
   hotDealsSort: "hot",
   hotDealsFilters: { ...DEFAULT_FILTERS },
   hotDealsItems: [],
