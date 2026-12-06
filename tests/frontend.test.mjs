@@ -4,8 +4,10 @@ import { getWishlistRequestKey } from "../src/uiStateCache.ts";
 
 import {
   chunkIntoRows,
+  clearSingleFilter,
   computeDealMetrics,
   computeLoadMoreScrollTop,
+  countActiveModalFilters,
   decodeSteamInterestStateProtobuf,
   encodeSteamAppIdProtobuf,
   filterAndSortWishlist,
@@ -15,6 +17,8 @@ import {
   formatHltbPill,
   formatPrice,
   formatPriceFilterLabel,
+  formatShortPriceLimit,
+  getActiveFilterTags,
   getDeckCompatInfo,
   getMetacriticColor,
   steamId64ToAccountId,
@@ -633,4 +637,88 @@ test("Steam Family helpers and Wishlist familyFilter work cleanly", () => {
     ),
     [1, 3]
   );
+});
+
+test("formatShortPriceLimit, getActiveFilterTags, countActiveModalFilters, and clearSingleFilter work for Wishlist and Discover", () => {
+  assert.equal(formatShortPriceLimit(0, "US"), "Any");
+  assert.equal(formatShortPriceLimit(15, "US"), "≤ $15");
+  assert.equal(formatShortPriceLimit(20, "DE"), "≤ €20");
+  assert.equal(formatShortPriceLimit(10, "GB"), "≤ £10");
+
+  const empty = {
+    onSaleOnly: false,
+    historicalLowOnly: false,
+    deckVerifiedOnly: false,
+    maxPrice: 0,
+    minMetacritic: 0,
+    minReviewPercent: 0,
+    lengthFilter: "any",
+    familyFilter: "all",
+    searchQuery: "hades",
+  };
+
+  // Search query is tracked separately from modal filter counts
+  assert.equal(countActiveModalFilters(empty, { mode: "wishlist" }), 0);
+  assert.deepEqual(getActiveFilterTags(empty, { mode: "wishlist", country: "US" }), []);
+
+  const wishlistActive = {
+    ...empty,
+    onSaleOnly: true,
+    historicalLowOnly: true,
+    deckVerifiedOnly: true,
+    familyFilter: "hide_family",
+    maxPrice: 20,
+    minMetacritic: 80,
+    minReviewPercent: 90,
+    lengthFilter: "short",
+  };
+
+  assert.equal(countActiveModalFilters(wishlistActive, { mode: "wishlist" }), 8);
+  assert.deepEqual(
+    getActiveFilterTags(wishlistActive, { mode: "wishlist", country: "DE" }),
+    [
+      { key: "onSaleOnly", label: "On Sale" },
+      { key: "historicalLowOnly", label: "★ Historical Low" },
+      { key: "deckVerifiedOnly", label: "Deck Verified+" },
+      { key: "familyFilter", label: "Hide In Family" },
+      { key: "maxPrice", label: "≤ €20" },
+      { key: "minMetacritic", label: "MC 80+" },
+      { key: "minReviewPercent", label: "Reviews 90%+" },
+      { key: "lengthFilter", label: "Length <10h" },
+    ]
+  );
+
+  // Discover ignores wishlist-only onSaleOnly and uses includeFamilyGames instead of familyFilter
+  assert.deepEqual(
+    getActiveFilterTags(
+      { ...empty, onSaleOnly: true, deckVerifiedOnly: true, maxPrice: 15, lengthFilter: "long" },
+      { mode: "hot_deals", country: "US", includeFamilyGames: true }
+    ),
+    [
+      { key: "deckVerifiedOnly", label: "Deck Verified+" },
+      { key: "includeFamilyGames", label: "Show Family Games" },
+      { key: "maxPrice", label: "≤ $15" },
+      { key: "lengthFilter", label: "Length 25h+" },
+    ]
+  );
+  assert.equal(
+    countActiveModalFilters(
+      { ...empty, onSaleOnly: true, deckVerifiedOnly: true },
+      { mode: "hot_deals", includeFamilyGames: true }
+    ),
+    2
+  );
+
+  // clearSingleFilter resets only the targeted filter and preserves searchQuery & other filters
+  const afterClearPrice = clearSingleFilter(wishlistActive, "maxPrice");
+  assert.equal(afterClearPrice.maxPrice, 0);
+  assert.equal(afterClearPrice.onSaleOnly, true);
+  assert.equal(afterClearPrice.searchQuery, "hades");
+
+  const afterClearFamily = clearSingleFilter(wishlistActive, "familyFilter");
+  assert.equal(afterClearFamily.familyFilter, "all");
+  assert.equal(afterClearFamily.minMetacritic, 80);
+
+  const afterClearLength = clearSingleFilter(wishlistActive, "lengthFilter");
+  assert.equal(afterClearLength.lengthFilter, "any");
 });

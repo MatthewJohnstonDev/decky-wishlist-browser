@@ -51,14 +51,24 @@ const COUNTRY_TO_CURRENCY: Record<string, string> = {
   HR: "EUR",
 };
 
-export function formatPriceFilterLabel(maxPrice: number, countryOrCurrency: string = "US"): string {
+export function formatShortPriceLimit(
+  maxPrice: number,
+  countryOrCurrency: string = "US"
+): string {
   if (!maxPrice || maxPrice <= 0) {
-    return "Price: Any";
+    return "Any";
   }
   const code = (countryOrCurrency || "US").toUpperCase();
   const currency = CURRENCY_SYMBOLS[code] ? code : COUNTRY_TO_CURRENCY[code] || "USD";
   const sym = CURRENCY_SYMBOLS[currency] ?? "$";
-  return `Price: ≤ ${sym}${maxPrice}`;
+  return `≤ ${sym}${maxPrice}`;
+}
+
+export function formatPriceFilterLabel(maxPrice: number, countryOrCurrency: string = "US"): string {
+  if (!maxPrice || maxPrice <= 0) {
+    return "Price: Any";
+  }
+  return `Price: ${formatShortPriceLimit(maxPrice, countryOrCurrency)}`;
 }
 
 export function formatPrice(
@@ -917,4 +927,108 @@ export function groupWishlistCalendar(
   }
 
   return sections;
+}
+
+export type ActiveFilterKey =
+  | "onSaleOnly"
+  | "historicalLowOnly"
+  | "deckVerifiedOnly"
+  | "familyFilter"
+  | "includeFamilyGames"
+  | "maxPrice"
+  | "minMetacritic"
+  | "minReviewPercent"
+  | "lengthFilter";
+
+export interface ActiveFilterTag {
+  key: ActiveFilterKey;
+  label: string;
+}
+
+const LENGTH_TAG_LABELS: Record<LengthFilter, string> = {
+  any: "Any",
+  short: "<10h",
+  medium: "10–25h",
+  long: "25h+",
+};
+
+export function getActiveFilterTags(
+  filters: WishlistFilters,
+  opts: {
+    mode: "wishlist" | "hot_deals";
+    country?: string;
+    includeFamilyGames?: boolean;
+  }
+): ActiveFilterTag[] {
+  const tags: ActiveFilterTag[] = [];
+  const country = opts.country || "US";
+
+  if (opts.mode === "wishlist" && filters.onSaleOnly) {
+    tags.push({ key: "onSaleOnly", label: "On Sale" });
+  }
+  if (filters.historicalLowOnly) {
+    tags.push({ key: "historicalLowOnly", label: "★ Historical Low" });
+  }
+  if (filters.deckVerifiedOnly) {
+    tags.push({ key: "deckVerifiedOnly", label: "Deck Verified+" });
+  }
+  if (opts.mode === "wishlist") {
+    if (filters.familyFilter === "hide_family") {
+      tags.push({ key: "familyFilter", label: "Hide In Family" });
+    } else if (filters.familyFilter === "only_family") {
+      tags.push({ key: "familyFilter", label: "In Family Only" });
+    }
+  } else if (opts.includeFamilyGames) {
+    tags.push({ key: "includeFamilyGames", label: "Show Family Games" });
+  }
+  if (filters.maxPrice > 0) {
+    tags.push({ key: "maxPrice", label: formatShortPriceLimit(filters.maxPrice, country) });
+  }
+  if (filters.minMetacritic > 0) {
+    tags.push({ key: "minMetacritic", label: `MC ${filters.minMetacritic}+` });
+  }
+  if (filters.minReviewPercent > 0) {
+    tags.push({ key: "minReviewPercent", label: `Reviews ${filters.minReviewPercent}%+` });
+  }
+  if (filters.lengthFilter !== "any") {
+    tags.push({ key: "lengthFilter", label: `Length ${LENGTH_TAG_LABELS[filters.lengthFilter]}` });
+  }
+
+  return tags;
+}
+
+export function countActiveModalFilters(
+  filters: WishlistFilters,
+  opts: {
+    mode: "wishlist" | "hot_deals";
+    includeFamilyGames?: boolean;
+  }
+): number {
+  return getActiveFilterTags(filters, opts).length;
+}
+
+export function clearSingleFilter(
+  filters: WishlistFilters,
+  key: ActiveFilterKey
+): WishlistFilters {
+  switch (key) {
+    case "onSaleOnly":
+      return { ...filters, onSaleOnly: false };
+    case "historicalLowOnly":
+      return { ...filters, historicalLowOnly: false };
+    case "deckVerifiedOnly":
+      return { ...filters, deckVerifiedOnly: false };
+    case "familyFilter":
+      return { ...filters, familyFilter: "all" };
+    case "maxPrice":
+      return { ...filters, maxPrice: 0 };
+    case "minMetacritic":
+      return { ...filters, minMetacritic: 0 };
+    case "minReviewPercent":
+      return { ...filters, minReviewPercent: 0 };
+    case "lengthFilter":
+      return { ...filters, lengthFilter: "any" };
+    default:
+      return filters;
+  }
 }

@@ -12,7 +12,6 @@ import {
 import {
   FaArrowLeft,
   FaCalendarAlt,
-  FaClock,
   FaCompass,
   FaExternalLinkAlt,
   FaFilter,
@@ -20,11 +19,12 @@ import {
   FaSearch,
   FaSteam,
   FaSync,
-  FaTag,
+  FaTimes,
   FaUsers,
 } from "react-icons/fa";
+import { FiltersModal } from "./FiltersModal";
 import { GameDetailModal } from "./GameDetailModal";
-import { HotDealsTab } from "./HotDealsTab";
+import { HOT_DEALS_SORT_OPTIONS, HotDealsTab, type HotDealsSummary } from "./HotDealsTab";
 import { ItadIcon } from "./ItadIcon";
 import { ReleaseCalendarTab } from "./ReleaseCalendarTab";
 import { SearchModal } from "./SearchModal";
@@ -40,9 +40,8 @@ import {
 } from "./steamClient";
 import type {
   BrowserTab,
-  FamilyLibraryFilter,
   HltbData,
-  LengthFilter,
+  HotDealsSortMode,
   SortMode,
   SteamFamilyLibrary,
   WishlistFilters,
@@ -53,33 +52,27 @@ import type {
 import { createResetFilters, getWishlistRequestKey, uiStateCache } from "./uiStateCache";
 import {
   chunkIntoRows,
+  clearSingleFilter,
   computeDealMetrics,
   computeLoadMoreScrollTop,
+  countActiveModalFilters,
   formatFamilyBadgeLabel,
   formatHltbPill,
   formatPrice,
-  formatPriceFilterLabel,
   formatReviewCount,
   filterAndSortWishlist,
+  getActiveFilterTags,
   getDeckCompatInfo,
   getMetacriticColor,
   getReviewColor,
   isUnreleasedGame,
   summarizeWishlist,
+  type ActiveFilterKey,
 } from "./utils";
 
 const PAGE_SIZE = 30;
 const HLTB_BATCH_SIZE = 6;
 const MC_BATCH_SIZE = 8;
-const PRICE_CYCLE = [0, 5, 10, 15, 20, 30, 50];
-const MC_CYCLE = [0, 70, 80, 85, 90];
-const REVIEW_CYCLE = [0, 70, 80, 90, 95];
-const FAMILY_FILTER_CYCLE: FamilyLibraryFilter[] = ["all", "hide_family", "only_family"];
-const FAMILY_FILTER_LABELS: Record<FamilyLibraryFilter, string> = {
-  all: "Family: All",
-  hide_family: "Hide In Family",
-  only_family: "In Family Only",
-};
 
 const DEFAULT_SETTINGS: WishlistSettings = {
   itadApiKey: "",
@@ -105,14 +98,6 @@ const SORT_OPTIONS: { data: SortMode; label: string }[] = [
   { data: "date_added", label: "Sort: Recently Added" },
   { data: "release_date", label: "Sort: Release Date" },
 ];
-
-const LENGTH_CYCLE: LengthFilter[] = ["any", "short", "medium", "long"];
-const LENGTH_LABELS: Record<LengthFilter, string> = {
-  any: "Length: Any",
-  short: "Length: <10h",
-  medium: "Length: 10–25h",
-  long: "Length: 25h+",
-};
 
 const PAGE_CSS = `
   .dwb-card {
@@ -162,6 +147,48 @@ const PAGE_CSS = `
     box-shadow: 0 0 0 2px rgba(102, 192, 244, 0.5);
     outline: none;
   }
+  .dwb-active-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 9px;
+    border-radius: 5px;
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1.2;
+    white-space: nowrap;
+    flex-shrink: 0;
+    background: rgba(102, 192, 244, 0.16);
+    color: #d7eeff;
+    border: 1.5px solid rgba(102, 192, 244, 0.45);
+    cursor: pointer;
+    user-select: none;
+  }
+  .dwb-active-tag.dwb-active-tag-clear {
+    background: rgba(255, 255, 255, 0.08);
+    color: #c6d4df;
+    border-color: rgba(255, 255, 255, 0.14);
+  }
+  .dwb-active-tag.dwb-focused,
+  .dwb-active-tag.gpfocus {
+    border-color: #ffffff !important;
+    box-shadow: 0 0 0 2px rgba(102, 192, 244, 0.5);
+    outline: none;
+  }
+  .dwb-filter-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 800;
+    background: #66c0f4;
+    color: #0d1622;
+    box-sizing: border-box;
+  }
   .dwb-page .dcc-overlay,
   .dwb-card .dcc-overlay {
     display: none !important;
@@ -191,6 +218,26 @@ export const WishlistPage: React.FC = () => {
   );
 
   const [filters, setFilters] = useState<WishlistFilters>(() => ({ ...uiStateCache.filters }));
+  const [hotDealsSort, setHotDealsSort] = useState<HotDealsSortMode>(() =>
+    HOT_DEALS_SORT_OPTIONS.some((opt) => opt.data === uiStateCache.hotDealsSort)
+      ? uiStateCache.hotDealsSort
+      : "hot"
+  );
+  const [hotDealsFilters, setHotDealsFilters] = useState<WishlistFilters>(() => ({
+    ...uiStateCache.hotDealsFilters,
+  }));
+  const [hotDealsIncludeFamily, setHotDealsIncludeFamily] = useState<boolean>(
+    () => uiStateCache.hotDealsIncludeFamily
+  );
+  const [hotDealsSummary, setHotDealsSummary] = useState<HotDealsSummary>(() => ({
+    visibleCount: uiStateCache.hotDealsItems.length,
+    loadedCount: uiStateCache.hotDealsItems.length,
+    excludedCount: uiStateCache.hotDealsExcludedCount,
+    mcLoadedCount: 0,
+    loading: uiStateCache.hotDealsItems.length === 0,
+    needsItadKey: false,
+  }));
+  const hotDealsUnexcludedRef = useRef<WishlistGame[]>([]);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const initialScrollTopRef = useRef(
@@ -325,6 +372,18 @@ export const WishlistPage: React.FC = () => {
   useEffect(() => {
     uiStateCache.visibleLimit = visibleLimit;
   }, [visibleLimit]);
+
+  useEffect(() => {
+    uiStateCache.hotDealsSort = hotDealsSort;
+  }, [hotDealsSort]);
+
+  useEffect(() => {
+    uiStateCache.hotDealsFilters = hotDealsFilters;
+  }, [hotDealsFilters]);
+
+  useEffect(() => {
+    uiStateCache.hotDealsIncludeFamily = hotDealsIncludeFamily;
+  }, [hotDealsIncludeFamily]);
 
   useEffect(() => {
     if (games.length > 0) {
@@ -673,10 +732,61 @@ export const WishlistPage: React.FC = () => {
   ]);
 
   const handleOpenSearch = () => {
+    if (activeTab === "hot_deals") {
+      showModal(
+        <SearchModal
+          initialQuery={hotDealsFilters.searchQuery}
+          title="Search Discover"
+          onApply={(q) => setHotDealsFilters((prev) => ({ ...prev, searchQuery: q }))}
+        />
+      );
+      return;
+    }
     showModal(
       <SearchModal
         initialQuery={filters.searchQuery}
         onApply={(q) => setFilters((prev) => ({ ...prev, searchQuery: q }))}
+      />
+    );
+  };
+
+  const handleOpenFilters = () => {
+    if (activeTab === "hot_deals") {
+      showModal(
+        <FiltersModal
+          mode="hot_deals"
+          initialFilters={hotDealsFilters}
+          country={country}
+          itadConfigured
+          showFamilyOption={familyLibrary.inFamily || hotDealsIncludeFamily}
+          initialIncludeFamilyGames={hotDealsIncludeFamily}
+          gamesForCount={hotDealsUnexcludedRef.current}
+          onApply={(nextFilters, nextIncludeFamily) => {
+            if (
+              typeof nextIncludeFamily === "boolean" &&
+              nextIncludeFamily !== hotDealsIncludeFamily
+            ) {
+              uiStateCache.hotDealsScrollTop = 0;
+              uiStateCache.hotDealsLastAppId = null;
+              setHotDealsIncludeFamily(nextIncludeFamily);
+            }
+            setHotDealsFilters(nextFilters);
+          }}
+        />
+      );
+      return;
+    }
+
+    showModal(
+      <FiltersModal
+        mode="wishlist"
+        initialFilters={filters}
+        country={country}
+        itadConfigured={itadConfigured}
+        showFamilyOption={summary.inFamilyCount > 0 || (filters.familyFilter ?? "all") !== "all"}
+        gamesForCount={gamesWithFamily}
+        nowEpochSec={nowEpochSec}
+        onApply={(nextFilters) => setFilters(nextFilters)}
       />
     );
   };
@@ -724,54 +834,70 @@ export const WishlistPage: React.FC = () => {
     });
   }, []);
 
-  const handleCyclePrice = () => {
-    const idx = PRICE_CYCLE.indexOf(filters.maxPrice);
-    const next = PRICE_CYCLE[(idx + 1) % PRICE_CYCLE.length];
-    setFilters((prev) => ({ ...prev, maxPrice: next }));
-  };
+  const wishlistActiveModalCount = useMemo(
+    () => countActiveModalFilters(filters, { mode: "wishlist" }),
+    [filters]
+  );
+  const wishlistActiveTags = useMemo(
+    () => getActiveFilterTags(filters, { mode: "wishlist", country }),
+    [filters, country]
+  );
+  const hasActiveFilters = wishlistActiveModalCount > 0 || filters.searchQuery.trim().length > 0;
 
-  const handleCycleLength = () => {
-    const idx = LENGTH_CYCLE.indexOf(filters.lengthFilter);
-    const next = LENGTH_CYCLE[(idx + 1) % LENGTH_CYCLE.length];
-    setFilters((prev) => ({ ...prev, lengthFilter: next }));
-  };
-
-  const handleCycleMetacritic = () => {
-    const idx = MC_CYCLE.indexOf(filters.minMetacritic);
-    const next = MC_CYCLE[(idx + 1) % MC_CYCLE.length];
-    setFilters((prev) => ({ ...prev, minMetacritic: next }));
-  };
-
-  const handleCycleReviews = () => {
-    const idx = REVIEW_CYCLE.indexOf(filters.minReviewPercent);
-    const next = REVIEW_CYCLE[(idx + 1) % REVIEW_CYCLE.length];
-    setFilters((prev) => ({ ...prev, minReviewPercent: next }));
-  };
-
-  const handleCycleFamily = () => {
-    const curr = filters.familyFilter ?? "all";
-    const idx = FAMILY_FILTER_CYCLE.indexOf(curr);
-    const next = FAMILY_FILTER_CYCLE[(idx + 1) % FAMILY_FILTER_CYCLE.length];
-    setFilters((prev) => ({ ...prev, familyFilter: next }));
-  };
-
-  const activeFamilyFilter: FamilyLibraryFilter = filters.familyFilter ?? "all";
-
-  const hasActiveFilters =
-    filters.onSaleOnly ||
-    filters.historicalLowOnly ||
-    filters.deckVerifiedOnly ||
-    activeFamilyFilter !== "all" ||
-    filters.maxPrice > 0 ||
-    filters.minMetacritic > 0 ||
-    filters.minReviewPercent > 0 ||
-    filters.lengthFilter !== "any" ||
-    filters.searchQuery.trim().length > 0;
+  const hotDealsActiveModalCount = useMemo(
+    () =>
+      countActiveModalFilters(hotDealsFilters, {
+        mode: "hot_deals",
+        includeFamilyGames: hotDealsIncludeFamily,
+      }),
+    [hotDealsFilters, hotDealsIncludeFamily]
+  );
+  const hotDealsActiveTags = useMemo(
+    () =>
+      getActiveFilterTags(hotDealsFilters, {
+        mode: "hot_deals",
+        country,
+        includeFamilyGames: hotDealsIncludeFamily,
+      }),
+    [hotDealsFilters, country, hotDealsIncludeFamily]
+  );
+  const hasActiveHotDealsFilters =
+    hotDealsActiveModalCount > 0 || hotDealsFilters.searchQuery.trim().length > 0;
 
   const resetFilters = () => {
     uiStateCache.scrollTop = 0;
     setFilters(createResetFilters());
   };
+
+  const resetHotDealsFilters = useCallback(() => {
+    uiStateCache.hotDealsScrollTop = 0;
+    uiStateCache.hotDealsLastAppId = null;
+    setHotDealsIncludeFamily(false);
+    setHotDealsFilters(createResetFilters());
+  }, []);
+
+  const handleRemoveFilterTag = (key: ActiveFilterKey) => {
+    if (activeTab === "hot_deals") {
+      if (key === "includeFamilyGames") {
+        uiStateCache.hotDealsScrollTop = 0;
+        uiStateCache.hotDealsLastAppId = null;
+        setHotDealsIncludeFamily(false);
+      } else {
+        setHotDealsFilters((prev) => clearSingleFilter(prev, key));
+      }
+      return;
+    }
+    setFilters((prev) => clearSingleFilter(prev, key));
+  };
+
+  const currentSearchQuery =
+    activeTab === "hot_deals" ? hotDealsFilters.searchQuery.trim() : filters.searchQuery.trim();
+  const currentModalFilterCount =
+    activeTab === "hot_deals" ? hotDealsActiveModalCount : wishlistActiveModalCount;
+  const currentActiveTags =
+    activeTab === "hot_deals" ? hotDealsActiveTags : wishlistActiveTags;
+  const currentHasAnyFilters =
+    activeTab === "hot_deals" ? hasActiveHotDealsFilters : hasActiveFilters;
 
   return (
     <div
@@ -867,25 +993,52 @@ export const WishlistPage: React.FC = () => {
             </span>
           </div>
 
-          {games.length > 0 && (
-            <span
-              style={{
-                fontSize: "12px",
-                color: "#c6d4df",
-                backgroundColor: "rgba(255,255,255,0.07)",
-                padding: "4px 10px",
-                borderRadius: "999px",
-              }}
-            >
-              {summary.total} games · {summary.onSaleCount} on sale
-              {itadConfigured ? ` · ${summary.historicalLowCount} at all-time low` : ""}
-              {summary.inFamilyCount > 0 ? ` · ${summary.inFamilyCount} in family` : ""}
-              {` · ${country}`}
-              {(filters.minMetacritic > 0 || sortMode === "metacritic") &&
-              mcLoadedReleasedCount < mcTrackableReleasedGames.length
-                ? ` · Scanning MC ${mcLoadedReleasedCount}/${mcTrackableReleasedGames.length}`
-                : ""}
-            </span>
+          {activeTab === "hot_deals" ? (
+            !hotDealsSummary.loading &&
+            !hotDealsSummary.needsItadKey && (
+              <span
+                style={{
+                  fontSize: "12px",
+                  color: "#c6d4df",
+                  backgroundColor: "rgba(255,255,255,0.07)",
+                  padding: "4px 10px",
+                  borderRadius: "999px",
+                }}
+              >
+                {hasActiveHotDealsFilters
+                  ? `${hotDealsSummary.visibleCount} of ${hotDealsSummary.loadedCount} deals`
+                  : `${hotDealsSummary.loadedCount} deals`}
+                {hotDealsSummary.excludedCount > 0
+                  ? ` · ${hotDealsSummary.excludedCount} hidden`
+                  : ""}
+                {` · ${country}`}
+                {hotDealsFilters.minMetacritic > 0 &&
+                hotDealsSummary.mcLoadedCount < hotDealsSummary.loadedCount
+                  ? ` · Scanning MC ${hotDealsSummary.mcLoadedCount}/${hotDealsSummary.loadedCount}`
+                  : ""}
+              </span>
+            )
+          ) : (
+            games.length > 0 && (
+              <span
+                style={{
+                  fontSize: "12px",
+                  color: "#c6d4df",
+                  backgroundColor: "rgba(255,255,255,0.07)",
+                  padding: "4px 10px",
+                  borderRadius: "999px",
+                }}
+              >
+                {summary.total} games · {summary.onSaleCount} on sale
+                {itadConfigured ? ` · ${summary.historicalLowCount} at all-time low` : ""}
+                {summary.inFamilyCount > 0 ? ` · ${summary.inFamilyCount} in family` : ""}
+                {` · ${country}`}
+                {(filters.minMetacritic > 0 || sortMode === "metacritic") &&
+                mcLoadedReleasedCount < mcTrackableReleasedGames.length
+                  ? ` · Scanning MC ${mcLoadedReleasedCount}/${mcTrackableReleasedGames.length}`
+                  : ""}
+              </span>
+            )
           )}
         </div>
 
@@ -911,46 +1064,204 @@ export const WishlistPage: React.FC = () => {
         </DialogButton>
       </Focusable>
 
-      {/* Navigation Tabs */}
+      {/* Merged Navigation Tabs + Compact Controls */}
       <Focusable
         flow-children="row"
         navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
         style={{
           display: "flex",
+          justifyContent: "space-between",
           alignItems: "center",
-          gap: "8px",
+          gap: "10px",
           flexWrap: "wrap",
-          marginBottom: "14px",
+          marginBottom:
+            activeTab !== "calendar" && currentHasAnyFilters ? "10px" : "14px",
         }}
       >
-        <Focusable
-          className={`dwb-chip ${activeTab === "wishlist" ? "dwb-chip-active" : ""}`}
-          focusClassName="dwb-focused"
-          onActivate={() => setActiveTab("wishlist")}
-          onClick={() => setActiveTab("wishlist")}
-        >
-          <FaHeart size={11} /> Wishlist ({releasedGames.length})
-        </Focusable>
+        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+          <Focusable
+            className={`dwb-chip ${activeTab === "wishlist" ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={() => setActiveTab("wishlist")}
+            onClick={() => setActiveTab("wishlist")}
+          >
+            <FaHeart size={11} /> Wishlist ({releasedGames.length})
+          </Focusable>
 
-        <Focusable
-          className={`dwb-chip ${activeTab === "hot_deals" ? "dwb-chip-active" : ""}`}
-          focusClassName="dwb-focused"
-          onActivate={() => setActiveTab("hot_deals")}
-          onClick={() => setActiveTab("hot_deals")}
-        >
-          <FaCompass size={11} color={activeTab === "hot_deals" ? "#66c0f4" : undefined} /> Discover
-        </Focusable>
+          <Focusable
+            className={`dwb-chip ${activeTab === "hot_deals" ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={() => setActiveTab("hot_deals")}
+            onClick={() => setActiveTab("hot_deals")}
+          >
+            <FaCompass size={11} color={activeTab === "hot_deals" ? "#66c0f4" : undefined} />{" "}
+            Discover
+          </Focusable>
 
-        <Focusable
-          className={`dwb-chip ${activeTab === "calendar" ? "dwb-chip-active" : ""}`}
-          focusClassName="dwb-focused"
-          onActivate={() => setActiveTab("calendar")}
-          onClick={() => setActiveTab("calendar")}
-        >
-          <FaCalendarAlt size={11} /> Release Calendar
-          {unreleasedCount > 0 ? ` (${unreleasedCount})` : ""}
-        </Focusable>
+          <Focusable
+            className={`dwb-chip ${activeTab === "calendar" ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={() => setActiveTab("calendar")}
+            onClick={() => setActiveTab("calendar")}
+          >
+            <FaCalendarAlt size={11} /> Release Calendar
+            {unreleasedCount > 0 ? ` (${unreleasedCount})` : ""}
+          </Focusable>
+        </div>
+
+        {activeTab !== "calendar" && (
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <Focusable
+              className={`dwb-chip ${currentSearchQuery ? "dwb-chip-active" : ""}`}
+              focusClassName="dwb-focused"
+              onActivate={handleOpenSearch}
+              onClick={handleOpenSearch}
+              style={{ maxWidth: "170px" }}
+            >
+              <FaSearch size={11} style={{ flexShrink: 0 }} />
+              <span
+                style={{
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {currentSearchQuery ? `"${currentSearchQuery}"` : "Search"}
+              </span>
+            </Focusable>
+
+            <Focusable
+              className={`dwb-chip ${currentModalFilterCount > 0 ? "dwb-chip-active" : ""}`}
+              focusClassName="dwb-focused"
+              onActivate={handleOpenFilters}
+              onClick={handleOpenFilters}
+            >
+              <FaFilter size={11} />
+              <span>Filters</span>
+              {currentModalFilterCount > 0 && (
+                <span className="dwb-filter-badge">{currentModalFilterCount}</span>
+              )}
+            </Focusable>
+
+            <div
+              style={{
+                minWidth: activeTab === "hot_deals" ? "205px" : "235px",
+                flexShrink: 0,
+              }}
+            >
+              {activeTab === "hot_deals" ? (
+                <Dropdown
+                  key="hot-deals-sort"
+                  rgOptions={HOT_DEALS_SORT_OPTIONS}
+                  selectedOption={hotDealsSort}
+                  onChange={(opt) => {
+                    if (opt?.data && opt.data !== hotDealsSort) {
+                      uiStateCache.hotDealsScrollTop = 0;
+                      uiStateCache.hotDealsLastAppId = null;
+                      setHotDealsSort(opt.data as HotDealsSortMode);
+                    }
+                  }}
+                />
+              ) : (
+                <Dropdown
+                  key="wishlist-sort"
+                  rgOptions={SORT_OPTIONS}
+                  selectedOption={sortMode}
+                  onChange={(opt) => {
+                    if (opt?.data) {
+                      uiStateCache.sortCustomized = true;
+                      setSortMode(opt.data as SortMode);
+                    }
+                  }}
+                />
+              )}
+            </div>
+          </div>
+        )}
       </Focusable>
+
+      {/* Slim Active Filters Strip (only visible when at least one filter or search is active) */}
+      {activeTab !== "calendar" && currentHasAnyFilters && (
+        <Focusable
+          flow-children="row"
+          navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "8px",
+            backgroundColor: "rgba(0, 0, 0, 0.24)",
+            border: "1px solid rgba(102, 192, 244, 0.2)",
+            borderRadius: "8px",
+            padding: "6px 10px",
+            marginBottom: "14px",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
+            <span style={{ fontSize: "11px", fontWeight: 700, color: "#8f98a0", marginRight: "2px" }}>
+              Active:
+            </span>
+
+            {currentSearchQuery && (
+              <Focusable
+                className="dwb-active-tag"
+                focusClassName="dwb-focused"
+                onActivate={() =>
+                  activeTab === "hot_deals"
+                    ? setHotDealsFilters((prev) => ({ ...prev, searchQuery: "" }))
+                    : setFilters((prev) => ({ ...prev, searchQuery: "" }))
+                }
+                onClick={() =>
+                  activeTab === "hot_deals"
+                    ? setHotDealsFilters((prev) => ({ ...prev, searchQuery: "" }))
+                    : setFilters((prev) => ({ ...prev, searchQuery: "" }))
+                }
+              >
+                <span>&ldquo;{currentSearchQuery}&rdquo;</span>
+                <FaTimes size={9} />
+              </Focusable>
+            )}
+
+            {currentActiveTags.map((tag) => (
+              <Focusable
+                key={tag.key}
+                className="dwb-active-tag"
+                focusClassName="dwb-focused"
+                onActivate={() => handleRemoveFilterTag(tag.key)}
+                onClick={() => handleRemoveFilterTag(tag.key)}
+              >
+                <span>{tag.label}</span>
+                <FaTimes size={9} />
+              </Focusable>
+            ))}
+
+            <Focusable
+              className="dwb-active-tag dwb-active-tag-clear"
+              focusClassName="dwb-focused"
+              onActivate={activeTab === "hot_deals" ? resetHotDealsFilters : resetFilters}
+              onClick={activeTab === "hot_deals" ? resetHotDealsFilters : resetFilters}
+            >
+              Clear All
+            </Focusable>
+          </div>
+
+          {activeTab === "hot_deals" ? (
+            !hotDealsSummary.loading &&
+            !hotDealsSummary.needsItadKey && (
+              <span style={{ fontSize: "11.5px", color: "#9eb4c8", whiteSpace: "nowrap" }}>
+                Showing {hotDealsSummary.visibleCount} of {hotDealsSummary.loadedCount}
+              </span>
+            )
+          ) : (
+            releasedGames.length > 0 && (
+              <span style={{ fontSize: "11.5px", color: "#9eb4c8", whiteSpace: "nowrap" }}>
+                Showing {filteredGames.length} of {releasedGames.length}
+              </span>
+            )
+          )}
+        </Focusable>
+      )}
 
       {activeTab === "hot_deals" ? (
         <HotDealsTab
@@ -961,6 +1272,13 @@ export const WishlistPage: React.FC = () => {
           hltbDisplay={settings.hltbDisplay}
           cardsPerRow={settings.cardsPerRow}
           refreshNonce={hotDealsRefreshNonce}
+          sortMode={hotDealsSort}
+          filters={hotDealsFilters}
+          includeFamilyGames={hotDealsIncludeFamily}
+          hasActiveFilters={hasActiveHotDealsFilters}
+          onResetFilters={resetHotDealsFilters}
+          unexcludedItemsRef={hotDealsUnexcludedRef}
+          onSummaryChange={setHotDealsSummary}
           scrollContainerRef={scrollContainerRef}
           onOpenDetails={handleOpenDetails}
           onGameWishlisted={handleGameWishlistedFromHotDeals}
@@ -1028,177 +1346,6 @@ export const WishlistPage: React.FC = () => {
           {itadError}
         </div>
       )}
-
-      {/* Filter & Sort Toolbar */}
-      <Focusable
-        flow-children="column"
-        navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          gap: "10px",
-          backgroundColor: "rgba(0,0,0,0.26)",
-          borderRadius: "10px",
-          padding: "12px 14px",
-          marginBottom: "18px",
-          border: "1px solid rgba(255,255,255,0.06)",
-        }}
-      >
-        {/* Row 1: Search, Sort & Count */}
-        <Focusable
-          flow-children="row"
-          navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: "10px",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
-            <Focusable
-              className={`dwb-chip ${filters.searchQuery ? "dwb-chip-active" : ""}`}
-              focusClassName="dwb-focused"
-              onActivate={handleOpenSearch}
-              onClick={handleOpenSearch}
-            >
-              <FaSearch size={11} />{" "}
-              {filters.searchQuery ? `"${filters.searchQuery}"` : "Search"}
-            </Focusable>
-
-            <div style={{ minWidth: "255px", flexShrink: 0 }}>
-              <Dropdown
-                rgOptions={SORT_OPTIONS}
-                selectedOption={sortMode}
-                onChange={(opt) => {
-                  if (opt?.data) {
-                    uiStateCache.sortCustomized = true;
-                    setSortMode(opt.data as SortMode);
-                  }
-                }}
-              />
-            </div>
-
-            {hasActiveFilters && (
-              <Focusable
-                className="dwb-chip"
-                focusClassName="dwb-focused"
-                onActivate={resetFilters}
-                onClick={resetFilters}
-              >
-                <FaFilter size={11} /> Clear Filters
-              </Focusable>
-            )}
-          </div>
-
-          {releasedGames.length > 0 && (
-            <span style={{ fontSize: "12px", color: "#9eb4c8", whiteSpace: "nowrap" }}>
-              Showing {filteredGames.length} of {releasedGames.length}
-            </span>
-          )}
-        </Focusable>
-
-        {/* Row 2: Quick Filters */}
-        <Focusable
-          flow-children="row"
-          navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-          style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}
-        >
-          <Focusable
-            className={`dwb-chip ${filters.onSaleOnly ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={() => setFilters((p) => ({ ...p, onSaleOnly: !p.onSaleOnly }))}
-            onClick={() => setFilters((p) => ({ ...p, onSaleOnly: !p.onSaleOnly }))}
-          >
-            <FaTag size={11} /> On Sale
-          </Focusable>
-
-          {itadConfigured && (
-            <Focusable
-              className={`dwb-chip ${filters.historicalLowOnly ? "dwb-chip-active" : ""}`}
-              focusClassName="dwb-focused"
-              onActivate={() =>
-                setFilters((p) => ({ ...p, historicalLowOnly: !p.historicalLowOnly }))
-              }
-              onClick={() =>
-                setFilters((p) => ({ ...p, historicalLowOnly: !p.historicalLowOnly }))
-              }
-            >
-              ★ Historical Low
-            </Focusable>
-          )}
-
-          <Focusable
-            className={`dwb-chip ${filters.deckVerifiedOnly ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={() =>
-              setFilters((p) => ({ ...p, deckVerifiedOnly: !p.deckVerifiedOnly }))
-            }
-            onClick={() =>
-              setFilters((p) => ({ ...p, deckVerifiedOnly: !p.deckVerifiedOnly }))
-            }
-          >
-            Deck Verified+
-          </Focusable>
-
-          {(summary.inFamilyCount > 0 || activeFamilyFilter !== "all") && (
-            <Focusable
-              className={`dwb-chip ${activeFamilyFilter !== "all" ? "dwb-chip-active" : ""}`}
-              focusClassName="dwb-focused"
-              onActivate={handleCycleFamily}
-              onClick={handleCycleFamily}
-            >
-              <FaUsers size={11} /> {FAMILY_FILTER_LABELS[activeFamilyFilter]}
-            </Focusable>
-          )}
-        </Focusable>
-
-        {/* Row 3: Price, Quality & Length */}
-        <Focusable
-          flow-children="row"
-          navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-          style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}
-        >
-          <Focusable
-            className={`dwb-chip ${filters.maxPrice > 0 ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={handleCyclePrice}
-            onClick={handleCyclePrice}
-          >
-            {formatPriceFilterLabel(filters.maxPrice, country)}
-          </Focusable>
-
-          <Focusable
-            className={`dwb-chip ${filters.minMetacritic > 0 ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={handleCycleMetacritic}
-            onClick={handleCycleMetacritic}
-          >
-            {filters.minMetacritic > 0 ? `MC ${filters.minMetacritic}+` : "MC: Any"}
-          </Focusable>
-
-          <Focusable
-            className={`dwb-chip ${filters.minReviewPercent > 0 ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={handleCycleReviews}
-            onClick={handleCycleReviews}
-          >
-            {filters.minReviewPercent > 0
-              ? `Reviews ${filters.minReviewPercent}%+`
-              : "Reviews: Any"}
-          </Focusable>
-
-          <Focusable
-            className={`dwb-chip ${filters.lengthFilter !== "any" ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={handleCycleLength}
-            onClick={handleCycleLength}
-          >
-            <FaClock size={11} /> {LENGTH_LABELS[filters.lengthFilter]}
-          </Focusable>
-        </Focusable>
-      </Focusable>
 
       {/* Main Content */}
       {loading ? (

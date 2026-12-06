@@ -2,16 +2,14 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { call, toaster } from "@decky/api";
 import {
   DialogButton,
-  Dropdown,
   Focusable,
   NavEntryPositionPreferences,
   showModal,
   Spinner,
 } from "@decky/ui";
-import { FaClock, FaFilter, FaSearch, FaSteam, FaUsers } from "react-icons/fa";
+import { FaSteam, FaUsers } from "react-icons/fa";
 import { IgnoreReasonModal } from "./IgnoreReasonModal";
 import { ItadIcon } from "./ItadIcon";
-import { SearchModal } from "./SearchModal";
 import {
   addAppToSteamWishlist,
   fetchSteamUserGameInterestState,
@@ -27,13 +25,12 @@ import type {
   HltbDisplayMode,
   HotDealsResponse,
   HotDealsSortMode,
-  LengthFilter,
   SteamFamilyLibrary,
   WishlistFilters,
   WishlistGame,
   WishlistSettings,
 } from "./types";
-import { createResetFilters, uiStateCache } from "./uiStateCache";
+import { uiStateCache } from "./uiStateCache";
 import {
   chunkIntoRows,
   computeDealMetrics,
@@ -42,7 +39,6 @@ import {
   formatFamilyBadgeLabel,
   formatHltbPill,
   formatPrice,
-  formatPriceFilterLabel,
   formatReviewCount,
   getDeckCompatInfo,
   getMetacriticColor,
@@ -52,23 +48,22 @@ import {
 const HOT_DEALS_PAGE_LIMIT = 100;
 const HLTB_BATCH_SIZE = 6;
 const MC_BATCH_SIZE = 8;
-const PRICE_CYCLE = [0, 5, 10, 15, 20, 30, 50];
-const MC_CYCLE = [0, 70, 80, 85, 90];
-const REVIEW_CYCLE = [0, 70, 80, 90, 95];
-const LENGTH_CYCLE: LengthFilter[] = ["any", "short", "medium", "long"];
-const LENGTH_LABELS: Record<LengthFilter, string> = {
-  any: "Length: Any",
-  short: "Length: <10h",
-  medium: "Length: 10–25h",
-  long: "Length: 25h+",
-};
 const DCC_IGNORE_CLASS = "dwb-dcc-ignore-modaloverlay";
 
-const SORT_OPTIONS: { data: HotDealsSortMode; label: string }[] = [
+export const HOT_DEALS_SORT_OPTIONS: { data: HotDealsSortMode; label: string }[] = [
   { data: "hot", label: "Sort: Hottest Deals" },
   { data: "popular", label: "Sort: Most Popular" },
   { data: "waitlisted", label: "Sort: Most Wishlisted" },
 ];
+
+export interface HotDealsSummary {
+  visibleCount: number;
+  loadedCount: number;
+  excludedCount: number;
+  mcLoadedCount: number;
+  loading: boolean;
+  needsItadKey: boolean;
+}
 
 interface HotDealsTabProps {
   wishlistAppIds: number[];
@@ -78,6 +73,13 @@ interface HotDealsTabProps {
   hltbDisplay: HltbDisplayMode;
   cardsPerRow: number;
   refreshNonce: number;
+  sortMode: HotDealsSortMode;
+  filters: WishlistFilters;
+  includeFamilyGames: boolean;
+  hasActiveFilters: boolean;
+  onResetFilters: () => void;
+  unexcludedItemsRef?: React.MutableRefObject<WishlistGame[]>;
+  onSummaryChange?: (summary: HotDealsSummary) => void;
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
   onOpenDetails: (
     game: WishlistGame,
@@ -100,21 +102,17 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
   hltbDisplay,
   cardsPerRow,
   refreshNonce,
+  sortMode,
+  filters,
+  includeFamilyGames,
+  hasActiveFilters,
+  onResetFilters,
+  unexcludedItemsRef,
+  onSummaryChange,
   scrollContainerRef,
   onOpenDetails,
   onGameWishlisted,
 }) => {
-  const [sortMode, setSortMode] = useState<HotDealsSortMode>(() =>
-    SORT_OPTIONS.some((opt) => opt.data === uiStateCache.hotDealsSort)
-      ? uiStateCache.hotDealsSort
-      : "hot"
-  );
-  const [includeFamilyGames, setIncludeFamilyGames] = useState<boolean>(
-    () => uiStateCache.hotDealsIncludeFamily
-  );
-  const [filters, setFilters] = useState<WishlistFilters>(() => ({
-    ...uiStateCache.hotDealsFilters,
-  }));
   const [items, setItems] = useState<WishlistGame[]>(() => uiStateCache.hotDealsItems);
   const [nextOffset, setNextOffset] = useState<number>(() => uiStateCache.hotDealsNextOffset);
   const [hasMore, setHasMore] = useState<boolean>(() => uiStateCache.hotDealsHasMore);
@@ -170,18 +168,6 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
       settings.itadDrmFilter,
     ]
   );
-
-  useEffect(() => {
-    uiStateCache.hotDealsSort = sortMode;
-  }, [sortMode]);
-
-  useEffect(() => {
-    uiStateCache.hotDealsIncludeFamily = includeFamilyGames;
-  }, [includeFamilyGames]);
-
-  useEffect(() => {
-    uiStateCache.hotDealsFilters = filters;
-  }, [filters]);
 
   const mergeHltbUpdates = useCallback((updates: Record<string, HltbData>) => {
     setItems((prev) => {
@@ -371,6 +357,31 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
     () => unexcludedItems.filter((g) => g.metacriticLoaded).length,
     [unexcludedItems]
   );
+
+  useEffect(() => {
+    if (unexcludedItemsRef) {
+      unexcludedItemsRef.current = unexcludedItems;
+    }
+  }, [unexcludedItems, unexcludedItemsRef]);
+
+  useEffect(() => {
+    onSummaryChange?.({
+      visibleCount: visibleDeals.length,
+      loadedCount: unexcludedItems.length,
+      excludedCount,
+      mcLoadedCount,
+      loading,
+      needsItadKey,
+    });
+  }, [
+    onSummaryChange,
+    visibleDeals.length,
+    unexcludedItems.length,
+    excludedCount,
+    mcLoadedCount,
+    loading,
+    needsItadKey,
+  ]);
 
   // Restore scroll position & card focus when returning from Steam Store or switching back to Hot Deals.
   useLayoutEffect(() => {
@@ -772,57 +783,6 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
     [busyAppIds, executeQuickIgnore]
   );
 
-  const handleOpenSearch = () => {
-    showModal(
-      <SearchModal
-        initialQuery={filters.searchQuery}
-        title="Search Discover"
-        onApply={(q) => setFilters((prev) => ({ ...prev, searchQuery: q }))}
-      />
-    );
-  };
-
-  const handleCyclePrice = () => {
-    const idx = PRICE_CYCLE.indexOf(filters.maxPrice);
-    const next = PRICE_CYCLE[(idx + 1) % PRICE_CYCLE.length];
-    setFilters((prev) => ({ ...prev, maxPrice: next }));
-  };
-
-  const handleCycleMetacritic = () => {
-    const idx = MC_CYCLE.indexOf(filters.minMetacritic);
-    const next = MC_CYCLE[(idx + 1) % MC_CYCLE.length];
-    setFilters((prev) => ({ ...prev, minMetacritic: next }));
-  };
-
-  const handleCycleReviews = () => {
-    const idx = REVIEW_CYCLE.indexOf(filters.minReviewPercent);
-    const next = REVIEW_CYCLE[(idx + 1) % REVIEW_CYCLE.length];
-    setFilters((prev) => ({ ...prev, minReviewPercent: next }));
-  };
-
-  const handleCycleLength = () => {
-    const idx = LENGTH_CYCLE.indexOf(filters.lengthFilter);
-    const next = LENGTH_CYCLE[(idx + 1) % LENGTH_CYCLE.length];
-    setFilters((prev) => ({ ...prev, lengthFilter: next }));
-  };
-
-  const hasActiveFilters =
-    filters.historicalLowOnly ||
-    filters.deckVerifiedOnly ||
-    includeFamilyGames ||
-    filters.maxPrice > 0 ||
-    filters.minMetacritic > 0 ||
-    filters.minReviewPercent > 0 ||
-    filters.lengthFilter !== "any" ||
-    filters.searchQuery.trim().length > 0;
-
-  const resetFilters = () => {
-    uiStateCache.hotDealsScrollTop = 0;
-    uiStateCache.hotDealsLastAppId = null;
-    setIncludeFamilyGames(false);
-    setFilters(createResetFilters());
-  };
-
   const handleLoadMoreDeals = () => {
     if (loadingMore || !hasMore) return;
     const container = scrollContainerRef.current;
@@ -844,180 +804,6 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
       navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
       style={{ display: "flex", flexDirection: "column", gap: "16px" }}
     >
-      {/* Filter & Sort Toolbar (matches WishlistPage layout) */}
-      <Focusable
-        flow-children="column"
-        navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          gap: "10px",
-          backgroundColor: "rgba(0,0,0,0.26)",
-          borderRadius: "10px",
-          padding: "12px 14px",
-          border: "1px solid rgba(255,255,255,0.06)",
-        }}
-      >
-        {/* Row 1: Search, Sort Dropdown, Clear Filters & Count */}
-        <Focusable
-          flow-children="row"
-          navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: "10px",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
-            <Focusable
-              className={`dwb-chip ${filters.searchQuery ? "dwb-chip-active" : ""}`}
-              focusClassName="dwb-focused"
-              onActivate={handleOpenSearch}
-              onClick={handleOpenSearch}
-            >
-              <FaSearch size={11} />{" "}
-              {filters.searchQuery ? `"${filters.searchQuery}"` : "Search"}
-            </Focusable>
-
-            <div style={{ minWidth: "255px", flexShrink: 0 }}>
-              <Dropdown
-                rgOptions={SORT_OPTIONS}
-                selectedOption={sortMode}
-                onChange={(opt) => {
-                  if (opt?.data && opt.data !== sortMode) {
-                    uiStateCache.hotDealsScrollTop = 0;
-                    uiStateCache.hotDealsLastAppId = null;
-                    setSortMode(opt.data as HotDealsSortMode);
-                  }
-                }}
-              />
-            </div>
-
-            {hasActiveFilters && (
-              <Focusable
-                className="dwb-chip"
-                focusClassName="dwb-focused"
-                onActivate={resetFilters}
-                onClick={resetFilters}
-              >
-                <FaFilter size={11} /> Clear Filters
-              </Focusable>
-            )}
-          </div>
-
-          {!loading && !needsItadKey && (
-            <span style={{ fontSize: "12px", color: "#9eb4c8", whiteSpace: "nowrap" }}>
-              Showing {visibleDeals.length} of {unexcludedItems.length}
-              {excludedCount > 0 ? ` · ${excludedCount} hidden` : ""}
-              {filters.minMetacritic > 0 && mcLoadedCount < unexcludedItems.length
-                ? ` · Scanning MC ${mcLoadedCount}/${unexcludedItems.length}`
-                : ""}
-              {" · X: Wishlist · Y: Ignore · ☰: Store"}
-            </span>
-          )}
-        </Focusable>
-
-        {/* Row 2: Quick Filters */}
-        <Focusable
-          flow-children="row"
-          navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-          style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}
-        >
-          <Focusable
-            className={`dwb-chip ${filters.historicalLowOnly ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={() =>
-              setFilters((p) => ({ ...p, historicalLowOnly: !p.historicalLowOnly }))
-            }
-            onClick={() =>
-              setFilters((p) => ({ ...p, historicalLowOnly: !p.historicalLowOnly }))
-            }
-          >
-            ★ Historical Low
-          </Focusable>
-
-          <Focusable
-            className={`dwb-chip ${filters.deckVerifiedOnly ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={() =>
-              setFilters((p) => ({ ...p, deckVerifiedOnly: !p.deckVerifiedOnly }))
-            }
-            onClick={() =>
-              setFilters((p) => ({ ...p, deckVerifiedOnly: !p.deckVerifiedOnly }))
-            }
-          >
-            Deck Verified+
-          </Focusable>
-
-          {(familyLibrary.inFamily || includeFamilyGames) && (
-            <Focusable
-              className={`dwb-chip ${includeFamilyGames ? "dwb-chip-active" : ""}`}
-              focusClassName="dwb-focused"
-              onActivate={() => {
-                uiStateCache.hotDealsScrollTop = 0;
-                uiStateCache.hotDealsLastAppId = null;
-                setIncludeFamilyGames((v) => !v);
-              }}
-              onClick={() => {
-                uiStateCache.hotDealsScrollTop = 0;
-                uiStateCache.hotDealsLastAppId = null;
-                setIncludeFamilyGames((v) => !v);
-              }}
-            >
-              <FaUsers size={11} />{" "}
-              {includeFamilyGames ? "Showing Family Games" : "Show Family Games"}
-            </Focusable>
-          )}
-        </Focusable>
-
-        {/* Row 3: Price, Quality & Length */}
-        <Focusable
-          flow-children="row"
-          navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-          style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}
-        >
-          <Focusable
-            className={`dwb-chip ${filters.maxPrice > 0 ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={handleCyclePrice}
-            onClick={handleCyclePrice}
-          >
-            {formatPriceFilterLabel(filters.maxPrice, country)}
-          </Focusable>
-
-          <Focusable
-            className={`dwb-chip ${filters.minMetacritic > 0 ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={handleCycleMetacritic}
-            onClick={handleCycleMetacritic}
-          >
-            {filters.minMetacritic > 0 ? `MC ${filters.minMetacritic}+` : "MC: Any"}
-          </Focusable>
-
-          <Focusable
-            className={`dwb-chip ${filters.minReviewPercent > 0 ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={handleCycleReviews}
-            onClick={handleCycleReviews}
-          >
-            {filters.minReviewPercent > 0
-              ? `Reviews ${filters.minReviewPercent}%+`
-              : "Reviews: Any"}
-          </Focusable>
-
-          <Focusable
-            className={`dwb-chip ${filters.lengthFilter !== "any" ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={handleCycleLength}
-            onClick={handleCycleLength}
-          >
-            <FaClock size={11} /> {LENGTH_LABELS[filters.lengthFilter]}
-          </Focusable>
-        </Focusable>
-      </Focusable>
-
       {loading ? (
         <div
           style={{
@@ -1083,7 +869,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
             style={{ display: "inline-flex", gap: "10px", justifyContent: "center" }}
           >
             {hasActiveFilters && (
-              <DialogButton onClick={resetFilters} style={{ width: "auto", padding: "8px 18px" }}>
+              <DialogButton onClick={onResetFilters} style={{ width: "auto", padding: "8px 18px" }}>
                 Reset Filters
               </DialogButton>
             )}
