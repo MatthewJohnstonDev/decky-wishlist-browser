@@ -47,12 +47,12 @@ export const IgnoreReasonModal: React.FC<IgnoreReasonModalProps> = ({
               textAlign: "left",
             }}
           >
-            <FaEyeSlash size={15} color="#9eb4c8" style={{ flexShrink: 0 }} />
+            <FaEyeSlash size={15} color="currentColor" style={{ flexShrink: 0, opacity: 0.9 }} />
             <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-              <span style={{ fontSize: "14px", fontWeight: 700, color: "#ffffff" }}>
+              <span style={{ fontSize: "14px", fontWeight: 700, color: "inherit" }}>
                 Not Interested
               </span>
-              <span style={{ fontSize: "11px", color: "#9eb4c8", fontWeight: 400 }}>
+              <span style={{ fontSize: "11px", color: "inherit", opacity: 0.78, fontWeight: 400 }}>
                 Hide from Discover and mark as Not Interested on Steam
               </span>
             </div>
@@ -68,12 +68,12 @@ export const IgnoreReasonModal: React.FC<IgnoreReasonModalProps> = ({
               textAlign: "left",
             }}
           >
-            <FaCheckCircle size={15} color="#a4d007" style={{ flexShrink: 0 }} />
+            <FaCheckCircle size={15} color="currentColor" style={{ flexShrink: 0, opacity: 0.9 }} />
             <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-              <span style={{ fontSize: "14px", fontWeight: 700, color: "#ffffff" }}>
+              <span style={{ fontSize: "14px", fontWeight: 700, color: "inherit" }}>
                 Owned Elsewhere
               </span>
-              <span style={{ fontSize: "11px", color: "#9eb4c8", fontWeight: 400 }}>
+              <span style={{ fontSize: "11px", color: "inherit", opacity: 0.78, fontWeight: 400 }}>
                 Hide from Discover and mark as Played on Another Platform on Steam
               </span>
             </div>

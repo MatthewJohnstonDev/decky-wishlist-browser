@@ -18,6 +18,7 @@ import {
   focusGamepadElement,
   ignoreAppInSteamClient,
   isAppExcludedInClient,
+  openSteamStorePage,
   readClientExcludedAppIds,
   type SteamIgnoreReason,
 } from "./steamClient";
@@ -64,9 +65,7 @@ const DCC_IGNORE_CLASS = "dwb-dcc-ignore-modaloverlay";
 const SORT_OPTIONS: { data: HotDealsSortMode; label: string }[] = [
   { data: "hot", label: "Sort: Hottest Deals" },
   { data: "popular", label: "Sort: Most Popular" },
-  { data: "waitlisted", label: "Sort: Most Waitlisted" },
-  { data: "cut", label: "Sort: Biggest Discount" },
-  { data: "price", label: "Sort: Price (Low → High)" },
+  { data: "waitlisted", label: "Sort: Most Wishlisted" },
 ];
 
 interface HotDealsTabProps {
@@ -101,7 +100,11 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
   onOpenDetails,
   onGameWishlisted,
 }) => {
-  const [sortMode, setSortMode] = useState<HotDealsSortMode>(() => uiStateCache.hotDealsSort);
+  const [sortMode, setSortMode] = useState<HotDealsSortMode>(() =>
+    SORT_OPTIONS.some((opt) => opt.data === uiStateCache.hotDealsSort)
+      ? uiStateCache.hotDealsSort
+      : "hot"
+  );
   const [filters, setFilters] = useState<WishlistFilters>(() => ({
     ...uiStateCache.hotDealsFilters,
   }));
@@ -863,7 +866,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
               {filters.minMetacritic > 0 && mcLoadedCount < unexcludedItems.length
                 ? ` · Scanning MC ${mcLoadedCount}/${unexcludedItems.length}`
                 : ""}
-              {" · X: Wishlist · Y: Ignore"}
+              {" · X: Wishlist · Y: Ignore · ☰: Store"}
             </span>
           )}
         </Focusable>
@@ -1082,6 +1085,14 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
                   });
                 };
 
+                const openCardStorePage = () => {
+                  uiStateCache.hotDealsLastAppId = game.appId;
+                  if (scrollContainerRef.current) {
+                    uiStateCache.hotDealsScrollTop = scrollContainerRef.current.scrollTop;
+                  }
+                  openSteamStorePage(game.appId);
+                };
+
                 return (
                   <Focusable
                     key={game.appId}
@@ -1099,6 +1110,8 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
                     onSecondaryButton={() => void handleQuickWishlist(game)}
                     onOptionsActionDescription="Ignore"
                     onOptionsButton={() => handleQuickIgnore(game)}
+                    onMenuActionDescription="Steam Store"
+                    onMenuButton={openCardStorePage}
                     onActivate={openCardDetails}
                     onClick={openCardDetails}
                     {...({
