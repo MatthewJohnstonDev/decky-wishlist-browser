@@ -1,5 +1,9 @@
 import type {
   CalendarSection,
+  CollectionGameSortMode,
+  CollectionKindFilter,
+  CollectionSortMode,
+  CollectionSummary,
   DealMetrics,
   HltbData,
   HltbDisplayMode,
@@ -905,6 +909,140 @@ export function formatReleaseDateShort(
     return releaseText.trim();
   }
   return null;
+}
+
+export function formatRelativeReleaseAge(
+  epochSec: number | null | undefined,
+  nowEpochSec = Date.now() / 1000
+): string | null {
+  if (typeof epochSec !== "number" || !Number.isFinite(epochSec) || epochSec <= 0) {
+    return null;
+  }
+  const ageSec = nowEpochSec - epochSec;
+  if (ageSec < 0) {
+    return null;
+  }
+  const days = Math.floor(ageSec / 86400);
+  if (days <= 0) return "Released today";
+  if (days === 1) return "1 day ago";
+  return `${days} days ago`;
+}
+
+export function getRecentWishlistReleases(
+  games: WishlistGame[],
+  nowEpochSec?: number,
+  windowDays = 30
+): WishlistGame[] {
+  const now =
+    typeof nowEpochSec === "number" && Number.isFinite(nowEpochSec)
+      ? nowEpochSec
+      : Date.now() / 1000;
+  const cutoff = now - Math.max(1, windowDays) * 86400;
+
+  return games
+    .filter((game) => {
+      if (isUnreleasedGame(game, now)) {
+        return false;
+      }
+      const rd = game.releaseDate;
+      return typeof rd === "number" && Number.isFinite(rd) && rd > 0 && rd >= cutoff && rd <= now;
+    })
+    .sort((a, b) => (b.releaseDate ?? 0) - (a.releaseDate ?? 0) || a.name.localeCompare(b.name));
+}
+
+export function filterAndSortCollections(
+  collections: CollectionSummary[],
+  opts: {
+    kindFilter: CollectionKindFilter;
+    sortMode: CollectionSortMode;
+    searchQuery?: string;
+    onlyWithMissing?: boolean;
+  }
+): CollectionSummary[] {
+  const query = (opts.searchQuery || "").trim().toLowerCase();
+  const filtered = collections.filter((col) => {
+    if (opts.kindFilter !== "all" && col.kind !== opts.kindFilter) {
+      return false;
+    }
+    if (query && !col.name.toLowerCase().includes(query)) {
+      return false;
+    }
+    if (opts.onlyWithMissing && col.catalogLoaded && (col.missingCount ?? 0) <= 0) {
+      return false;
+    }
+    return true;
+  });
+
+  const sorted = [...filtered];
+  sorted.sort((a, b) => {
+    if (opts.sortMode === "discount_desc") {
+      const dA = a.bestDiscountPct ?? -1;
+      const dB = b.bestDiscountPct ?? -1;
+      if (dB !== dA) return dB - dA;
+      const mA = a.missingCount ?? -1;
+      const mB = b.missingCount ?? -1;
+      if (mB !== mA) return mB - mA;
+      if (b.ownedCount !== a.ownedCount) return b.ownedCount - a.ownedCount;
+      return a.name.localeCompare(b.name);
+    }
+    if (opts.sortMode === "missing_desc") {
+      const mA = a.missingCount ?? -1;
+      const mB = b.missingCount ?? -1;
+      if (mB !== mA) return mB - mA;
+      if (b.ownedCount !== a.ownedCount) return b.ownedCount - a.ownedCount;
+      return a.name.localeCompare(b.name);
+    }
+    if (opts.sortMode === "name_asc") {
+      return a.name.localeCompare(b.name);
+    }
+    // Default: "owned_desc"
+    if (b.ownedCount !== a.ownedCount) return b.ownedCount - a.ownedCount;
+    const mA = a.missingCount ?? -1;
+    const mB = b.missingCount ?? -1;
+    if (mB !== mA) return mB - mA;
+    return a.name.localeCompare(b.name);
+  });
+
+  return sorted;
+}
+
+export function sortCollectionGames(
+  games: WishlistGame[],
+  sortMode: CollectionGameSortMode
+): WishlistGame[] {
+  const sorted = [...games];
+  sorted.sort((a, b) => {
+    if (sortMode === "discount") {
+      const dA = computeDealMetrics(a).bestDiscountPct;
+      const dB = computeDealMetrics(b).bestDiscountPct;
+      if (dB !== dA) return dB - dA;
+      const rA = a.reviewPercent ?? -1;
+      const rB = b.reviewPercent ?? -1;
+      if (rB !== rA) return rB - rA;
+      return a.name.localeCompare(b.name);
+    }
+    if (sortMode === "price_asc") {
+      const pA = computeDealMetrics(a).bestPriceCents ?? Number.MAX_SAFE_INTEGER;
+      const pB = computeDealMetrics(b).bestPriceCents ?? Number.MAX_SAFE_INTEGER;
+      if (pA !== pB) return pA - pB;
+      return a.name.localeCompare(b.name);
+    }
+    if (sortMode === "reviews") {
+      const rA = a.reviewPercent ?? -1;
+      const rB = b.reviewPercent ?? -1;
+      if (rB !== rA) return rB - rA;
+      if (b.reviewCount !== a.reviewCount) return b.reviewCount - a.reviewCount;
+      return a.name.localeCompare(b.name);
+    }
+    if (sortMode === "release_date") {
+      const rdA = a.releaseDate ?? 0;
+      const rdB = b.releaseDate ?? 0;
+      if (rdB !== rdA) return rdB - rdA;
+      return a.name.localeCompare(b.name);
+    }
+    return a.name.localeCompare(b.name);
+  });
+  return sorted;
 }
 
 export function groupWishlistCalendar(

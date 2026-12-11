@@ -320,6 +320,103 @@ export function readClientExcludedAppIds(
   return Array.from(excluded);
 }
 
+/**
+ * Collect Steam AppIDs personally owned by the current user (excluding Steam Family shared games,
+ * non-Steam shortcuts, and non-game tools/runtimes where app_type metadata is available).
+ * Ordered by playtime/recency descending so actively played games are prioritized.
+ */
+export function readClientOwnedAppIds(): number[] {
+  const currentAccountId = steamId64ToAccountId(detectCurrentSteamId());
+  const ranked = new Map<number, { played: number; lastPlayed: number; minutes: number }>();
+
+  const register = (aid: number, lastPlayed = 0, minutes = 0) => {
+    if (!Number.isInteger(aid) || aid <= 0 || aid >= 2147483648) return;
+    const prev = ranked.get(aid);
+    const played = lastPlayed > 0 || minutes > 0 ? 1 : 0;
+    if (
+      !prev ||
+      played > prev.played ||
+      lastPlayed > prev.lastPlayed ||
+      minutes > prev.minutes
+    ) {
+      ranked.set(aid, { played, lastPlayed, minutes });
+    }
+  };
+
+  try {
+    const appStore = getAppStoreObject();
+    if (appStore && typeof appStore === "object") {
+      const overviews = collectAppStoreOverviews(appStore);
+      for (const ov of overviews) {
+        const aid = Number(ov.appid ?? ov.appId ?? 0);
+        if (!Number.isInteger(aid) || aid <= 0 || aid >= 2147483648) continue;
+        // Skip tools, runtimes, soundtracks, videos, demos, etc. when app_type is known (1 = Game)
+        const appType = ov.app_type !== undefined ? Number(ov.app_type) : 1;
+        if (Number.isFinite(appType) && appType !== 1) continue;
+        if (isOverviewSharedFromFamily(ov, currentAccountId)) continue;
+        const lastPlayed = Number(ov.rt_last_time_played ?? 0) || 0;
+        const minutes = Number(ov.minutes_playtime_forever ?? 0) || 0;
+        register(aid, lastPlayed, minutes);
+      }
+    }
+  } catch {
+    // Ignore appStore read errors
+  }
+
+  try {
+    const dyn = resolveDynamicStore();
+    if (dyn && typeof dyn === "object") {
+      const dynOwned = new Set<number>();
+      collectPositiveSteamAppIds(dyn.m_setOwnedApps, dynOwned);
+      collectPositiveSteamAppIds(dyn.rgOwnedApps, dynOwned);
+      const appStore = getAppStoreObject();
+      dynOwned.forEach((aid) => {
+        if (ranked.has(aid)) return;
+        try {
+          const ov = appStore?.GetAppOverviewByAppID?.(aid);
+          if (ov) {
+            const appType = ov.app_type !== undefined ? Number(ov.app_type) : 1;
+            if (Number.isFinite(appType) && appType !== 1) return;
+            if (isOverviewSharedFromFamily(ov, currentAccountId)) return;
+          }
+        } catch {
+          // Ignore per-app overview errors
+        }
+        register(aid, 0, 0);
+      });
+    }
+  } catch {
+    // Ignore dynamicStore read errors
+  }
+
+  return Array.from(ranked.entries())
+    .sort((a, b) => {
+      if (b[1].played !== a[1].played) return b[1].played - a[1].played;
+      if (b[1].lastPlayed !== a[1].lastPlayed) return b[1].lastPlayed - a[1].lastPlayed;
+      if (b[1].minutes !== a[1].minutes) return b[1].minutes - a[1].minutes;
+      return a[0] - b[0];
+    })
+    .map(([aid]) => aid);
+}
+
+/**
+ * Collect Steam AppIDs ignored by the current user in Steam's local DynamicStore.
+ */
+export function readClientIgnoredAppIds(): number[] {
+  const ignored = new Set<number>();
+  try {
+    const dyn = resolveDynamicStore();
+    if (dyn && typeof dyn === "object") {
+      collectPositiveSteamAppIds(dyn.m_setIgnoredApps, ignored);
+      collectPositiveSteamAppIds(dyn.m_mapIgnoredApps, ignored);
+      collectPositiveSteamAppIds(dyn.rgIgnoredApps, ignored);
+    }
+  } catch {
+    // Ignore
+  }
+  return Array.from(ignored);
+}
+
 export function isAppExcludedInClient(
   appId: number,
   extraExcluded?: Set<number>,

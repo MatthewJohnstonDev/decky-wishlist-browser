@@ -13,20 +13,28 @@ import {
 import {
   FaArrowLeft,
   FaCalendarAlt,
+  FaClock,
   FaCompass,
   FaFilter,
   FaHeart,
+  FaLayerGroup,
   FaSearch,
   FaSteam,
   FaSync,
   FaTimes,
   FaUsers,
 } from "react-icons/fa";
+import {
+  COLLECTION_SORT_OPTIONS,
+  CollectionsTab,
+  type CollectionsTabSummary,
+} from "./CollectionsTab";
 import { DeckCompatBadge } from "./DeckCompatIcon";
 import { FiltersModal } from "./FiltersModal";
 import { GameDetailModal } from "./GameDetailModal";
 import { HOT_DEALS_SORT_OPTIONS, HotDealsTab, type HotDealsSummary } from "./HotDealsTab";
 import { ItadIcon } from "./ItadIcon";
+import { RecentReleasesTab } from "./RecentReleasesTab";
 import { ReleaseCalendarTab } from "./ReleaseCalendarTab";
 import { SearchModal } from "./SearchModal";
 import {
@@ -42,6 +50,10 @@ import {
 } from "./steamClient";
 import type {
   BrowserTab,
+  CollectionGameSortMode,
+  CollectionKind,
+  CollectionKindFilter,
+  CollectionSortMode,
   HltbData,
   HotDealsSortMode,
   SortMode,
@@ -66,6 +78,7 @@ import {
   filterAndSortWishlist,
   getActiveFilterTags,
   getMetacriticColor,
+  getRecentWishlistReleases,
   getReviewColor,
   groupWishlistCalendar,
   isUnreleasedGame,
@@ -208,14 +221,14 @@ const PAGE_CSS = `
     min-width: 0;
   }
   .dwb-tab-bar .dwb-chip {
-    padding: 7px 10px;
-    font-size: 12px;
+    padding: 7px 9px;
+    font-size: 11.5px;
     gap: 5px;
   }
   .dwb-sort-dropdown {
-    width: 185px;
-    min-width: 160px;
-    max-width: 185px;
+    width: 175px;
+    min-width: 155px;
+    max-width: 175px;
     flex-shrink: 0;
   }
   .dwb-sort-dropdown > div {
@@ -259,6 +272,36 @@ export const WishlistPage: React.FC = () => {
   const [sortMode, setSortMode] = useState<SortMode>(() => uiStateCache.sortMode);
   const [visibleLimit, setVisibleLimit] = useState(() => uiStateCache.visibleLimit);
   const [hotDealsRefreshNonce, setHotDealsRefreshNonce] = useState(0);
+  const [collectionsRefreshNonce, setCollectionsRefreshNonce] = useState(0);
+  const [collectionsKindFilter, setCollectionsKindFilter] = useState<CollectionKindFilter>(
+    () => uiStateCache.collectionsKindFilter
+  );
+  const [collectionsSort, setCollectionsSort] = useState<CollectionSortMode>(
+    () => uiStateCache.collectionsSort
+  );
+  const [collectionsSearchQuery, setCollectionsSearchQuery] = useState<string>(
+    () => uiStateCache.collectionsSearchQuery
+  );
+  const [collectionsOnlyWithMissing, setCollectionsOnlyWithMissing] = useState<boolean>(
+    () => uiStateCache.collectionsOnlyWithMissing
+  );
+  const [selectedCollection, setSelectedCollection] = useState<{
+    id: string;
+    kind: CollectionKind;
+    name: string;
+  } | null>(() => uiStateCache.selectedCollection);
+  const [collectionGameSort, setCollectionGameSort] = useState<CollectionGameSortMode>(
+    () => uiStateCache.collectionGameSort
+  );
+  const [collectionsSummary, setCollectionsSummary] = useState<CollectionsTabSummary>(() => ({
+    totalCollections: uiStateCache.collectionsItems.length,
+    franchiseCount: uiStateCache.collectionsItems.filter((c) => c.kind === "franchise").length,
+    developerCount: uiStateCache.collectionsItems.filter((c) => c.kind === "developer").length,
+    ownedCount: uiStateCache.collectionsOwnedCount,
+    loading: uiStateCache.collectionsItems.length === 0,
+    selectedName: uiStateCache.selectedCollection?.name ?? null,
+    selectedMissingCount: 0,
+  }));
   const [familyLibrary, setFamilyLibrary] = useState<SteamFamilyLibrary>(
     () => uiStateCache.familyLibrary ?? readClientFamilyLibrary()
   );
@@ -289,7 +332,13 @@ export const WishlistPage: React.FC = () => {
   const initialScrollTopRef = useRef(
     uiStateCache.activeTab === "calendar"
       ? uiStateCache.calendarScrollTop
-      : uiStateCache.scrollTop
+      : uiStateCache.activeTab === "recent"
+        ? uiStateCache.recentScrollTop
+        : uiStateCache.activeTab === "collections"
+          ? uiStateCache.selectedCollection
+            ? 0
+            : uiStateCache.collectionsScrollTop
+          : uiStateCache.scrollTop
   );
   const cardElementRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const cardNavRefs = useRef<Map<number, any>>(new Map());
@@ -434,6 +483,30 @@ export const WishlistPage: React.FC = () => {
   }, [hotDealsIncludeFamily]);
 
   useEffect(() => {
+    uiStateCache.collectionsKindFilter = collectionsKindFilter;
+  }, [collectionsKindFilter]);
+
+  useEffect(() => {
+    uiStateCache.collectionsSort = collectionsSort;
+  }, [collectionsSort]);
+
+  useEffect(() => {
+    uiStateCache.collectionsSearchQuery = collectionsSearchQuery;
+  }, [collectionsSearchQuery]);
+
+  useEffect(() => {
+    uiStateCache.collectionsOnlyWithMissing = collectionsOnlyWithMissing;
+  }, [collectionsOnlyWithMissing]);
+
+  useEffect(() => {
+    uiStateCache.selectedCollection = selectedCollection;
+  }, [selectedCollection]);
+
+  useEffect(() => {
+    uiStateCache.collectionGameSort = collectionGameSort;
+  }, [collectionGameSort]);
+
+  useEffect(() => {
     if (games.length > 0) {
       uiStateCache.games = games;
     }
@@ -509,6 +582,11 @@ export const WishlistPage: React.FC = () => {
   );
 
   const unreleasedCount = gamesWithFamily.length - releasedGames.length;
+
+  const recentGames = useMemo(
+    () => getRecentWishlistReleases(gamesWithFamily, nowEpochSec, 30),
+    [gamesWithFamily, nowEpochSec]
+  );
 
   const calendarSections = useMemo(
     () => groupWishlistCalendar(games, nowEpochSec),
@@ -683,13 +761,15 @@ export const WishlistPage: React.FC = () => {
     []
   );
 
+  const activeWishlistCards = activeTab === "recent" ? recentGames : visibleGames;
+
   // Polite background HLTB fetching for visible cards lacking HLTB data
   useEffect(() => {
     if (!settings.autoFetchHltb || settings.hltbDisplay === "off" || loading) {
       return;
     }
 
-    const candidates = visibleGames
+    const candidates = activeWishlistCards
       .filter(
         (g) =>
           g.appId > 0 &&
@@ -726,7 +806,7 @@ export const WishlistPage: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [visibleGames, settings.autoFetchHltb, settings.hltbDisplay, loading, mergeHltbUpdates]);
+  }, [activeWishlistCards, settings.autoFetchHltb, settings.hltbDisplay, loading, mergeHltbUpdates]);
 
   const mcTrackableReleasedGames = useMemo(
     () => releasedGames.filter((g) => g.appId > 0),
@@ -743,7 +823,7 @@ export const WishlistPage: React.FC = () => {
       return;
     }
 
-    const visibleCandidates = visibleGames
+    const visibleCandidates = activeWishlistCards
       .filter(
         (g) =>
           g.appId > 0 &&
@@ -790,7 +870,7 @@ export const WishlistPage: React.FC = () => {
       cancelled = true;
     };
   }, [
-    visibleGames,
+    activeWishlistCards,
     mcTrackableReleasedGames,
     games.length,
     filters.minMetacritic,
@@ -800,6 +880,16 @@ export const WishlistPage: React.FC = () => {
   ]);
 
   const handleOpenSearch = () => {
+    if (activeTab === "collections") {
+      showModal(
+        <SearchModal
+          initialQuery={collectionsSearchQuery}
+          title="Search Collections"
+          onApply={(q) => setCollectionsSearchQuery(q)}
+        />
+      );
+      return;
+    }
     if (activeTab === "hot_deals") {
       showModal(
         <SearchModal
@@ -922,16 +1012,19 @@ export const WishlistPage: React.FC = () => {
         appId: number,
         mc: { score: number | null; url: string | null; loaded: boolean }
       ) => void;
-    }
+    },
+    canRemoveFromWishlist?: boolean
   ) => {
+    const allowRemove =
+      typeof canRemoveFromWishlist === "boolean"
+        ? canRemoveFromWishlist
+        : activeTab !== "hot_deals" && activeTab !== "collections";
     showModal(
       <GameDetailModal
         game={game}
         country={country}
         familyName={familyLibrary.familyName}
-        onRequestRemoveFromWishlist={
-          activeTab !== "hot_deals" ? handleRequestRemoveFromWishlist : undefined
-        }
+        onRequestRemoveFromWishlist={allowRemove ? handleRequestRemoveFromWishlist : undefined}
         onHltbLoaded={(appId, hltb) => {
           mergeHltbUpdates({ [String(appId)]: hltb });
           extraCallbacks?.onHltbLoaded?.(appId, hltb);
@@ -1062,6 +1155,12 @@ export const WishlistPage: React.FC = () => {
             uiStateCache.hotDealsScrollTop = top;
           } else if (activeTab === "calendar") {
             uiStateCache.calendarScrollTop = top;
+          } else if (activeTab === "recent") {
+            uiStateCache.recentScrollTop = top;
+          } else if (activeTab === "collections") {
+            if (!selectedCollection) {
+              uiStateCache.collectionsScrollTop = top;
+            }
           } else {
             uiStateCache.scrollTop = top;
           }
@@ -1119,7 +1218,23 @@ export const WishlistPage: React.FC = () => {
             </span>
           </div>
 
-          {activeTab === "hot_deals" ? (
+          {activeTab === "collections" ? (
+            !collectionsSummary.loading && (
+              <span
+                style={{
+                  fontSize: "12px",
+                  color: "#c6d4df",
+                  backgroundColor: "rgba(255,255,255,0.07)",
+                  padding: "4px 10px",
+                  borderRadius: "999px",
+                }}
+              >
+                {collectionsSummary.selectedName
+                  ? `${collectionsSummary.selectedName} · ${collectionsSummary.selectedMissingCount} missing · ${country}`
+                  : `${collectionsSummary.franchiseCount} franchises · ${collectionsSummary.developerCount} developers · ${collectionsSummary.ownedCount} owned · ${country}`}
+              </span>
+            )
+          ) : activeTab === "hot_deals" ? (
             !hotDealsSummary.loading &&
             !hotDealsSummary.needsItadKey && (
               <span
@@ -1172,6 +1287,8 @@ export const WishlistPage: React.FC = () => {
           onClick={() => {
             if (activeTab === "hot_deals") {
               setHotDealsRefreshNonce((n) => n + 1);
+            } else if (activeTab === "collections") {
+              setCollectionsRefreshNonce((n) => n + 1);
             } else {
               loadWishlist(true);
             }
@@ -1197,7 +1314,9 @@ export const WishlistPage: React.FC = () => {
         navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
         style={{
           marginBottom:
-            activeTab !== "calendar" && currentHasAnyFilters ? "10px" : "14px",
+            (activeTab === "wishlist" || activeTab === "hot_deals") && currentHasAnyFilters
+              ? "10px"
+              : "14px",
         }}
       >
         <div className="dwb-tab-group">
@@ -1221,24 +1340,43 @@ export const WishlistPage: React.FC = () => {
           </Focusable>
 
           <Focusable
+            className={`dwb-chip ${activeTab === "recent" ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={() => setActiveTab("recent")}
+            onClick={() => setActiveTab("recent")}
+          >
+            <FaClock size={11} /> Recent
+            {recentGames.length > 0 ? ` (${recentGames.length})` : ""}
+          </Focusable>
+
+          <Focusable
             className={`dwb-chip ${activeTab === "calendar" ? "dwb-chip-active" : ""}`}
             focusClassName="dwb-focused"
             onActivate={() => setActiveTab("calendar")}
             onClick={() => setActiveTab("calendar")}
           >
-            <FaCalendarAlt size={11} /> Release Calendar
+            <FaCalendarAlt size={11} /> Calendar
             {unreleasedCount > 0 ? ` (${unreleasedCount})` : ""}
+          </Focusable>
+
+          <Focusable
+            className={`dwb-chip ${activeTab === "collections" ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={() => setActiveTab("collections")}
+            onClick={() => setActiveTab("collections")}
+          >
+            <FaLayerGroup size={11} /> Collections
           </Focusable>
         </div>
 
-        {activeTab !== "calendar" && (
+        {(activeTab === "wishlist" || activeTab === "hot_deals") && (
           <div className="dwb-tab-group">
             <Focusable
               className={`dwb-chip ${currentSearchQuery ? "dwb-chip-active" : ""}`}
               focusClassName="dwb-focused"
               onActivate={handleOpenSearch}
               onClick={handleOpenSearch}
-              style={{ maxWidth: "120px" }}
+              style={{ maxWidth: "110px" }}
             >
               <FaSearch size={11} style={{ flexShrink: 0 }} />
               <span
@@ -1295,10 +1433,58 @@ export const WishlistPage: React.FC = () => {
             </div>
           </div>
         )}
+
+        {activeTab === "collections" && selectedCollection === null && (
+          <div className="dwb-tab-group">
+            <Focusable
+              className={`dwb-chip ${collectionsSearchQuery.trim() ? "dwb-chip-active" : ""}`}
+              focusClassName="dwb-focused"
+              onActivate={handleOpenSearch}
+              onClick={handleOpenSearch}
+              style={{ maxWidth: "120px" }}
+            >
+              <FaSearch size={11} style={{ flexShrink: 0 }} />
+              <span
+                style={{
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {collectionsSearchQuery.trim() ? `"${collectionsSearchQuery.trim()}"` : "Search"}
+              </span>
+            </Focusable>
+
+            {collectionsSearchQuery.trim() && (
+              <Focusable
+                className="dwb-chip"
+                focusClassName="dwb-focused"
+                onActivate={() => setCollectionsSearchQuery("")}
+                onClick={() => setCollectionsSearchQuery("")}
+                title="Clear search"
+              >
+                <FaTimes size={10} />
+              </Focusable>
+            )}
+
+            <div className="dwb-sort-dropdown">
+              <Dropdown
+                key="collections-sort"
+                rgOptions={COLLECTION_SORT_OPTIONS}
+                selectedOption={collectionsSort}
+                onChange={(opt) => {
+                  if (opt?.data) {
+                    setCollectionsSort(opt.data as CollectionSortMode);
+                  }
+                }}
+              />
+            </div>
+          </div>
+        )}
       </Focusable>
 
       {/* Slim Active Filters Strip (only visible when at least one filter or search is active) */}
-      {activeTab !== "calendar" && currentHasAnyFilters && (
+      {(activeTab === "wishlist" || activeTab === "hot_deals") && currentHasAnyFilters && (
         <Focusable
           flow-children="row"
           navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
@@ -1400,6 +1586,33 @@ export const WishlistPage: React.FC = () => {
           onOpenDetails={handleOpenDetails}
           onGameWishlisted={handleGameWishlistedFromHotDeals}
         />
+      ) : activeTab === "recent" ? (
+        loading ? (
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: "80px 20px",
+              gap: "14px",
+              color: "#c6d4df",
+            }}
+          >
+            <Spinner style={{ width: "36px", height: "36px" }} />
+            <div style={{ fontSize: "15px", fontWeight: 600 }}>Loading your Steam Wishlist...</div>
+          </div>
+        ) : (
+          <RecentReleasesTab
+            games={recentGames}
+            nowEpochSec={nowEpochSec}
+            country={country}
+            hltbDisplay={settings.hltbDisplay}
+            cardsPerRow={settings.cardsPerRow}
+            onOpenDetails={handleOpenDetails}
+            onRequestRemoveFromWishlist={handleRequestRemoveFromWishlist}
+          />
+        )
       ) : activeTab === "calendar" ? (
         loading ? (
           <div
@@ -1426,6 +1639,31 @@ export const WishlistPage: React.FC = () => {
             onRequestRemoveFromWishlist={handleRequestRemoveFromWishlist}
           />
         )
+      ) : activeTab === "collections" ? (
+        <CollectionsTab
+          wishlistAppIds={wishlistAppIds}
+          familyLibrary={familyLibrary}
+          country={country}
+          settings={settings}
+          hltbDisplay={settings.hltbDisplay}
+          cardsPerRow={settings.cardsPerRow}
+          refreshNonce={collectionsRefreshNonce}
+          kindFilter={collectionsKindFilter}
+          onKindFilterChange={setCollectionsKindFilter}
+          sortMode={collectionsSort}
+          searchQuery={collectionsSearchQuery}
+          onlyWithMissing={collectionsOnlyWithMissing}
+          onOnlyWithMissingChange={setCollectionsOnlyWithMissing}
+          selectedCollection={selectedCollection}
+          onSelectCollection={setSelectedCollection}
+          gameSortMode={collectionGameSort}
+          onGameSortModeChange={setCollectionGameSort}
+          onSummaryChange={setCollectionsSummary}
+          scrollContainerRef={scrollContainerRef}
+          onOpenDetails={handleOpenDetails}
+          onGameWishlisted={handleGameWishlistedFromHotDeals}
+          onRequestRemoveFromWishlist={handleRequestRemoveFromWishlist}
+        />
       ) : (
         <>
 

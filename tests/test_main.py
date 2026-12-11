@@ -893,6 +893,153 @@ class PluginEndToEndTest(unittest.TestCase):
             self.assertEqual([item["appId"] for item in res_owned["items"]], [99999])
             self.assertEqual(res_owned["excludedCount"], 1)
 
+    def test_collections_helpers_and_rpcs(self):
+        # 1. parse_steam_search_app_ids extracts single apps and skips bundles/packages
+        html_snippet = """
+        <a href="https://store.steampowered.com/app/2050650/Resident_Evil_4/" data-ds-appid="2050650">RE4</a>
+        <a href="https://store.steampowered.com/bundle/1234/RE_Bundle/" data-ds-appid="883710,952060" data-ds-bundleid="1234">Bundle</a>
+        <a href="https://store.steampowered.com/app/952060/Resident_Evil_3/" data-ds-appid="952060">RE3</a>
+        <a href="https://store.steampowered.com/app/2050650/Resident_Evil_4/" data-ds-appid="2050650">Dup</a>
+        """
+        self.assertEqual(main.parse_steam_search_app_ids(html_snippet), [2050650, 952060])
+
+        # 2. build_collections_from_owned_meta includes franchises with 1+ owned and developers with 2+ owned
+        owned_meta = [
+            {
+                "appId": 883710,
+                "name": "Resident Evil 2",
+                "appType": 0,
+                "isDlc": False,
+                "headerImage": "https://img/re2.jpg",
+                "franchises": ["Resident Evil"],
+                "developers": ["CAPCOM Co., Ltd."],
+            },
+            {
+                "appId": 601150,
+                "name": "Devil May Cry 5",
+                "appType": 0,
+                "isDlc": False,
+                "headerImage": "https://img/dmc5.jpg",
+                "franchises": ["Devil May Cry"],
+                "developers": ["CAPCOM Co., Ltd."],
+            },
+            {
+                "appId": 413150,
+                "name": "Stardew Valley",
+                "appType": 0,
+                "isDlc": False,
+                "headerImage": "https://img/sv.jpg",
+                "franchises": [],
+                "developers": ["ConcernedApe"],
+            },
+        ]
+        built = main.build_collections_from_owned_meta(owned_meta)
+        by_id = {c["id"]: c for c in built}
+        self.assertIn("franchise:resident evil", by_id)
+        self.assertIn("franchise:devil may cry", by_id)
+        self.assertIn("developer:capcom co., ltd.", by_id)
+        self.assertEqual(by_id["developer:capcom co., ltd."]["ownedCount"], 2)
+        self.assertNotIn("developer:concernedape", by_id)
+
+        # 3. End-to-end RPCs: get_collections_overview -> enrich_collections_batch -> get_collection_games
+        def fake_get(url, headers=None):
+            if "IStoreBrowseService/GetItems" in url:
+                return {
+                    "response": {
+                        "store_items": [
+                            {
+                                "appid": 883710,
+                                "name": "Resident Evil 2",
+                                "type": 0,
+                                "visible": True,
+                                "basic_info": {
+                                    "developers": [{"name": "CAPCOM Co., Ltd."}],
+                                    "franchises": [{"name": "Resident Evil"}],
+                                },
+                                "release": {"steam_release_date": 1548374400, "is_coming_soon": False},
+                            },
+                            {
+                                "appid": 2050650,
+                                "name": "Resident Evil 4",
+                                "type": 0,
+                                "visible": True,
+                                "basic_info": {
+                                    "developers": [{"name": "CAPCOM Co., Ltd."}],
+                                    "franchises": [{"name": "Resident Evil"}],
+                                },
+                                "best_purchase_option": {
+                                    "final_price_in_cents": 1999,
+                                    "original_price_in_cents": 3999,
+                                    "formatted_final_price": "$19.99",
+                                    "formatted_original_price": "$39.99",
+                                    "discount_pct": 50,
+                                },
+                                "release": {"steam_release_date": 1679616000, "is_coming_soon": False},
+                            },
+                            {
+                                "appid": 952060,
+                                "name": "Resident Evil 3",
+                                "type": 0,
+                                "visible": True,
+                                "basic_info": {
+                                    "developers": [{"name": "CAPCOM Co., Ltd."}],
+                                    "franchises": [{"name": "Resident Evil"}],
+                                },
+                                "release": {"steam_release_date": 1585872000, "is_coming_soon": False},
+                            },
+                            {
+                                "appid": 9999999,
+                                "name": "Resident Evil Future",
+                                "type": 0,
+                                "visible": True,
+                                "release": {"steam_release_date": 2500000000, "is_coming_soon": True},
+                            },
+                        ]
+                    }
+                }
+            if "store.steampowered.com/search/results" in url:
+                return {
+                    "total_count": 4,
+                    "results_html": (
+                        '<a href="https://store.steampowered.com/app/883710/RE2/" data-ds-appid="883710"></a>'
+                        '<a href="https://store.steampowered.com/app/2050650/RE4/" data-ds-appid="2050650"></a>'
+                        '<a href="https://store.steampowered.com/app/952060/RE3/" data-ds-appid="952060"></a>'
+                        '<a href="https://store.steampowered.com/app/9999999/REF/" data-ds-appid="9999999"></a>'
+                    ),
+                }
+            raise AssertionError(f"Unexpected GET URL: {url}")
+
+        with (
+            mock.patch.object(self.plugin, "_http_get_json", side_effect=fake_get),
+            mock.patch.object(self.plugin, "_http_post_json", return_value={}),
+        ):
+            overview = asyncio.run(
+                self.plugin.get_collections_overview([883710], [2050650], [], "US", False)
+            )
+            self.assertEqual(overview["status"], "ok")
+            self.assertEqual(len(overview["collections"]), 1)
+            re_col = overview["collections"][0]
+            self.assertEqual(re_col["id"], "franchise:resident evil")
+            self.assertEqual(re_col["ownedCount"], 1)
+
+            enriched = asyncio.run(
+                self.plugin.enrich_collections_batch([re_col], [883710], [2050650], [], "US")
+            )
+            stats = enriched["results"]["franchise:resident evil"]
+            # Excludes owned (883710) and upcoming/coming-soon (9999999); keeps RE4 & RE3
+            self.assertEqual(stats["missingCount"], 2)
+            self.assertEqual(stats["wishlistedCount"], 1)
+            self.assertEqual(stats["onSaleCount"], 1)
+            self.assertEqual(stats["bestDiscountPct"], 50)
+
+            detail = asyncio.run(
+                self.plugin.get_collection_games(
+                    "franchise", "Resident Evil", [883710], [2050650], [], "US", False
+                )
+            )
+            self.assertEqual(detail["status"], "ok")
+            self.assertEqual([g["appId"] for g in detail["items"]], [2050650, 952060])
+
 
 if __name__ == "__main__":
     unittest.main()

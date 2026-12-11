@@ -1,5 +1,11 @@
 import type {
   BrowserTab,
+  CollectionDetailResponse,
+  CollectionGameSortMode,
+  CollectionKind,
+  CollectionKindFilter,
+  CollectionSortMode,
+  CollectionSummary,
   HotDealsSortMode,
   SortMode,
   SteamFamilyLibrary,
@@ -29,7 +35,9 @@ export interface UiStateCache {
   sortCustomized: boolean;
   visibleLimit: number;
   scrollTop: number;
+  recentScrollTop: number;
   calendarScrollTop: number;
+  collectionsScrollTop: number;
   hotDealsScrollTop: number;
   hotDealsLastAppId: number | null;
   games: WishlistGame[];
@@ -48,6 +56,17 @@ export interface UiStateCache {
   hotDealsRequestKey: string | null;
   hotDealsIncludeFamily: boolean;
   familyLibrary: SteamFamilyLibrary | null;
+  collectionsItems: CollectionSummary[];
+  collectionsOwnedCount: number;
+  collectionsFetchedAt: number;
+  collectionsRequestKey: string | null;
+  collectionsKindFilter: CollectionKindFilter;
+  collectionsSort: CollectionSortMode;
+  collectionsSearchQuery: string;
+  collectionsOnlyWithMissing: boolean;
+  selectedCollection: { id: string; kind: CollectionKind; name: string } | null;
+  collectionGameSort: CollectionGameSortMode;
+  collectionDetailCache: Record<string, CollectionDetailResponse>;
 }
 
 export const uiStateCache: UiStateCache = {
@@ -58,7 +77,9 @@ export const uiStateCache: UiStateCache = {
   sortCustomized: false,
   visibleLimit: 30,
   scrollTop: 0,
+  recentScrollTop: 0,
   calendarScrollTop: 0,
+  collectionsScrollTop: 0,
   hotDealsScrollTop: 0,
   hotDealsLastAppId: null,
   games: [],
@@ -77,6 +98,17 @@ export const uiStateCache: UiStateCache = {
   hotDealsRequestKey: null,
   hotDealsIncludeFamily: false,
   familyLibrary: null,
+  collectionsItems: [],
+  collectionsOwnedCount: 0,
+  collectionsFetchedAt: 0,
+  collectionsRequestKey: null,
+  collectionsKindFilter: "franchise",
+  collectionsSort: "owned_desc",
+  collectionsSearchQuery: "",
+  collectionsOnlyWithMissing: false,
+  selectedCollection: null,
+  collectionGameSort: "discount",
+  collectionDetailCache: {},
 };
 
 export function getWishlistRequestKey(

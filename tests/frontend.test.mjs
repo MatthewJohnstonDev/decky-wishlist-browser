@@ -10,6 +10,7 @@ import {
   countActiveModalFilters,
   decodeSteamInterestStateProtobuf,
   encodeSteamAppIdProtobuf,
+  filterAndSortCollections,
   filterAndSortWishlist,
   filterHotDeals,
   formatFamilyBadgeLabel,
@@ -17,12 +18,15 @@ import {
   formatHltbPill,
   formatPrice,
   formatPriceFilterLabel,
+  formatRelativeReleaseAge,
   formatReleaseDateShort,
   formatShortPriceLimit,
   getActiveFilterTags,
   getDeckCompatInfo,
   getMetacriticColor,
+  getRecentWishlistReleases,
   matchesReleaseDateFilter,
+  sortCollectionGames,
   steamId64ToAccountId,
   summarizeWishlist,
 } from "../src/utils.ts";
@@ -797,5 +801,138 @@ test("formatReleaseDateShort, releaseDateFilter, and release_date / release_date
   assert.deepEqual(
     filterAndSortWishlist(games, base, "release_date_asc", now).map((g) => g.appId),
     [4, 3, 2, 1, 5]
+  );
+});
+
+test("getRecentWishlistReleases and formatRelativeReleaseAge handle 30-day window accurately", () => {
+  const now = Date.UTC(2026, 11, 11, 12, 0, 0) / 1000;
+  const daysAgo = (d) => now - d * 86400;
+
+  assert.equal(formatRelativeReleaseAge(now - 3600, now), "Released today");
+  assert.equal(formatRelativeReleaseAge(daysAgo(1), now), "1 day ago");
+  assert.equal(formatRelativeReleaseAge(daysAgo(12), now), "12 days ago");
+  assert.equal(formatRelativeReleaseAge(now + 86400, now), null);
+
+  const games = [
+    makeGame({ appId: 1, name: "Yesterday", releaseDate: daysAgo(1) }),
+    makeGame({ appId: 2, name: "Two Weeks Ago", releaseDate: daysAgo(14) }),
+    makeGame({ appId: 3, name: "Edge 30d", releaseDate: daysAgo(30) }),
+    makeGame({ appId: 4, name: "Too Old", releaseDate: daysAgo(31) }),
+    makeGame({ appId: 5, name: "Upcoming", releaseDate: now + 5 * 86400, isComingSoon: true }),
+    makeGame({ appId: 6, name: "No Date", releaseDate: null }),
+  ];
+
+  const recent = getRecentWishlistReleases(games, now, 30);
+  assert.deepEqual(
+    recent.map((g) => g.appId),
+    [1, 2, 3]
+  );
+});
+
+test("filterAndSortCollections and sortCollectionGames filter and order collections cleanly", () => {
+  const collections = [
+    {
+      id: "franchise:resident evil",
+      kind: "franchise",
+      name: "Resident Evil",
+      ownedCount: 3,
+      ownedAppIds: [1, 2, 3],
+      ownedSampleImages: [],
+      totalKnownCount: 8,
+      missingCount: 5,
+      onSaleCount: 2,
+      bestDiscountPct: 75,
+      wishlistedCount: 1,
+      catalogLoaded: true,
+    },
+    {
+      id: "franchise:portal",
+      kind: "franchise",
+      name: "Portal",
+      ownedCount: 2,
+      ownedAppIds: [4, 5],
+      ownedSampleImages: [],
+      totalKnownCount: 2,
+      missingCount: 0,
+      onSaleCount: 0,
+      bestDiscountPct: 0,
+      wishlistedCount: 0,
+      catalogLoaded: true,
+    },
+    {
+      id: "developer:cd projekt red",
+      kind: "developer",
+      name: "CD PROJEKT RED",
+      ownedCount: 4,
+      ownedAppIds: [6, 7, 8, 9],
+      ownedSampleImages: [],
+      totalKnownCount: 7,
+      missingCount: 3,
+      onSaleCount: 1,
+      bestDiscountPct: 50,
+      wishlistedCount: 0,
+      catalogLoaded: true,
+    },
+  ];
+
+  assert.deepEqual(
+    filterAndSortCollections(collections, {
+      kindFilter: "franchise",
+      sortMode: "owned_desc",
+    }).map((c) => c.id),
+    ["franchise:resident evil", "franchise:portal"]
+  );
+
+  assert.deepEqual(
+    filterAndSortCollections(collections, {
+      kindFilter: "franchise",
+      sortMode: "owned_desc",
+      onlyWithMissing: true,
+    }).map((c) => c.id),
+    ["franchise:resident evil"]
+  );
+
+  assert.deepEqual(
+    filterAndSortCollections(collections, {
+      kindFilter: "all",
+      sortMode: "discount_desc",
+    }).map((c) => c.id),
+    ["franchise:resident evil", "developer:cd projekt red", "franchise:portal"]
+  );
+
+  assert.deepEqual(
+    filterAndSortCollections(collections, {
+      kindFilter: "all",
+      sortMode: "name_asc",
+      searchQuery: "projekt",
+    }).map((c) => c.id),
+    ["developer:cd projekt red"]
+  );
+
+  const games = [
+    makeGame({ appId: 10, name: "Bravo", priceCents: 2999, discountPct: 20, reviewPercent: 80, releaseDate: 1700000000 }),
+    makeGame({ appId: 11, name: "Alpha", priceCents: 999, discountPct: 75, reviewPercent: 95, releaseDate: 1600000000 }),
+    makeGame({ appId: 12, name: "Charlie", priceCents: 1999, discountPct: 0, reviewPercent: 98, releaseDate: 1750000000 }),
+  ];
+
+  assert.deepEqual(
+    sortCollectionGames(games, "discount").map((g) => g.appId),
+    [11, 10, 12]
+  );
+  assert.deepEqual(
+    sortCollectionGames(games, "price_asc").map((g) => g.appId),
+    [11, 12, 10]
+  );
+  assert.deepEqual(
+    sortCollectionGames(games, "reviews").map((g) => g.appId),
+    [12, 11, 10]
+  );
+  assert.deepEqual(
+    sortCollectionGames(games, "release_date").map((g) => g.appId),
+    [12, 10, 11]
+  );
+  assert.deepEqual(
+    sortCollectionGames(games, "name_asc").map((g) => g.appId),
+    [11, 10, 12]
   );
 });

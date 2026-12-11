@@ -93,6 +93,7 @@ export interface WishlistGame {
   headerImage: string;
   developers: string[];
   publishers: string[];
+  franchises?: string[];
   tags: string[];
   isFree: boolean;
   priceCents: number | null;
@@ -199,9 +200,63 @@ export interface DiagnosticsResponse {
   lastError: string | null;
 }
 
-export type BrowserTab = "wishlist" | "hot_deals" | "calendar";
+export type BrowserTab = "wishlist" | "hot_deals" | "recent" | "calendar" | "collections";
 
 export type HotDealsSortMode = "hot" | "popular" | "waitlisted";
+
+export type CollectionKind = "franchise" | "developer";
+
+export type CollectionKindFilter = "all" | CollectionKind;
+
+export type CollectionSortMode = "owned_desc" | "discount_desc" | "missing_desc" | "name_asc";
+
+export type CollectionGameSortMode =
+  | "discount"
+  | "price_asc"
+  | "reviews"
+  | "release_date"
+  | "name_asc";
+
+export interface CollectionSummary {
+  id: string;
+  kind: CollectionKind;
+  name: string;
+  ownedCount: number;
+  ownedAppIds: number[];
+  ownedSampleImages: string[];
+  totalKnownCount: number | null;
+  missingCount: number | null;
+  onSaleCount: number | null;
+  bestDiscountPct: number | null;
+  wishlistedCount: number;
+  catalogLoaded: boolean;
+}
+
+export interface CollectionsOverviewResponse {
+  status: "ok" | "empty" | "error";
+  collections: CollectionSummary[];
+  ownedCount: number;
+  scannedOwnedCount: number;
+  country: string;
+  fetchedAt: number;
+  message: string | null;
+}
+
+export interface CollectionDetailResponse {
+  status: "ok" | "error";
+  collectionId: string;
+  kind: CollectionKind;
+  name: string;
+  ownedCount: number;
+  ownedAppIds: number[];
+  totalGamesCount: number;
+  items: WishlistGame[];
+  country: string;
+  itadConfigured: boolean;
+  itadError: string | null;
+  fetchedAt: number;
+  message: string | null;
+}
 
 export interface HotDealsResponse {
   status: "ok" | "no_itad_key" | "error";

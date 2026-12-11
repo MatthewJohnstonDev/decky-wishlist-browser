@@ -29,6 +29,10 @@ HLTB_CACHE_TTL_SECONDS = 14 * 24 * 3600    # 14 days
 HLTB_ERROR_TTL_SECONDS = 6 * 3600          # 6 hours
 METACRITIC_CACHE_TTL_SECONDS = 14 * 24 * 3600  # 14 days
 METACRITIC_MISS_TTL_SECONDS = 7 * 24 * 3600    # 7 days
+OWNED_META_TTL_SECONDS = 30 * 24 * 3600        # 30 days
+COLLECTION_CATALOG_TTL_SECONDS = 6 * 3600      # 6 hours
+MAX_OWNED_SCAN_PER_CALL = 800
+OWNED_SCAN_BATCH_SIZE = 80
 HLTB_CONFIG_TTL_SECONDS = 3600             # 1 hour
 HLTB_TOKEN_TTL_SECONDS = 600               # 10 minutes
 RATE_LIMIT_COOLDOWN_SECONDS = 120          # 2 minutes
@@ -93,6 +97,12 @@ HLTB_API_RE = re.compile(
 HLTB_INIT_RE = re.compile(
     r"""[`"'](/api/[a-zA-Z0-9_/-]+/init)(?:\?[^`"']*)?[`"']"""
 )
+STEAM_SEARCH_ANCHOR_RE = re.compile(r"<a\b[^>]*>", re.IGNORECASE)
+STEAM_SEARCH_APP_HREF_RE = re.compile(
+    r"""href=["']https?://store\.steampowered\.com/app/(\d+)/""",
+    re.IGNORECASE,
+)
+STEAM_SEARCH_DS_APPID_RE = re.compile(r"""data-ds-appid=["']([^"']+)["']""", re.IGNORECASE)
 
 BROWSER_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -439,6 +449,11 @@ def parse_store_browse_item(item: Dict[str, Any], country: str) -> Dict[str, Any
         for p in (basic.get("publishers") or [])
         if isinstance(p, dict) and p.get("name")
     ][:2]
+    franchises = [
+        str(f.get("name")).strip()
+        for f in (basic.get("franchises") or [])
+        if isinstance(f, dict) and f.get("name") and str(f.get("name")).strip()
+    ][:3]
 
     tags: List[str] = []
     for tag in (item.get("tags") or [])[:5]:
@@ -549,6 +564,7 @@ def parse_store_browse_item(item: Dict[str, Any], country: str) -> Dict[str, Any
         "headerImage": build_steam_asset_url(item.get("assets"), app_id),
         "developers": developers,
         "publishers": publishers,
+        "franchises": franchises,
         "tags": tags,
         "isFree": is_free,
         "priceCents": price_cents,
@@ -864,6 +880,149 @@ def parse_metacritic_response(app_id: int, data: Any) -> Dict[str, Any]:
     return {"score": score, "url": url, "loaded": True}
 
 
+def normalize_collection_id(kind: str, name: str) -> str:
+    """Build a canonical lowercase collection identifier like 'franchise:resident evil'."""
+    clean_kind = "developer" if str(kind or "").strip().lower() == "developer" else "franchise"
+    clean_name = WHITESPACE_RE.sub(" ", str(name or "").strip()).lower()
+    return f"{clean_kind}:{clean_name}"
+
+
+def parse_steam_search_app_ids(results_html: str) -> List[int]:
+    """Extract unique single-app Steam AppIDs from Steam store search HTML, ignoring bundles/packages."""
+    if not isinstance(results_html, str) or not results_html:
+        return []
+    out: List[int] = []
+    seen: set[int] = set()
+    for match in STEAM_SEARCH_ANCHOR_RE.finditer(results_html):
+        tag = match.group(0)
+        low_tag = tag.lower()
+        if "data-ds-bundleid=" in low_tag or "data-ds-packageid=" in low_tag:
+            continue
+        href_match = STEAM_SEARCH_APP_HREF_RE.search(tag)
+        if not href_match:
+            continue
+        aid = _to_int(href_match.group(1))
+        if not aid or aid <= 0 or aid >= 2147483648:
+            continue
+        ds_match = STEAM_SEARCH_DS_APPID_RE.search(tag)
+        if ds_match:
+            ds_val = ds_match.group(1).strip()
+            if "," in ds_val:
+                continue
+        if aid not in seen:
+            seen.add(aid)
+            out.append(aid)
+    return out
+
+
+def is_released_collection_game(
+    store: Optional[Dict[str, Any]],
+    app_id: int,
+    now_ts: Optional[float] = None,
+) -> bool:
+    """Return True if a store item is a visible, released base game suitable for Collections."""
+    if not isinstance(store, dict):
+        return False
+    app_type = store.get("appType")
+    if store.get("isDlc") or (app_type is not None and app_type != 0):
+        return False
+    if store.get("isVisible", True) is False:
+        return False
+    if not _store_has_real_name(store, app_id):
+        return False
+    if store.get("isComingSoon"):
+        return False
+    now = time.time() if now_ts is None else float(now_ts)
+    rd = store.get("releaseDate")
+    if isinstance(rd, (int, float)) and rd > now:
+        return False
+    return True
+
+
+def build_collections_from_owned_meta(
+    owned_meta_list: List[Dict[str, Any]],
+    min_franchise_owned: int = 1,
+    min_developer_owned: int = 2,
+) -> List[Dict[str, Any]]:
+    """Group owned base games into Franchise (1+ owned) and Developer (2+ owned) collections."""
+    buckets: Dict[str, Dict[str, Any]] = {}
+
+    for meta in owned_meta_list:
+        if not isinstance(meta, dict):
+            continue
+        aid = _to_int(meta.get("appId"))
+        if not aid or aid <= 0:
+            continue
+        app_type = meta.get("appType")
+        if meta.get("isDlc") or (app_type is not None and app_type != 0):
+            continue
+
+        header_img = str(meta.get("headerImage") or "").strip() or build_steam_asset_url(None, aid)
+
+        for kind, field in (("franchise", "franchises"), ("developer", "developers")):
+            raw_names = meta.get(field) or []
+            if not isinstance(raw_names, list):
+                continue
+            seen_in_app: set[str] = set()
+            for raw_name in raw_names:
+                clean_name = WHITESPACE_RE.sub(" ", str(raw_name or "").strip())
+                if not clean_name:
+                    continue
+                cid = normalize_collection_id(kind, clean_name)
+                if cid in seen_in_app:
+                    continue
+                seen_in_app.add(cid)
+
+                bucket = buckets.get(cid)
+                if bucket is None:
+                    bucket = {
+                        "id": cid,
+                        "kind": kind,
+                        "name": clean_name,
+                        "ownedAppIds": [],
+                        "ownedAppIdSet": set(),
+                        "ownedSampleImages": [],
+                    }
+                    buckets[cid] = bucket
+                if aid not in bucket["ownedAppIdSet"]:
+                    bucket["ownedAppIdSet"].add(aid)
+                    bucket["ownedAppIds"].append(aid)
+                    if len(bucket["ownedSampleImages"]) < 4:
+                        bucket["ownedSampleImages"].append(header_img)
+
+    collections: List[Dict[str, Any]] = []
+    for bucket in buckets.values():
+        owned_count = len(bucket["ownedAppIds"])
+        min_req = min_franchise_owned if bucket["kind"] == "franchise" else min_developer_owned
+        if owned_count < min_req:
+            continue
+        collections.append(
+            {
+                "id": bucket["id"],
+                "kind": bucket["kind"],
+                "name": bucket["name"],
+                "ownedCount": owned_count,
+                "ownedAppIds": bucket["ownedAppIds"],
+                "ownedSampleImages": bucket["ownedSampleImages"],
+                "totalKnownCount": None,
+                "missingCount": None,
+                "onSaleCount": None,
+                "bestDiscountPct": None,
+                "wishlistedCount": 0,
+                "catalogLoaded": False,
+            }
+        )
+
+    collections.sort(
+        key=lambda c: (
+            0 if c["kind"] == "franchise" else 1,
+            -int(c["ownedCount"]),
+            str(c["name"]).lower(),
+        )
+    )
+    return collections
+
+
 def _build_ssl_context() -> ssl.SSLContext:
     try:
         import certifi  # type: ignore
@@ -1000,6 +1159,31 @@ class Plugin:
                 )
             except sqlite3.OperationalError:
                 pass
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS owned_app_meta (
+                    app_id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    app_type INTEGER,
+                    is_dlc INTEGER NOT NULL DEFAULT 0,
+                    header_image TEXT NOT NULL,
+                    franchises TEXT NOT NULL,
+                    developers TEXT NOT NULL,
+                    fetched_at REAL NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS collection_catalog_cache (
+                    collection_id TEXT NOT NULL,
+                    country TEXT NOT NULL,
+                    app_ids TEXT NOT NULL,
+                    fetched_at REAL NOT NULL,
+                    PRIMARY KEY (collection_id, country)
+                )
+                """
+            )
             conn.commit()
             self._db_conn = conn
 
@@ -1359,6 +1543,273 @@ class Plugin:
         except Exception as exc:
             decky.logger.info(f"Metacritic lookup failed for app {app_id}: {exc}")
             return {"score": None, "url": None, "loaded": False}
+
+    def _read_owned_meta_cache(self, app_ids: List[int]) -> Dict[int, Dict[str, Any]]:
+        if not app_ids:
+            return {}
+        now = time.time()
+        found: Dict[int, Dict[str, Any]] = {}
+        with self._db_lock:
+            if self._db_conn is None:
+                return found
+            for idx in range(0, len(app_ids), 400):
+                chunk = app_ids[idx : idx + 400]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = self._db_conn.execute(
+                    f"SELECT app_id, name, app_type, is_dlc, header_image, franchises, developers, fetched_at "
+                    f"FROM owned_app_meta WHERE app_id IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                for app_id, name, app_type, is_dlc, header_img, franchises_str, developers_str, fetched_at in rows:
+                    if (now - float(fetched_at)) <= OWNED_META_TTL_SECONDS:
+                        try:
+                            franchises = json.loads(franchises_str)
+                            developers = json.loads(developers_str)
+                            found[int(app_id)] = {
+                                "appId": int(app_id),
+                                "name": str(name or ""),
+                                "appType": _to_int(app_type),
+                                "isDlc": bool(is_dlc),
+                                "headerImage": str(header_img or ""),
+                                "franchises": franchises if isinstance(franchises, list) else [],
+                                "developers": developers if isinstance(developers, list) else [],
+                            }
+                        except Exception:
+                            pass
+        return found
+
+    def _write_owned_meta_cache(self, items: List[Dict[str, Any]]) -> None:
+        if not items:
+            return
+        now = time.time()
+        with self._db_lock:
+            if self._db_conn is None:
+                return
+            self._db_conn.executemany(
+                """
+                INSERT INTO owned_app_meta(app_id, name, app_type, is_dlc, header_image, franchises, developers, fetched_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(app_id) DO UPDATE SET
+                    name = excluded.name,
+                    app_type = excluded.app_type,
+                    is_dlc = excluded.is_dlc,
+                    header_image = excluded.header_image,
+                    franchises = excluded.franchises,
+                    developers = excluded.developers,
+                    fetched_at = excluded.fetched_at
+                """,
+                [
+                    (
+                        int(item["appId"]),
+                        str(item.get("name") or ""),
+                        _to_int(item.get("appType")),
+                        1 if item.get("isDlc") else 0,
+                        str(item.get("headerImage") or ""),
+                        json.dumps(item.get("franchises") or []),
+                        json.dumps(item.get("developers") or []),
+                        now,
+                    )
+                    for item in items
+                    if _to_int(item.get("appId"))
+                ],
+            )
+            self._db_conn.commit()
+
+    def _read_collection_catalog_cache(
+        self, collection_ids: List[str], country: str
+    ) -> Dict[str, List[int]]:
+        if not collection_ids:
+            return {}
+        now = time.time()
+        found: Dict[str, List[int]] = {}
+        with self._db_lock:
+            if self._db_conn is None:
+                return found
+            for idx in range(0, len(collection_ids), 200):
+                chunk = collection_ids[idx : idx + 200]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = self._db_conn.execute(
+                    f"SELECT collection_id, app_ids, fetched_at FROM collection_catalog_cache "
+                    f"WHERE country = ? AND collection_id IN ({placeholders})",
+                    [country, *chunk],
+                ).fetchall()
+                for cid, app_ids_str, fetched_at in rows:
+                    if (now - float(fetched_at)) <= COLLECTION_CATALOG_TTL_SECONDS:
+                        try:
+                            parsed = json.loads(app_ids_str)
+                            if isinstance(parsed, list):
+                                found[str(cid)] = [int(a) for a in parsed if _to_int(a)]
+                        except Exception:
+                            pass
+        return found
+
+    def _write_collection_catalog_cache(
+        self, collection_id: str, country: str, app_ids: List[int]
+    ) -> None:
+        if not collection_id:
+            return
+        now = time.time()
+        with self._db_lock:
+            if self._db_conn is None:
+                return
+            self._db_conn.execute(
+                """
+                INSERT INTO collection_catalog_cache(collection_id, country, app_ids, fetched_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(collection_id, country) DO UPDATE SET
+                    app_ids = excluded.app_ids,
+                    fetched_at = excluded.fetched_at
+                """,
+                (collection_id, country, json.dumps(app_ids), now),
+            )
+            self._db_conn.commit()
+
+    def _fetch_owned_meta_batch_sync(
+        self, app_ids: List[int], country: str
+    ) -> Dict[int, Dict[str, Any]]:
+        results: Dict[int, Dict[str, Any]] = {}
+        capped = app_ids[:MAX_OWNED_SCAN_PER_CALL]
+        for idx in range(0, len(capped), OWNED_SCAN_BATCH_SIZE):
+            chunk = capped[idx : idx + OWNED_SCAN_BATCH_SIZE]
+            input_payload = {
+                "ids": [{"appid": int(aid)} for aid in chunk],
+                "context": {
+                    "language": "english",
+                    "country_code": country,
+                },
+                "data_request": {
+                    "include_assets": True,
+                    "include_basic_info": True,
+                },
+            }
+            encoded = urllib.parse.quote(json.dumps(input_payload, separators=(",", ":")))
+            url = f"https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json={encoded}"
+            try:
+                resp = self._http_get_json(url)
+                raw_items = (resp.get("response") or {}).get("store_items") or []
+                parsed_chunk: List[Dict[str, Any]] = []
+                returned_ids: set[int] = set()
+                for raw_item in raw_items:
+                    if not isinstance(raw_item, dict):
+                        continue
+                    parsed = parse_store_browse_item(raw_item, country)
+                    aid = parsed["appId"]
+                    if aid > 0:
+                        returned_ids.add(aid)
+                        entry = {
+                            "appId": aid,
+                            "name": parsed["name"],
+                            "appType": parsed.get("appType"),
+                            "isDlc": bool(parsed.get("isDlc")),
+                            "headerImage": parsed["headerImage"],
+                            "franchises": parsed.get("franchises") or [],
+                            "developers": parsed.get("developers") or [],
+                        }
+                        results[aid] = entry
+                        parsed_chunk.append(entry)
+                # Cache missing/delisted IDs as empty stubs so we don't re-query them every open
+                for aid in chunk:
+                    if aid not in returned_ids:
+                        stub = {
+                            "appId": aid,
+                            "name": f"App {aid}",
+                            "appType": None,
+                            "isDlc": False,
+                            "headerImage": build_steam_asset_url(None, aid),
+                            "franchises": [],
+                            "developers": [],
+                        }
+                        results[aid] = stub
+                        parsed_chunk.append(stub)
+                self._write_owned_meta_cache(parsed_chunk)
+            except Exception as exc:
+                decky.logger.warning(f"Owned metadata batch failed: {exc}")
+        return results
+
+    def _fetch_collection_app_ids_sync(
+        self, kind: str, name: str, country: str, force_refresh: bool = False
+    ) -> List[int]:
+        cid = normalize_collection_id(kind, name)
+        if not force_refresh:
+            cached = self._read_collection_catalog_cache([cid], country)
+            if cid in cached:
+                return cached[cid]
+
+        param_name = "developer" if kind == "developer" else "franchise"
+        all_ids: List[int] = []
+        seen: set[int] = set()
+
+        for start in (0, 50):
+            url = (
+                "https://store.steampowered.com/search/results/"
+                f"?query=&start={start}&count=50&category1=998"
+                f"&{param_name}={urllib.parse.quote(name)}"
+                f"&cc={urllib.parse.quote(country)}&infinite=1"
+            )
+            try:
+                resp = self._http_get_json(url)
+                if not isinstance(resp, dict):
+                    break
+                page_ids = parse_steam_search_app_ids(str(resp.get("results_html") or ""))
+                for aid in page_ids:
+                    if aid not in seen:
+                        seen.add(aid)
+                        all_ids.append(aid)
+                total_count = _to_int(resp.get("total_count"), 0) or 0
+                if total_count <= start + 50 or not page_ids:
+                    break
+            except Exception as exc:
+                decky.logger.info(f"Collection catalog fetch failed for {cid}: {exc}")
+                break
+
+        self._write_collection_catalog_cache(cid, country, all_ids)
+        return all_ids
+
+    def _compute_collection_metrics(
+        self,
+        collection: Dict[str, Any],
+        catalog_app_ids: List[int],
+        owned_set: set[int],
+        wishlist_set: set[int],
+        ignored_set: set[int],
+        store_map: Dict[int, Dict[str, Any]],
+        itad_overview_map: Dict[int, Dict[str, Any]],
+        now_ts: float,
+    ) -> Dict[str, Any]:
+        missing_count = 0
+        on_sale_count = 0
+        best_discount = 0
+        wishlisted_count = 0
+
+        for aid in catalog_app_ids:
+            if aid in owned_set or aid in ignored_set:
+                continue
+            store = store_map.get(aid)
+            if not is_released_collection_game(store, aid, now_ts):
+                continue
+            missing_count += 1
+            if aid in wishlist_set:
+                wishlisted_count += 1
+            steam_disc = max(0, _to_int(store.get("discountPct"), 0) or 0) if store else 0
+            itad_ov = itad_overview_map.get(aid)
+            itad_cur = itad_ov.get("current") if isinstance(itad_ov, dict) else None
+            itad_disc = max(0, _to_int(itad_cur.get("cut"), 0) or 0) if isinstance(itad_cur, dict) else 0
+            disc = max(steam_disc, itad_disc)
+            if disc > 0:
+                on_sale_count += 1
+                if disc > best_discount:
+                    best_discount = disc
+
+        owned_count = int(collection.get("ownedCount") or 0)
+        return {
+            **collection,
+            "totalKnownCount": owned_count + missing_count,
+            "missingCount": missing_count,
+            "onSaleCount": on_sale_count,
+            "bestDiscountPct": best_discount,
+            "wishlistedCount": wishlisted_count,
+            "catalogLoaded": True,
+        }
 
     # ------------------------------------------------------------------
     # Steam Wishlist & StoreBrowse Fetchers
@@ -2376,6 +2827,386 @@ class Plugin:
             "message": None,
         }
 
+    async def get_collections_overview(
+        self,
+        owned_app_ids: Optional[List[int]] = None,
+        wishlist_app_ids: Optional[List[int]] = None,
+        ignored_app_ids: Optional[List[int]] = None,
+        country: str = "US",
+        force_refresh: bool = False,
+    ) -> Dict[str, Any]:
+        with self._settings_lock:
+            settings = dict(self._settings)
+
+        effective_country = normalize_country(settings["country"], fallback=country or "US")
+        itad_shops = sorted(
+            {int(s) for s in (settings.get("itadShops") or []) if isinstance(s, int) and s > 0}
+        )
+        drm_filter = str(settings.get("itadDrmFilter") or "all")
+        itad_cache_scope = build_itad_cache_scope(effective_country, itad_shops, drm_filter)
+
+        clean_owned: List[int] = []
+        owned_set: set[int] = set()
+        if isinstance(owned_app_ids, list):
+            for raw_id in owned_app_ids:
+                aid = _to_int(raw_id)
+                if aid and 0 < aid < 2147483648 and aid not in owned_set:
+                    owned_set.add(aid)
+                    clean_owned.append(aid)
+
+        if not clean_owned:
+            return {
+                "status": "empty",
+                "collections": [],
+                "ownedCount": 0,
+                "scannedOwnedCount": 0,
+                "country": effective_country,
+                "fetchedAt": time.time(),
+                "message": "No owned Steam games were detected in the local Steam client.",
+            }
+
+        wishlist_set: set[int] = set()
+        if isinstance(wishlist_app_ids, list):
+            for raw_id in wishlist_app_ids:
+                aid = _to_int(raw_id)
+                if aid and aid > 0:
+                    wishlist_set.add(aid)
+
+        ignored_set: set[int] = set()
+        if isinstance(ignored_app_ids, list):
+            for raw_id in ignored_app_ids:
+                aid = _to_int(raw_id)
+                if aid and aid > 0:
+                    ignored_set.add(aid)
+        local_ignored = await asyncio.to_thread(self._read_ignored_app_ids_sync)
+        ignored_set.update(local_ignored)
+
+        meta_map = (
+            {}
+            if force_refresh
+            else await asyncio.to_thread(self._read_owned_meta_cache, clean_owned)
+        )
+        missing_meta_ids = [aid for aid in clean_owned if aid not in meta_map]
+        if missing_meta_ids:
+            fetched_meta = await asyncio.to_thread(
+                self._fetch_owned_meta_batch_sync,
+                missing_meta_ids,
+                effective_country,
+            )
+            meta_map.update(fetched_meta)
+
+        ordered_meta = [meta_map[aid] for aid in clean_owned if aid in meta_map]
+        collections = build_collections_from_owned_meta(ordered_meta)
+
+        # Hydrate any collections that already have fresh catalog + store caches without blocking on network
+        collection_ids = [c["id"] for c in collections]
+        cached_catalogs = (
+            {}
+            if force_refresh
+            else await asyncio.to_thread(
+                self._read_collection_catalog_cache, collection_ids, effective_country
+            )
+        )
+        if cached_catalogs:
+            candidate_ids: List[int] = []
+            seen_cands: set[int] = set()
+            for app_list in cached_catalogs.values():
+                for aid in app_list:
+                    if aid not in owned_set and aid not in ignored_set and aid not in seen_cands:
+                        seen_cands.add(aid)
+                        candidate_ids.append(aid)
+
+            store_map = await asyncio.to_thread(
+                self._read_store_cache, candidate_ids, effective_country
+            )
+            itad_ov_map = await asyncio.to_thread(
+                self._read_itad_overview_cache, candidate_ids, itad_cache_scope
+            )
+            now_ts = time.time()
+
+            hydrated: List[Dict[str, Any]] = []
+            for col in collections:
+                cat_ids = cached_catalogs.get(col["id"])
+                if cat_ids is not None:
+                    unowned_ids = [a for a in cat_ids if a not in owned_set and a not in ignored_set]
+                    # Only mark catalogLoaded if every unowned candidate already has store cache
+                    if all(a in store_map for a in unowned_ids):
+                        hydrated.append(
+                            self._compute_collection_metrics(
+                                col,
+                                cat_ids,
+                                owned_set,
+                                wishlist_set,
+                                ignored_set,
+                                store_map,
+                                itad_ov_map,
+                                now_ts,
+                            )
+                        )
+                        continue
+                hydrated.append(col)
+            collections = hydrated
+
+        return {
+            "status": "ok",
+            "collections": collections,
+            "ownedCount": len(clean_owned),
+            "scannedOwnedCount": len(ordered_meta),
+            "country": effective_country,
+            "fetchedAt": time.time(),
+            "message": None,
+        }
+
+    async def enrich_collections_batch(
+        self,
+        collections_batch: Optional[List[Dict[str, Any]]] = None,
+        owned_app_ids: Optional[List[int]] = None,
+        wishlist_app_ids: Optional[List[int]] = None,
+        ignored_app_ids: Optional[List[int]] = None,
+        country: str = "US",
+    ) -> Dict[str, Any]:
+        if not isinstance(collections_batch, list) or not collections_batch:
+            return {"results": {}}
+
+        with self._settings_lock:
+            settings = dict(self._settings)
+
+        effective_country = normalize_country(settings["country"], fallback=country or "US")
+        itad_key = settings["itadApiKey"]
+        itad_shops = sorted(
+            {int(s) for s in (settings.get("itadShops") or []) if isinstance(s, int) and s > 0}
+        )
+        drm_filter = str(settings.get("itadDrmFilter") or "all")
+        itad_cache_scope = build_itad_cache_scope(effective_country, itad_shops, drm_filter)
+
+        owned_set = {
+            aid for raw in (owned_app_ids or []) if (aid := _to_int(raw)) and aid > 0
+        }
+        wishlist_set = {
+            aid for raw in (wishlist_app_ids or []) if (aid := _to_int(raw)) and aid > 0
+        }
+        ignored_set = {
+            aid for raw in (ignored_app_ids or []) if (aid := _to_int(raw)) and aid > 0
+        }
+        local_ignored = await asyncio.to_thread(self._read_ignored_app_ids_sync)
+        ignored_set.update(local_ignored)
+
+        capped = collections_batch[:6]
+        catalog_by_cid: Dict[str, Tuple[Dict[str, Any], List[int]]] = {}
+        all_unowned_ids: List[int] = []
+        seen_unowned: set[int] = set()
+
+        def _fetch_catalogs() -> Dict[str, Tuple[Dict[str, Any], List[int]]]:
+            out_map: Dict[str, Tuple[Dict[str, Any], List[int]]] = {}
+            for idx, raw_col in enumerate(capped):
+                if not isinstance(raw_col, dict):
+                    continue
+                kind = "developer" if raw_col.get("kind") == "developer" else "franchise"
+                name = str(raw_col.get("name") or "").strip()
+                if not name:
+                    continue
+                cid = str(raw_col.get("id") or normalize_collection_id(kind, name))
+                if idx > 0:
+                    time.sleep(0.1)
+                cat_ids = self._fetch_collection_app_ids_sync(kind, name, effective_country)
+                out_map[cid] = (raw_col, cat_ids)
+            return out_map
+
+        catalog_by_cid = await asyncio.to_thread(_fetch_catalogs)
+        for _, (_, cat_ids) in catalog_by_cid.items():
+            for aid in cat_ids:
+                if aid not in owned_set and aid not in ignored_set and aid not in seen_unowned:
+                    seen_unowned.add(aid)
+                    all_unowned_ids.append(aid)
+
+        store_map = await asyncio.to_thread(
+            self._read_store_cache, all_unowned_ids, effective_country
+        )
+        missing_store_ids = [aid for aid in all_unowned_ids if aid not in store_map]
+        if missing_store_ids:
+            fetched_store = await asyncio.to_thread(
+                self._fetch_store_browse_batch_sync,
+                missing_store_ids,
+                effective_country,
+            )
+            store_map.update(fetched_store)
+
+        itad_ov_map: Dict[int, Dict[str, Any]] = {}
+        if itad_key and all_unowned_ids:
+            itad_ov_map = await asyncio.to_thread(
+                self._read_itad_overview_cache, all_unowned_ids, itad_cache_scope
+            )
+
+        now_ts = time.time()
+        results: Dict[str, Dict[str, Any]] = {}
+        for cid, (raw_col, cat_ids) in catalog_by_cid.items():
+            metrics = self._compute_collection_metrics(
+                raw_col,
+                cat_ids,
+                owned_set,
+                wishlist_set,
+                ignored_set,
+                store_map,
+                itad_ov_map,
+                now_ts,
+            )
+            results[cid] = {
+                "totalKnownCount": metrics["totalKnownCount"],
+                "missingCount": metrics["missingCount"],
+                "onSaleCount": metrics["onSaleCount"],
+                "bestDiscountPct": metrics["bestDiscountPct"],
+                "wishlistedCount": metrics["wishlistedCount"],
+                "catalogLoaded": True,
+            }
+
+        return {"results": results}
+
+    async def get_collection_games(
+        self,
+        kind: str = "franchise",
+        name: str = "",
+        owned_app_ids: Optional[List[int]] = None,
+        wishlist_app_ids: Optional[List[int]] = None,
+        ignored_app_ids: Optional[List[int]] = None,
+        country: str = "US",
+        force_refresh: bool = False,
+    ) -> Dict[str, Any]:
+        clean_kind = "developer" if str(kind or "").strip().lower() == "developer" else "franchise"
+        clean_name = WHITESPACE_RE.sub(" ", str(name or "").strip())
+        cid = normalize_collection_id(clean_kind, clean_name)
+
+        with self._settings_lock:
+            settings = dict(self._settings)
+
+        effective_country = normalize_country(settings["country"], fallback=country or "US")
+        itad_key = settings["itadApiKey"]
+        itad_shops = sorted(
+            {int(s) for s in (settings.get("itadShops") or []) if isinstance(s, int) and s > 0}
+        )
+        drm_filter = str(settings.get("itadDrmFilter") or "all")
+
+        if not clean_name:
+            return {
+                "status": "error",
+                "collectionId": cid,
+                "kind": clean_kind,
+                "name": clean_name,
+                "ownedCount": 0,
+                "ownedAppIds": [],
+                "totalGamesCount": 0,
+                "items": [],
+                "country": effective_country,
+                "itadConfigured": bool(itad_key),
+                "itadError": None,
+                "fetchedAt": time.time(),
+                "message": "Missing collection name.",
+            }
+
+        owned_set = {
+            aid for raw in (owned_app_ids or []) if (aid := _to_int(raw)) and aid > 0
+        }
+        ignored_set = {
+            aid for raw in (ignored_app_ids or []) if (aid := _to_int(raw)) and aid > 0
+        }
+        local_ignored = await asyncio.to_thread(self._read_ignored_app_ids_sync)
+        ignored_set.update(local_ignored)
+
+        catalog_app_ids = await asyncio.to_thread(
+            self._fetch_collection_app_ids_sync,
+            clean_kind,
+            clean_name,
+            effective_country,
+            force_refresh,
+        )
+
+        owned_in_catalog = [aid for aid in catalog_app_ids if aid in owned_set]
+        unowned_candidates = [
+            aid for aid in catalog_app_ids if aid not in owned_set and aid not in ignored_set
+        ]
+
+        store_map = (
+            {}
+            if force_refresh
+            else await asyncio.to_thread(self._read_store_cache, unowned_candidates, effective_country)
+        )
+        missing_store_ids = [aid for aid in unowned_candidates if aid not in store_map]
+        if missing_store_ids:
+            fetched_store = await asyncio.to_thread(
+                self._fetch_store_browse_batch_sync,
+                missing_store_ids,
+                effective_country,
+            )
+            store_map.update(fetched_store)
+
+        now_ts = time.time()
+        released_unowned_ids = [
+            aid
+            for aid in unowned_candidates
+            if is_released_collection_game(store_map.get(aid), aid, now_ts)
+        ]
+
+        itad_id_map: Dict[int, Optional[str]] = {}
+        itad_overview_map: Dict[int, Dict[str, Any]] = {}
+        itad_error: Optional[str] = None
+        if released_unowned_ids:
+            try:
+                itad_id_map = await asyncio.to_thread(
+                    self._lookup_itad_ids_sync, released_unowned_ids
+                )
+                if itad_key and itad_id_map:
+                    itad_overview_map, itad_error = await asyncio.to_thread(
+                        self._fetch_itad_overview_sync,
+                        itad_id_map,
+                        effective_country,
+                        itad_key,
+                        force_refresh,
+                        itad_shops,
+                        drm_filter,
+                    )
+            except Exception as exc:
+                itad_error = f"ITAD integration warning: {exc}"
+
+        hltb_cached = await asyncio.to_thread(self._read_hltb_cache_batch, released_unowned_ids)
+        mc_cached = await asyncio.to_thread(self._read_metacritic_cache_batch, released_unowned_ids)
+
+        items: List[Dict[str, Any]] = []
+        for idx, aid in enumerate(released_unowned_ids):
+            store = store_map[aid]
+            hltb_entry: Optional[Dict[str, Any]] = None
+            if aid in hltb_cached:
+                hltb_entry, _ = hltb_cached[aid]
+            mc_entry = mc_cached.get(aid)
+            items.append(
+                {
+                    **store,
+                    "wishlistOrder": idx,
+                    "priority": 0,
+                    "dateAdded": 0,
+                    "itadId": itad_id_map.get(aid),
+                    "itad": itad_overview_map.get(aid),
+                    "hltb": hltb_entry,
+                    "metacriticScore": mc_entry["score"] if mc_entry else None,
+                    "metacriticUrl": mc_entry["url"] if mc_entry else None,
+                    "metacriticLoaded": bool(mc_entry and mc_entry.get("loaded")),
+                }
+            )
+
+        return {
+            "status": "ok",
+            "collectionId": cid,
+            "kind": clean_kind,
+            "name": clean_name,
+            "ownedCount": len(owned_in_catalog),
+            "ownedAppIds": owned_in_catalog,
+            "totalGamesCount": len(owned_in_catalog) + len(items),
+            "items": items,
+            "country": effective_country,
+            "itadConfigured": bool(itad_key),
+            "itadError": itad_error,
+            "fetchedAt": time.time(),
+            "message": None,
+        }
+
     def _read_ignored_app_ids_sync(self) -> set[int]:
         out: set[int] = set()
         with self._db_lock:
@@ -2497,9 +3328,11 @@ class Plugin:
                     self._db_conn.execute("DELETE FROM itad_overview")
                     self._db_conn.execute("DELETE FROM hltb_cache")
                     self._db_conn.execute("DELETE FROM metacritic_cache")
+                    self._db_conn.execute("DELETE FROM owned_app_meta")
+                    self._db_conn.execute("DELETE FROM collection_catalog_cache")
                     self._db_conn.commit()
             self._itad_hot_deals_cache.clear()
-            return {"ok": True, "message": "Cleared wishlist, ITAD, HLTB, and Metacritic caches."}
+            return {"ok": True, "message": "Cleared wishlist, collections, ITAD, HLTB, and Metacritic caches."}
         except Exception as exc:
             decky.logger.error(f"Failed to clear cache: {exc}")
             return {"ok": False, "message": str(exc)}
