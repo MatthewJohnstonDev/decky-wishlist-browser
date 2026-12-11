@@ -18,7 +18,7 @@ interface DeckCompatIconProps {
  *  - 1: Unsupported (grey circle with prohibited slash)
  *  - 0: Unknown     (grey circle with question mark)
  */
-export const DeckCompatIcon: React.FC<DeckCompatIconProps> = ({
+export const DeckCompatIcon: React.FC<DeckCompatIconProps> = React.memo(({
   category,
   size = 20,
   withShadow = false,
@@ -90,7 +90,7 @@ export const DeckCompatIcon: React.FC<DeckCompatIconProps> = ({
       )}
     </svg>
   );
-};
+});
 
 export function getControllerSupportLabel(
   support: ControllerSupport | undefined
@@ -106,7 +106,7 @@ interface ControllerSupportIconProps {
   size?: number;
 }
 
-export const ControllerSupportIcon: React.FC<ControllerSupportIconProps> = ({
+export const ControllerSupportIcon: React.FC<ControllerSupportIconProps> = React.memo(({
   support,
   size = 15,
 }) => {
@@ -141,7 +141,7 @@ export const ControllerSupportIcon: React.FC<ControllerSupportIconProps> = ({
     );
   }
   return null;
-};
+});
 
 interface DeckCompatBadgeProps {
   category: number;
@@ -152,7 +152,7 @@ interface DeckCompatBadgeProps {
  * SteamOS-style bottom-right card overlay pairing controller/keyboard support
  * with the circular Steam Deck compatibility badge.
  */
-export const DeckCompatBadge: React.FC<DeckCompatBadgeProps> = ({
+export const DeckCompatBadge: React.FC<DeckCompatBadgeProps> = React.memo(({
   category,
   controllerSupport,
 }) => {
@@ -187,4 +187,4 @@ export const DeckCompatBadge: React.FC<DeckCompatBadgeProps> = ({
       {hasDeck && <DeckCompatIcon category={category} size={19} />}
     </span>
   );
-};
+});

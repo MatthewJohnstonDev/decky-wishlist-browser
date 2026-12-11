@@ -35,15 +35,20 @@ export function detectCurrentSteamId(): string {
 }
 
 export async function detectCountryCode(): Promise<string> {
+  if (cachedCountryCode && Date.now() - cachedCountryCode.fetchedAt < COUNTRY_CODE_TTL_MS) {
+    return cachedCountryCode.code;
+  }
   try {
     const code = await SteamClient?.User?.GetIPCountry?.();
     if (typeof code === "string" && /^[A-Za-z]{2}$/.test(code.trim())) {
-      return code.trim().toUpperCase();
+      const normalized = code.trim().toUpperCase();
+      cachedCountryCode = { code: normalized, fetchedAt: Date.now() };
+      return normalized;
     }
   } catch {
     // Ignore IP country lookup error
   }
-  return "US";
+  return cachedCountryCode?.code || "US";
 }
 
 export function readClientWishlistAppIds(): number[] {
@@ -142,11 +147,19 @@ function collectPositiveSteamAppIds(source: unknown, target: Set<number>): void 
 }
 
 let cachedDynamicStoreSingleton: any | undefined;
+let cachedDynamicStoreMissAt = 0;
+const DYNAMIC_STORE_MISS_TTL_MS = 10_000;
 
 function resolveDynamicStore(): any {
   // 1. Modern SteamUI CDynamicStore singleton (`CDynamicStore.Get()` in steamui bundles)
   if (cachedDynamicStoreSingleton !== undefined && cachedDynamicStoreSingleton !== null) {
     return cachedDynamicStoreSingleton;
+  }
+  if (
+    cachedDynamicStoreSingleton === null &&
+    Date.now() - cachedDynamicStoreMissAt < DYNAMIC_STORE_MISS_TTL_MS
+  ) {
+    return null;
   }
   try {
     const DynamicStoreClass = findModuleExport(
@@ -187,6 +200,7 @@ function resolveDynamicStore(): any {
   try {
     const direct = (window as any).dynamicStore ?? (globalThis as any).dynamicStore;
     if (direct && typeof direct === "object") {
+      cachedDynamicStoreSingleton = direct;
       return direct;
     }
   } catch {
@@ -203,6 +217,7 @@ function resolveDynamicStore(): any {
     );
     if (mod && typeof mod === "object") {
       if ("BIsAppWishlisted" in mod || "m_setOwnedApps" in mod || "m_setIgnoredApps" in mod) {
+        cachedDynamicStoreSingleton = mod;
         return mod;
       }
       for (const val of Object.values(mod)) {
@@ -213,6 +228,7 @@ function resolveDynamicStore(): any {
             "m_setOwnedApps" in (val as any) ||
             "m_setIgnoredApps" in (val as any))
         ) {
+          cachedDynamicStoreSingleton = val;
           return val;
         }
       }
@@ -220,6 +236,8 @@ function resolveDynamicStore(): any {
   } catch {
     // Ignore
   }
+  cachedDynamicStoreSingleton = null;
+  cachedDynamicStoreMissAt = Date.now();
   return null;
 }
 
@@ -391,51 +409,66 @@ export function readClientExcludedAppIds(
   return Array.from(excluded);
 }
 
+/**
+ * Build a fast exclusion checker that resolves Steam client stores and account ID
+ * once per batch instead of repeating lookups for every card.
+ */
+export function createClientExclusionChecker(
+  extraExcluded?: Set<number>,
+  options?: { includeFamilyGames?: boolean }
+): (appId: number) => boolean {
+  const includeFamilyGames = Boolean(options?.includeFamilyGames);
+  const dyn = resolveDynamicStore();
+  const appStore = getAppStoreObject();
+  const currentAccountId = includeFamilyGames ? steamId64ToAccountId(detectCurrentSteamId()) : 0;
+
+  return (appId: number): boolean => {
+    if (!Number.isInteger(appId) || appId <= 0) return false;
+    if (extraExcluded?.has(appId)) return true;
+    if (cachedSteamIgnoredSet.has(appId)) return true;
+
+    if (dyn) {
+      try {
+        if (
+          dyn.BOwnsApp?.(appId) ||
+          dyn.BIsGameOwned?.(appId) ||
+          dyn.BIsAppOwned?.(appId) ||
+          dyn.BIsGameIgnored?.(appId) ||
+          dyn.BIsAppIgnored?.(appId) ||
+          dyn.BIsGameWishlisted?.(appId) ||
+          dyn.BIsAppWishlisted?.(appId)
+        ) {
+          return true;
+        }
+      } catch {
+        // Ignore
+      }
+    }
+
+    if (appStore) {
+      try {
+        const ov = appStore.GetAppOverviewByAppID?.(appId);
+        if (ov) {
+          if (includeFamilyGames && isOverviewSharedFromFamily(ov, currentAccountId)) {
+            return false;
+          }
+          return true;
+        }
+      } catch {
+        // Ignore
+      }
+    }
+
+    return false;
+  };
+}
+
 export function isAppExcludedInClient(
   appId: number,
   extraExcluded?: Set<number>,
   options?: { includeFamilyGames?: boolean }
 ): boolean {
-  if (!Number.isInteger(appId) || appId <= 0) return false;
-  if (extraExcluded?.has(appId)) return true;
-  if (cachedSteamIgnoredSet.has(appId)) return true;
-
-  const includeFamilyGames = Boolean(options?.includeFamilyGames);
-
-  try {
-    const dyn = resolveDynamicStore();
-    if (dyn) {
-      if (
-        dyn.BOwnsApp?.(appId) ||
-        dyn.BIsGameOwned?.(appId) ||
-        dyn.BIsAppOwned?.(appId) ||
-        dyn.BIsGameIgnored?.(appId) ||
-        dyn.BIsAppIgnored?.(appId) ||
-        dyn.BIsGameWishlisted?.(appId) ||
-        dyn.BIsAppWishlisted?.(appId)
-      ) {
-        return true;
-      }
-    }
-  } catch {
-    // Ignore
-  }
-
-  try {
-    const appStore = getAppStoreObject();
-    const ov = appStore?.GetAppOverviewByAppID?.(appId);
-    if (ov) {
-      const currentAccountId = steamId64ToAccountId(detectCurrentSteamId());
-      if (includeFamilyGames && isOverviewSharedFromFamily(ov, currentAccountId)) {
-        return false;
-      }
-      return true;
-    }
-  } catch {
-    // Ignore
-  }
-
-  return false;
+  return createClientExclusionChecker(extraExcluded, options)(appId);
 }
 
 export function openSteamStorePage(appId: number): void {
@@ -478,6 +511,80 @@ function isSteamActionSuccess(res: any): boolean {
     if (typeof res.wishlistCount === "number" || typeof res.wishlist_count === "number") return true;
   }
   return false;
+}
+
+let cachedWebConfig: any | undefined;
+let cachedCountryCode: { code: string; fetchedAt: number } | null = null;
+const COUNTRY_CODE_TTL_MS = 10 * 60 * 1000;
+
+class EmptyIgnoreListRequestProto {
+  getClassName(): string {
+    return "CStorePreferences_GetIgnoreList_Request";
+  }
+  serializeBinary(): Uint8Array {
+    return new Uint8Array(0);
+  }
+  serializeBase64String(): string {
+    return "";
+  }
+  toObject(): Record<string, unknown> {
+    return {};
+  }
+  static fromObject(): EmptyIgnoreListRequestProto {
+    return new EmptyIgnoreListRequestProto();
+  }
+}
+
+class RawSteamResponseProto {
+  rawBytes: Uint8Array;
+  constructor(bytes?: unknown) {
+    this.rawBytes = toUint8Array(bytes);
+  }
+  getClassName(): string {
+    return "RawSteamResponseProto";
+  }
+  serializeBinary(): Uint8Array {
+    return this.rawBytes;
+  }
+  serializeBase64String(): string {
+    return bytesToBase64(this.rawBytes);
+  }
+  toObject(): Record<string, unknown> {
+    return {};
+  }
+  static deserializeBinary(bytes: unknown): RawSteamResponseProto {
+    return new RawSteamResponseProto(bytes);
+  }
+  static deserializeBinaryFromReader(
+    msg: RawSteamResponseProto,
+    reader: any
+  ): RawSteamResponseProto {
+    try {
+      const buf =
+        reader?.decoder_?.bytes_ ??
+        reader?.m_rgBuffer ??
+        reader?.getBuffer?.() ??
+        null;
+      if (buf) {
+        msg.rawBytes = toUint8Array(buf);
+      }
+      if (typeof reader?.nextField === "function") {
+        while (reader.nextField()) {
+          if (typeof reader.isEndGroup === "function" && reader.isEndGroup()) break;
+          reader.skipField?.();
+        }
+      }
+    } catch {
+      // Ignore reader inspection errors
+    }
+    return msg;
+  }
+  static M(): Record<string, unknown> {
+    return { proto: RawSteamResponseProto, fields: {} };
+  }
+  static fromObject(): RawSteamResponseProto {
+    return new RawSteamResponseProto();
+  }
 }
 
 let cachedProtoMsgClass: any | undefined;
@@ -655,76 +762,6 @@ export async function fetchSteamIgnoredAppIds(forceRefresh = false): Promise<num
       const RealReqClass = resolveProtoClassByName("CStorePreferences_GetIgnoreList_Request");
       const RealRespClass = resolveProtoClassByName("CStorePreferences_GetIgnoreList_Response");
 
-      class EmptyIgnoreListRequestProto {
-        getClassName(): string {
-          return "CStorePreferences_GetIgnoreList_Request";
-        }
-        serializeBinary(): Uint8Array {
-          return new Uint8Array(0);
-        }
-        serializeBase64String(): string {
-          return "";
-        }
-        toObject(): Record<string, unknown> {
-          return {};
-        }
-        static fromObject(): EmptyIgnoreListRequestProto {
-          return new EmptyIgnoreListRequestProto();
-        }
-      }
-
-      class RawIgnoreListResponseProto {
-        rawBytes: Uint8Array;
-        constructor(bytes?: unknown) {
-          this.rawBytes = toUint8Array(bytes);
-        }
-        getClassName(): string {
-          return "CStorePreferences_GetIgnoreList_Response";
-        }
-        serializeBinary(): Uint8Array {
-          return this.rawBytes;
-        }
-        serializeBase64String(): string {
-          return bytesToBase64(this.rawBytes);
-        }
-        toObject(): Record<string, unknown> {
-          return {};
-        }
-        static deserializeBinary(bytes: unknown): RawIgnoreListResponseProto {
-          return new RawIgnoreListResponseProto(bytes);
-        }
-        static deserializeBinaryFromReader(
-          msg: RawIgnoreListResponseProto,
-          reader: any
-        ): RawIgnoreListResponseProto {
-          try {
-            const buf =
-              reader?.decoder_?.bytes_ ??
-              reader?.m_rgBuffer ??
-              reader?.getBuffer?.() ??
-              null;
-            if (buf) {
-              msg.rawBytes = toUint8Array(buf);
-            }
-            if (typeof reader?.nextField === "function") {
-              while (reader.nextField()) {
-                if (typeof reader.isEndGroup === "function" && reader.isEndGroup()) break;
-                reader.skipField?.();
-              }
-            }
-          } catch {
-            // Ignore reader errors
-          }
-          return msg;
-        }
-        static M(): Record<string, unknown> {
-          return { proto: RawIgnoreListResponseProto, fields: {} };
-        }
-        static fromObject(): RawIgnoreListResponseProto {
-          return new RawIgnoreListResponseProto();
-        }
-      }
-
       const reqMsg = ProtoMsgClass.Init(RealReqClass || EmptyIgnoreListRequestProto);
       const resp =
         prefSvc && RealReqClass
@@ -732,7 +769,7 @@ export async function fetchSteamIgnoredAppIds(forceRefresh = false): Promise<num
           : await transport.SendMsg(
               "StorePreferences.GetIgnoreList#1",
               reqMsg,
-              RealRespClass || RawIgnoreListResponseProto,
+              RealRespClass || RawSteamResponseProto,
               { bConstMethod: true, ePrivilege: 1 }
             );
       const eresult = typeof resp?.GetEResult === "function" ? Number(resp.GetEResult()) : null;
@@ -1080,55 +1117,6 @@ async function sendSteamAppIdServiceMsg(
     return { ok: false, body: null, rawBytes: null, eresult: null, detail: "no_protomsg" };
   }
 
-  class RawResponseProto {
-    rawBytes: Uint8Array;
-    constructor(bytes?: unknown) {
-      this.rawBytes = toUint8Array(bytes);
-    }
-    getClassName(): string {
-      return options?.respProtoName || `${methodName}_Response`;
-    }
-    serializeBinary(): Uint8Array {
-      return this.rawBytes;
-    }
-    serializeBase64String(): string {
-      return bytesToBase64(this.rawBytes);
-    }
-    toObject(): Record<string, unknown> {
-      return {};
-    }
-    static deserializeBinary(bytes: unknown): RawResponseProto {
-      return new RawResponseProto(bytes);
-    }
-    static deserializeBinaryFromReader(msg: RawResponseProto, reader: any): RawResponseProto {
-      try {
-        const buf =
-          reader?.decoder_?.bytes_ ??
-          reader?.m_rgBuffer ??
-          reader?.getBuffer?.() ??
-          null;
-        if (buf) {
-          msg.rawBytes = toUint8Array(buf);
-        }
-        if (typeof reader?.nextField === "function") {
-          while (reader.nextField()) {
-            if (typeof reader.isEndGroup === "function" && reader.isEndGroup()) break;
-            reader.skipField?.();
-          }
-        }
-      } catch {
-        // Ignore reader inspection errors
-      }
-      return msg;
-    }
-    static M(): Record<string, unknown> {
-      return { proto: RawResponseProto, fields: {} };
-    }
-    static fromObject(): RawResponseProto {
-      return new RawResponseProto();
-    }
-  }
-
   const realRespClass = options?.respProtoName
     ? resolveProtoClassByName(options.respProtoName)
     : null;
@@ -1136,7 +1124,7 @@ async function sendSteamAppIdServiceMsg(
     !realRespClass && options?.allowNoResponseClass
       ? resolveProtoClassByName("NoResponse")
       : null;
-  const ResponseClass = realRespClass || noResponseClass || RawResponseProto;
+  const ResponseClass = realRespClass || noResponseClass || RawSteamResponseProto;
 
   try {
     if (typeof transport.MakeReady === "function") {
@@ -1262,16 +1250,19 @@ async function resolveSteamWebSessionId(): Promise<string> {
 
   // 2. SteamUI webpack Config object (`STORE_BASE_URL` + `SESSIONID`)
   try {
-    const cfg = findModuleExport(
-      (e: any) =>
-        e &&
-        typeof e === "object" &&
-        typeof e.STORE_BASE_URL === "string" &&
-        typeof e.SESSIONID === "string" &&
-        e.SESSIONID.length > 0
-    );
-    if (cfg && typeof cfg.SESSIONID === "string" && cfg.SESSIONID.trim()) {
-      return cfg.SESSIONID.trim();
+    if (cachedWebConfig === undefined) {
+      cachedWebConfig =
+        findModuleExport(
+          (e: any) =>
+            e &&
+            typeof e === "object" &&
+            typeof e.STORE_BASE_URL === "string" &&
+            typeof e.SESSIONID === "string" &&
+            e.SESSIONID.length > 0
+        ) ?? null;
+    }
+    if (cachedWebConfig && typeof cachedWebConfig.SESSIONID === "string" && cachedWebConfig.SESSIONID.trim()) {
+      return cachedWebConfig.SESSIONID.trim();
     }
   } catch {
     // Ignore

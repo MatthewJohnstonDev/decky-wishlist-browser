@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useMemo } from "react";
 import { Focusable, NavEntryPositionPreferences } from "@decky/ui";
 import { FaSteam } from "react-icons/fa";
 import { DeckCompatBadge } from "./DeckCompatIcon";
@@ -25,7 +25,7 @@ interface ReleaseCalendarTabProps {
 // Prevents decky-custom-cards from treating Release Calendar cards as Steam Library cards.
 const DCC_IGNORE_CLASS = "dwb-dcc-ignore-modaloverlay";
 
-export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
+export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = React.memo(({
   sections,
   country,
   hltbDisplay,
@@ -33,13 +33,18 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
   onOpenDetails,
   onRequestRemoveFromWishlist,
 }) => {
+  const sectionRows = useMemo(
+    () => sections.map((section) => ({ section, rows: chunkIntoRows(section.items, cardsPerRow) })),
+    [sections, cardsPerRow]
+  );
+
   return (
     <Focusable
       flow-children="column"
       navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
       style={{ display: "flex", flexDirection: "column", gap: "16px" }}
     >
-      {sections.length === 0 ? (
+      {sectionRows.length === 0 ? (
         <div
           style={{
             backgroundColor: "rgba(255,255,255,0.04)",
@@ -53,8 +58,7 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
           No upcoming wishlist releases found.
         </div>
       ) : (
-        sections.map((section) => {
-          const rows = chunkIntoRows(section.items, cardsPerRow);
+        sectionRows.map(({ section, rows }) => {
           return (
             <div key={section.key} style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
               <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
@@ -145,6 +149,7 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
                             src={game.headerImage}
                             alt={game.name}
                             loading="lazy"
+                            decoding="async"
                             style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
                           />
                           <span
@@ -298,4 +303,4 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = ({
       )}
     </Focusable>
   );
-};
+});

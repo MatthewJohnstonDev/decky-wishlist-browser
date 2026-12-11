@@ -6,8 +6,11 @@ import type {
   SteamFamilyLibrary,
   WishlistFilters,
   WishlistGame,
+  WishlistResponse,
   WishlistSettings,
 } from "./types";
+
+export const WISHLIST_CACHE_TTL_MS = 5 * 60 * 1000;
 
 export const DEFAULT_FILTERS: WishlistFilters = {
   onSaleOnly: false,
@@ -41,12 +44,17 @@ export interface UiStateCache {
   itadError: string | null;
   fetchedAt: number;
   requestKey: string | null;
+  pendingWishlistPrefetch: {
+    requestKey: string;
+    promise: Promise<WishlistResponse>;
+  } | null;
   hotDealsSort: HotDealsSortMode;
   hotDealsFilters: WishlistFilters;
   hotDealsItems: WishlistGame[];
   hotDealsNextOffset: number;
   hotDealsHasMore: boolean;
   hotDealsExcludedCount: number;
+  hotDealsDisplayLimit: number;
   hotDealsFetchedAt: number;
   hotDealsRequestKey: string | null;
   hotDealsIncludeFamily: boolean;
@@ -72,12 +80,14 @@ export const uiStateCache: UiStateCache = {
   itadError: null,
   fetchedAt: 0,
   requestKey: null,
+  pendingWishlistPrefetch: null,
   hotDealsSort: "hot",
   hotDealsFilters: { ...DEFAULT_FILTERS },
   hotDealsItems: [],
   hotDealsNextOffset: 0,
   hotDealsHasMore: false,
   hotDealsExcludedCount: 0,
+  hotDealsDisplayLimit: 30,
   hotDealsFetchedAt: 0,
   hotDealsRequestKey: null,
   hotDealsIncludeFamily: false,
@@ -99,6 +109,37 @@ export function getWishlistRequestKey(
     [...settings.itadShops].sort((a, b) => a - b),
     settings.itadDrmFilter,
   ]);
+}
+
+export function applyWishlistResponseToCache(
+  resp: WishlistResponse,
+  requestKey: string | null,
+  fallbackCountry: string
+): void {
+  const resolvedCountry = resp.country || fallbackCountry || "US";
+  uiStateCache.country = resolvedCountry;
+  uiStateCache.itadConfigured = Boolean(resp.itadConfigured);
+  uiStateCache.itadError = resp.itadError || null;
+
+  if (resp.status === "ok") {
+    uiStateCache.games = resp.items || [];
+    uiStateCache.fetchedAt = Date.now();
+    uiStateCache.requestKey = requestKey;
+  } else {
+    uiStateCache.games = [];
+    uiStateCache.fetchedAt = 0;
+    uiStateCache.requestKey = null;
+  }
+}
+
+export function clearWishlistUiCache(): void {
+  uiStateCache.games = [];
+  uiStateCache.fetchedAt = 0;
+  uiStateCache.requestKey = null;
+  uiStateCache.pendingWishlistPrefetch = null;
+  uiStateCache.hotDealsItems = [];
+  uiStateCache.hotDealsFetchedAt = 0;
+  uiStateCache.hotDealsRequestKey = null;
 }
 
 export function createResetFilters(): WishlistFilters {

@@ -143,7 +143,26 @@ export function formatHltbPill(
   return formatted ? `${prefix}${formatted}` : null;
 }
 
+const dealMetricsCache = new WeakMap<WishlistGame, DealMetrics>();
+const searchHaystackCache = new WeakMap<WishlistGame, string>();
+
+function getSearchHaystack(game: WishlistGame): string {
+  let cached = searchHaystackCache.get(game);
+  if (cached === undefined) {
+    const devs = game.developers && game.developers.length > 0 ? game.developers.join(" ") : "";
+    const tags = game.tags && game.tags.length > 0 ? game.tags.join(" ") : "";
+    cached = `${game.name} ${devs} ${tags}`.toLowerCase();
+    searchHaystackCache.set(game, cached);
+  }
+  return cached;
+}
+
 export function computeDealMetrics(game: WishlistGame): DealMetrics {
+  const cached = dealMetricsCache.get(game);
+  if (cached !== undefined) {
+    return cached;
+  }
+
   const steamCents = game.priceCents;
   const itadCurrent = game.itad?.current ?? null;
   const itadLowest = game.itad?.lowest ?? null;
@@ -225,7 +244,7 @@ export function computeDealMetrics(game: WishlistGame): DealMetrics {
     }
   }
 
-  return {
+  const result: DealMetrics = {
     bestPriceCents,
     bestShopName,
     bestPriceSource,
@@ -239,6 +258,8 @@ export function computeDealMetrics(game: WishlistGame): DealMetrics {
     isNearHistoricalLow,
     ratioToLow,
   };
+  dealMetricsCache.set(game, result);
+  return result;
 }
 
 export function getPrimaryHltbHours(game: WishlistGame): number | null {
@@ -307,6 +328,122 @@ export function matchesReleaseDateFilter(
   return true;
 }
 
+function matchesCommonFilters(
+  game: WishlistGame,
+  filters: WishlistFilters,
+  query: string,
+  maxCents: number,
+  nowEpochSec: number,
+  checkOnSale: boolean
+): boolean {
+  if (filters.deckVerifiedOnly && game.deckCategory < 2) {
+    return false;
+  }
+
+  if (checkOnSale && filters.onSaleOnly) {
+    const itadCut = game.itad?.current?.cut ?? 0;
+    if (game.discountPct <= 0 && itadCut <= 0) {
+      return false;
+    }
+  }
+
+  if (filters.minMetacritic > 0) {
+    if (
+      game.metacriticScore === null ||
+      game.metacriticScore === undefined ||
+      game.metacriticScore < filters.minMetacritic
+    ) {
+      return false;
+    }
+  }
+
+  if (filters.minReviewPercent > 0) {
+    if (
+      game.reviewCount <= 0 ||
+      game.reviewPercent === null ||
+      game.reviewPercent === undefined ||
+      game.reviewPercent < filters.minReviewPercent
+    ) {
+      return false;
+    }
+  }
+
+  const familyFilter = filters.familyFilter ?? "all";
+  if (familyFilter !== "all") {
+    const inFamily = (game.familyCopies ?? 0) > 0;
+    if (familyFilter === "hide_family" && inFamily) {
+      return false;
+    }
+    if (familyFilter === "only_family" && !inFamily) {
+      return false;
+    }
+  }
+
+  if (filters.lengthFilter !== "any" && !matchesLengthFilter(game, filters.lengthFilter)) {
+    return false;
+  }
+
+  if (
+    filters.releaseDateFilter &&
+    filters.releaseDateFilter !== "any" &&
+    !matchesReleaseDateFilter(game, filters.releaseDateFilter, nowEpochSec)
+  ) {
+    return false;
+  }
+
+  if (filters.historicalLowOnly || maxCents > 0) {
+    const deals = computeDealMetrics(game);
+    if (filters.historicalLowOnly && !deals.isHistoricalLow && !deals.isNearHistoricalLow) {
+      return false;
+    }
+    if (maxCents > 0 && (deals.bestPriceCents === null || deals.bestPriceCents > maxCents)) {
+      return false;
+    }
+  }
+
+  if (query && !getSearchHaystack(game).includes(query)) {
+    return false;
+  }
+
+  return true;
+}
+
+export function countMatchingWishlist(
+  games: WishlistGame[],
+  filters: WishlistFilters,
+  nowEpochSec = Date.now() / 1000
+): number {
+  const query = filters.searchQuery.trim().toLowerCase();
+  const maxCents = filters.maxPrice > 0 ? filters.maxPrice * 100 : 0;
+  let count = 0;
+  for (let i = 0; i < games.length; i += 1) {
+    const game = games[i];
+    if (
+      !isUnreleasedGame(game, nowEpochSec) &&
+      matchesCommonFilters(game, filters, query, maxCents, nowEpochSec, true)
+    ) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function countMatchingHotDeals(
+  games: WishlistGame[],
+  filters: WishlistFilters,
+  nowEpochSec = Date.now() / 1000
+): number {
+  const query = filters.searchQuery.trim().toLowerCase();
+  const maxCents = filters.maxPrice > 0 ? filters.maxPrice * 100 : 0;
+  let count = 0;
+  for (let i = 0; i < games.length; i += 1) {
+    if (matchesCommonFilters(games[i], filters, query, maxCents, nowEpochSec, false)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 export function filterAndSortWishlist(
   games: WishlistGame[],
   filters: WishlistFilters,
@@ -316,97 +453,25 @@ export function filterAndSortWishlist(
   const query = filters.searchQuery.trim().toLowerCase();
   const maxCents = filters.maxPrice > 0 ? filters.maxPrice * 100 : 0;
 
-  const filtered = games.filter((game) => {
-    if (isUnreleasedGame(game, nowEpochSec)) {
-      return false;
+  const sorted: WishlistGame[] = [];
+  for (let i = 0; i < games.length; i += 1) {
+    const game = games[i];
+    if (
+      !isUnreleasedGame(game, nowEpochSec) &&
+      matchesCommonFilters(game, filters, query, maxCents, nowEpochSec, true)
+    ) {
+      sorted.push(game);
     }
+  }
 
-    const deals = computeDealMetrics(game);
-
-    if (query) {
-      const haystack = `${game.name} ${game.developers.join(" ")} ${game.tags.join(" ")}`.toLowerCase();
-      if (!haystack.includes(query)) {
-        return false;
-      }
-    }
-
-    if (filters.onSaleOnly) {
-      const itadCut = game.itad?.current?.cut ?? 0;
-      if (game.discountPct <= 0 && itadCut <= 0) {
-        return false;
-      }
-    }
-
-    if (filters.historicalLowOnly) {
-      if (!deals.isHistoricalLow && !deals.isNearHistoricalLow) {
-        return false;
-      }
-    }
-
-    if (filters.deckVerifiedOnly) {
-      // 3 = Verified, 2 = Playable
-      if (game.deckCategory < 2) {
-        return false;
-      }
-    }
-
-    if (maxCents > 0) {
-      if (deals.bestPriceCents === null || deals.bestPriceCents > maxCents) {
-        return false;
-      }
-    }
-
-    if (filters.minMetacritic > 0) {
-      if (
-        game.metacriticScore === null ||
-        game.metacriticScore === undefined ||
-        game.metacriticScore < filters.minMetacritic
-      ) {
-        return false;
-      }
-    }
-
-    if (filters.minReviewPercent > 0) {
-      if (
-        game.reviewCount <= 0 ||
-        game.reviewPercent === null ||
-        game.reviewPercent === undefined ||
-        game.reviewPercent < filters.minReviewPercent
-      ) {
-        return false;
-      }
-    }
-
-    if (!matchesLengthFilter(game, filters.lengthFilter)) {
-      return false;
-    }
-
-    if (!matchesReleaseDateFilter(game, filters.releaseDateFilter, nowEpochSec)) {
-      return false;
-    }
-
-    const familyFilter = filters.familyFilter ?? "all";
-    const inFamily = (game.familyCopies ?? 0) > 0;
-    if (familyFilter === "hide_family" && inFamily) {
-      return false;
-    }
-    if (familyFilter === "only_family" && !inFamily) {
-      return false;
-    }
-
-    return true;
-  });
-
-  const sorted = [...filtered];
-  sorted.sort((a, b) => {
-    if (sortMode === "discount") {
+  if (sortMode === "discount") {
+    sorted.sort((a, b) => {
       const discA = Math.max(a.discountPct, a.itad?.current?.cut ?? 0);
       const discB = Math.max(b.discountPct, b.itad?.current?.cut ?? 0);
-      if (discB !== discA) return discB - discA;
-      return a.wishlistOrder - b.wishlistOrder;
-    }
-
-    if (sortMode === "savings") {
+      return discB !== discA ? discB - discA : a.wishlistOrder - b.wishlistOrder;
+    });
+  } else if (sortMode === "savings") {
+    sorted.sort((a, b) => {
       const dA = computeDealMetrics(a);
       const dB = computeDealMetrics(b);
       if (dB.bestSavingsCents !== dA.bestSavingsCents) {
@@ -416,41 +481,45 @@ export function filterAndSortWishlist(
         return dB.bestDiscountPct - dA.bestDiscountPct;
       }
       return a.wishlistOrder - b.wishlistOrder;
-    }
-
-    if (sortMode === "price_asc") {
+    });
+  } else if (sortMode === "price_asc") {
+    sorted.sort((a, b) => {
       const pA = computeDealMetrics(a).bestPriceCents ?? Number.MAX_SAFE_INTEGER;
       const pB = computeDealMetrics(b).bestPriceCents ?? Number.MAX_SAFE_INTEGER;
-      if (pA !== pB) return pA - pB;
-      return a.wishlistOrder - b.wishlistOrder;
-    }
-
-    if (sortMode === "deal_score") {
+      return pA !== pB ? pA - pB : a.wishlistOrder - b.wishlistOrder;
+    });
+  } else if (sortMode === "deal_score") {
+    sorted.sort((a, b) => {
       const dA = computeDealMetrics(a);
       const dB = computeDealMetrics(b);
-      const rank = (d: DealMetrics, g: WishlistGame): number => {
-        if (d.isHistoricalLow) return 0;
-        if (d.isNearHistoricalLow) return 1;
-        if (Math.max(g.discountPct, g.itad?.current?.cut ?? 0) > 0) return 2;
-        return 3;
-      };
-      const rA = rank(dA, a);
-      const rB = rank(dB, b);
+      const rA = dA.isHistoricalLow
+        ? 0
+        : dA.isNearHistoricalLow
+          ? 1
+          : dA.bestDiscountPct > 0
+            ? 2
+            : 3;
+      const rB = dB.isHistoricalLow
+        ? 0
+        : dB.isNearHistoricalLow
+          ? 1
+          : dB.bestDiscountPct > 0
+            ? 2
+            : 3;
       if (rA !== rB) return rA - rB;
       const ratioA = dA.ratioToLow ?? 99;
       const ratioB = dB.ratioToLow ?? 99;
       if (ratioA !== ratioB) return ratioA - ratioB;
       return b.discountPct - a.discountPct;
-    }
-
-    if (sortMode === "reviews") {
+    });
+  } else if (sortMode === "reviews") {
+    sorted.sort((a, b) => {
       const sA = a.reviewPercent ?? -1;
       const sB = b.reviewPercent ?? -1;
-      if (sB !== sA) return sB - sA;
-      return b.reviewCount - a.reviewCount;
-    }
-
-    if (sortMode === "metacritic") {
+      return sB !== sA ? sB - sA : b.reviewCount - a.reviewCount;
+    });
+  } else if (sortMode === "metacritic") {
+    sorted.sort((a, b) => {
       const mA = a.metacriticScore ?? -1;
       const mB = b.metacriticScore ?? -1;
       if (mB !== mA) return mB - mA;
@@ -458,40 +527,37 @@ export function filterAndSortWishlist(
       const rB = b.reviewPercent ?? -1;
       if (rB !== rA) return rB - rA;
       return a.wishlistOrder - b.wishlistOrder;
-    }
-
-    if (sortMode === "hltb_asc") {
+    });
+  } else if (sortMode === "hltb_asc") {
+    sorted.sort((a, b) => {
       const hA = getPrimaryHltbHours(a) ?? Number.MAX_SAFE_INTEGER;
       const hB = getPrimaryHltbHours(b) ?? Number.MAX_SAFE_INTEGER;
-      if (hA !== hB) return hA - hB;
-      return a.wishlistOrder - b.wishlistOrder;
-    }
-
-    if (sortMode === "date_added") {
-      if (b.dateAdded !== a.dateAdded) return b.dateAdded - a.dateAdded;
-      return a.wishlistOrder - b.wishlistOrder;
-    }
-
-    if (sortMode === "release_date") {
+      return hA !== hB ? hA - hB : a.wishlistOrder - b.wishlistOrder;
+    });
+  } else if (sortMode === "date_added") {
+    sorted.sort((a, b) =>
+      b.dateAdded !== a.dateAdded ? b.dateAdded - a.dateAdded : a.wishlistOrder - b.wishlistOrder
+    );
+  } else if (sortMode === "release_date") {
+    sorted.sort((a, b) => {
       const rA = a.releaseDate ?? 0;
       const rB = b.releaseDate ?? 0;
-      if (rB !== rA) return rB - rA;
-      return a.wishlistOrder - b.wishlistOrder;
-    }
-
-    if (sortMode === "release_date_asc") {
+      return rB !== rA ? rB - rA : a.wishlistOrder - b.wishlistOrder;
+    });
+  } else if (sortMode === "release_date_asc") {
+    sorted.sort((a, b) => {
       const rA = a.releaseDate && a.releaseDate > 0 ? a.releaseDate : Number.MAX_SAFE_INTEGER;
       const rB = b.releaseDate && b.releaseDate > 0 ? b.releaseDate : Number.MAX_SAFE_INTEGER;
-      if (rA !== rB) return rA - rB;
-      return a.wishlistOrder - b.wishlistOrder;
-    }
-
+      return rA !== rB ? rA - rB : a.wishlistOrder - b.wishlistOrder;
+    });
+  } else {
     // Default: "priority" (wishlist priority > 0 first, then original wishlist order)
-    const prioA = a.priority > 0 ? a.priority : Number.MAX_SAFE_INTEGER;
-    const prioB = b.priority > 0 ? b.priority : Number.MAX_SAFE_INTEGER;
-    if (prioA !== prioB) return prioA - prioB;
-    return a.wishlistOrder - b.wishlistOrder;
-  });
+    sorted.sort((a, b) => {
+      const prioA = a.priority > 0 ? a.priority : Number.MAX_SAFE_INTEGER;
+      const prioB = b.priority > 0 ? b.priority : Number.MAX_SAFE_INTEGER;
+      return prioA !== prioB ? prioA - prioB : a.wishlistOrder - b.wishlistOrder;
+    });
+  }
 
   return sorted;
 }
@@ -504,74 +570,13 @@ export function filterHotDeals(
   const query = filters.searchQuery.trim().toLowerCase();
   const maxCents = filters.maxPrice > 0 ? filters.maxPrice * 100 : 0;
 
-  return games.filter((game) => {
-    const deals = computeDealMetrics(game);
-
-    if (query) {
-      const haystack = `${game.name} ${game.developers.join(" ")} ${game.tags.join(" ")}`.toLowerCase();
-      if (!haystack.includes(query)) {
-        return false;
-      }
+  const out: WishlistGame[] = [];
+  for (let i = 0; i < games.length; i += 1) {
+    if (matchesCommonFilters(games[i], filters, query, maxCents, nowEpochSec, false)) {
+      out.push(games[i]);
     }
-
-    if (filters.historicalLowOnly) {
-      if (!deals.isHistoricalLow && !deals.isNearHistoricalLow) {
-        return false;
-      }
-    }
-
-    if (filters.deckVerifiedOnly) {
-      if (game.deckCategory < 2) {
-        return false;
-      }
-    }
-
-    if (maxCents > 0) {
-      if (deals.bestPriceCents === null || deals.bestPriceCents > maxCents) {
-        return false;
-      }
-    }
-
-    if (filters.minMetacritic > 0) {
-      if (
-        game.metacriticScore === null ||
-        game.metacriticScore === undefined ||
-        game.metacriticScore < filters.minMetacritic
-      ) {
-        return false;
-      }
-    }
-
-    if (filters.minReviewPercent > 0) {
-      if (
-        game.reviewCount <= 0 ||
-        game.reviewPercent === null ||
-        game.reviewPercent === undefined ||
-        game.reviewPercent < filters.minReviewPercent
-      ) {
-        return false;
-      }
-    }
-
-    if (!matchesLengthFilter(game, filters.lengthFilter)) {
-      return false;
-    }
-
-    if (!matchesReleaseDateFilter(game, filters.releaseDateFilter, nowEpochSec)) {
-      return false;
-    }
-
-    const familyFilter = filters.familyFilter ?? "all";
-    const inFamily = (game.familyCopies ?? 0) > 0;
-    if (familyFilter === "hide_family" && inFamily) {
-      return false;
-    }
-    if (familyFilter === "only_family" && !inFamily) {
-      return false;
-    }
-
-    return true;
-  });
+  }
+  return out;
 }
 
 export function summarizeWishlist(games: WishlistGame[]): {
@@ -611,19 +616,29 @@ export function summarizeWishlist(games: WishlistGame[]): {
 }
 
 const STEAM_ID64_BASE = BigInt("76561197960265728");
+const steamId64AccountCache = new Map<string, number>();
 
 export function steamId64ToAccountId(steamId64: string): number {
   const trimmed = String(steamId64 || "").trim();
-  if (!/^\d{17}$/.test(trimmed)) return 0;
-  try {
-    const diff = BigInt(trimmed) - STEAM_ID64_BASE;
-    if (diff > BigInt(0) && diff <= BigInt(0xffffffff)) {
-      return Number(diff);
+  if (!trimmed) return 0;
+  const cached = steamId64AccountCache.get(trimmed);
+  if (cached !== undefined) return cached;
+  let result = 0;
+  if (/^\d{17}$/.test(trimmed)) {
+    try {
+      const diff = BigInt(trimmed) - STEAM_ID64_BASE;
+      if (diff > BigInt(0) && diff <= BigInt(0xffffffff)) {
+        result = Number(diff);
+      }
+    } catch {
+      // Ignore BigInt parse errors
     }
-  } catch {
-    // Ignore BigInt parse errors
   }
-  return 0;
+  if (steamId64AccountCache.size > 32) {
+    steamId64AccountCache.clear();
+  }
+  steamId64AccountCache.set(trimmed, result);
+  return result;
 }
 
 export function formatFamilyBadgeLabel(copies: number): string {

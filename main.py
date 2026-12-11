@@ -1,9 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import collections
+import concurrent.futures
 import difflib
+import gzip
 import html
+import http.client
 import http.server
+import io
 import json
 import re
 import secrets
@@ -15,6 +20,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -29,11 +35,20 @@ HLTB_CACHE_TTL_SECONDS = 14 * 24 * 3600    # 14 days
 HLTB_ERROR_TTL_SECONDS = 6 * 3600          # 6 hours
 METACRITIC_CACHE_TTL_SECONDS = 14 * 24 * 3600  # 14 days
 METACRITIC_MISS_TTL_SECONDS = 7 * 24 * 3600    # 7 days
-HLTB_CONFIG_TTL_SECONDS = 3600             # 1 hour
+HLTB_CONFIG_TTL_SECONDS = 24 * 3600        # 24 hours (persisted in SQLite)
 HLTB_TOKEN_TTL_SECONDS = 600               # 10 minutes
+WISHLIST_MEM_TTL_SECONDS = 60              # 1 minute (short warm-reopen cache)
+GAME_PRICES_TTL_SECONDS = 5 * 60           # 5 minutes
 RATE_LIMIT_COOLDOWN_SECONDS = 120          # 2 minutes
 REQUEST_TIMEOUT_SECONDS = 10
 HLTB_SCHEMA_VERSION = 2
+SQLITE_IN_CHUNK_SIZE = 500
+STORE_BROWSE_WORKERS = 6
+ITAD_CHUNK_WORKERS = 4
+HLTB_BATCH_WORKERS = 4
+MC_BATCH_WORKERS = 5
+HTTP_POOL_MAX_PER_HOST = 8
+HTTP_POOL_IDLE_TTL_SECONDS = 45.0
 
 ALLOWED_HLTB_MODES = ("off", "main", "main_extra", "completionist", "all")
 ALLOWED_ITAD_DRM_FILTERS = ("all", "steam", "steam_gog")
@@ -873,18 +888,241 @@ def _build_ssl_context() -> ssl.SSLContext:
         return ssl.create_default_context()
 
 
+def _decompress_http_body(raw: bytes, content_encoding: str) -> bytes:
+    if not raw or not content_encoding:
+        return raw
+    enc = content_encoding.strip().lower()
+    if "gzip" in enc:
+        try:
+            return gzip.decompress(raw)
+        except Exception:
+            return raw
+    if "deflate" in enc:
+        try:
+            return zlib.decompress(raw)
+        except zlib.error:
+            try:
+                return zlib.decompress(raw, -zlib.MAX_WBITS)
+            except Exception:
+                return raw
+    return raw
+
+
+class _HttpConnectionPool:
+    """Thread-safe HTTP/HTTPS keep-alive connection pool with transparent gzip/deflate."""
+
+    def __init__(
+        self,
+        ssl_ctx: ssl.SSLContext,
+        timeout: float = REQUEST_TIMEOUT_SECONDS,
+        max_per_host: int = HTTP_POOL_MAX_PER_HOST,
+        idle_ttl: float = HTTP_POOL_IDLE_TTL_SECONDS,
+    ) -> None:
+        self._ssl_ctx = ssl_ctx
+        self._timeout = timeout
+        self._max_per_host = max_per_host
+        self._idle_ttl = idle_ttl
+        self._lock = threading.Lock()
+        self._pools: Dict[
+            Tuple[str, str, int],
+            collections.deque[Tuple[http.client.HTTPConnection, float]],
+        ] = {}
+
+    def _borrow(self, key: Tuple[str, str, int]) -> Tuple[http.client.HTTPConnection, bool]:
+        now = time.monotonic()
+        with self._lock:
+            bucket = self._pools.get(key)
+            while bucket:
+                conn, last_used = bucket.pop()
+                if (now - last_used) <= self._idle_ttl and conn.sock is not None:
+                    return conn, True
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        scheme, host, port = key
+        if scheme == "https":
+            return (
+                http.client.HTTPSConnection(
+                    host, port, timeout=self._timeout, context=self._ssl_ctx
+                ),
+                False,
+            )
+        return http.client.HTTPConnection(host, port, timeout=self._timeout), False
+
+    def _release(self, key: Tuple[str, str, int], conn: http.client.HTTPConnection) -> None:
+        if conn.sock is None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            return
+        now = time.monotonic()
+        evicted: Optional[http.client.HTTPConnection] = None
+        with self._lock:
+            bucket = self._pools.setdefault(key, collections.deque())
+            if len(bucket) >= self._max_per_host:
+                evicted, _ = bucket.popleft()
+            bucket.append((conn, now))
+        if evicted is not None:
+            try:
+                evicted.close()
+            except Exception:
+                pass
+
+    def close_all(self) -> None:
+        with self._lock:
+            all_buckets = list(self._pools.values())
+            self._pools.clear()
+        for bucket in all_buckets:
+            while bucket:
+                conn, _ = bucket.popleft()
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        body: Optional[bytes] = None,
+        headers: Optional[Dict[str, str]] = None,
+        max_redirects: int = 5,
+    ) -> bytes:
+        current_url = url
+        current_method = method.upper()
+        current_body = body
+
+        for _ in range(max_redirects + 1):
+            parsed = urllib.parse.urlsplit(current_url)
+            scheme = (parsed.scheme or "https").lower()
+            host = parsed.hostname or ""
+            if not host:
+                raise urllib.error.URLError(f"Invalid URL: {current_url}")
+            port = parsed.port or (443 if scheme == "https" else 80)
+            target = parsed.path or "/"
+            if parsed.query:
+                target = f"{target}?{parsed.query}"
+
+            req_headers: Dict[str, str] = {
+                "User-Agent": BROWSER_USER_AGENT,
+                "Accept-Encoding": "gzip, deflate",
+                "Connection": "keep-alive",
+            }
+            if headers:
+                req_headers.update(headers)
+            if current_body is not None and not any(
+                k.lower() == "content-length" for k in req_headers
+            ):
+                req_headers["Content-Length"] = str(len(current_body))
+
+            key = (scheme, host, port)
+            last_exc: Optional[Exception] = None
+            resp: Optional[http.client.HTTPResponse] = None
+            raw = b""
+            conn: Optional[http.client.HTTPConnection] = None
+
+            for attempt in range(2):
+                conn, reused = self._borrow(key)
+                try:
+                    conn.request(
+                        current_method,
+                        target,
+                        body=current_body,
+                        headers=req_headers,
+                    )
+                    resp = conn.getresponse()
+                    raw = resp.read()
+                    last_exc = None
+                    break
+                except (
+                    http.client.RemoteDisconnected,
+                    http.client.BadStatusLine,
+                    http.client.CannotSendRequest,
+                    ConnectionResetError,
+                    BrokenPipeError,
+                    OSError,
+                ) as exc:
+                    last_exc = exc
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                    conn = None
+                    if reused and attempt == 0:
+                        continue
+                    raise
+
+            if last_exc is not None or resp is None or conn is None:
+                raise last_exc or urllib.error.URLError(f"Request failed for {current_url}")
+
+            status = resp.status
+            reason = resp.reason
+            resp_headers = resp.headers
+            should_close = bool(
+                resp.will_close
+                or str(resp_headers.get("Connection") or "").lower() == "close"
+            )
+            if should_close:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            else:
+                self._release(key, conn)
+
+            if status in (301, 302, 303, 307, 308):
+                location = resp_headers.get("Location")
+                if location:
+                    current_url = urllib.parse.urljoin(current_url, location)
+                    if status == 303 or (status in (301, 302) and current_method == "POST"):
+                        current_method = "GET"
+                        current_body = None
+                    continue
+
+            raw = _decompress_http_body(raw, str(resp_headers.get("Content-Encoding") or ""))
+            if status >= 400:
+                raise urllib.error.HTTPError(
+                    current_url,
+                    status,
+                    reason,
+                    resp_headers,
+                    io.BytesIO(raw),
+                )
+            return raw
+
+        raise urllib.error.URLError(f"Too many redirects for {url}")
+
+
 class Plugin:
     """Decky Loader backend for Wishlist Browser."""
 
     def __init__(self) -> None:
         self._settings_lock = threading.Lock()
         self._db_lock = threading.Lock()
+        self._mem_lock = threading.Lock()
+        self._hltb_init_lock = threading.Lock()
         self._db_conn: Optional[sqlite3.Connection] = None
         self._ssl_ctx = _build_ssl_context()
+        self._http_pool = _HttpConnectionPool(self._ssl_ctx)
+        self._io_pool = concurrent.futures.ThreadPoolExecutor(
+            max_workers=12, thread_name_prefix="dwb-io"
+        )
         self._hltb_config: Optional[Tuple[str, Optional[str], float]] = None
         self._hltb_token: Optional[Tuple[str, Optional[str], Optional[Any], float]] = None
         self._itad_shops_cache: Dict[str, Tuple[List[Dict[str, Any]], float]] = {}
         self._itad_hot_deals_cache: Dict[str, Tuple[Dict[str, Any], float]] = {}
+        self._store_mem: Dict[Tuple[int, str], Tuple[Dict[str, Any], float]] = {}
+        self._itad_id_mem: Dict[int, Tuple[Optional[str], float]] = {}
+        self._itad_rev_mem: Dict[str, Tuple[List[int], float]] = {}
+        self._itad_ov_mem: Dict[Tuple[int, str], Tuple[Dict[str, Any], float]] = {}
+        self._hltb_mem: Dict[int, Tuple[Dict[str, Any], float]] = {}
+        self._mc_mem: Dict[int, Tuple[Dict[str, Any], float]] = {}
+        self._game_prices_mem: Dict[Tuple[int, str], Tuple[List[Dict[str, Any]], float]] = {}
+        self._wishlist_mem: Dict[str, Tuple[List[Dict[str, Any]], float]] = {}
+        self._ignored_mem: Optional[set[int]] = None
+        self._inflight_wishlist: Dict[Tuple[Any, ...], asyncio.Task[Dict[str, Any]]] = {}
         self._hltb_rate_limit_until = 0.0
         self._steam_rate_limit_until = 0.0
         self._last_error: Optional[str] = None
@@ -933,6 +1171,9 @@ class Plugin:
                 return
             conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
             conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA temp_store=MEMORY")
+            conn.execute("PRAGMA cache_size=-8000")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS store_items (
@@ -949,6 +1190,15 @@ class Plugin:
                 CREATE TABLE IF NOT EXISTS itad_ids (
                     app_id INTEGER PRIMARY KEY,
                     itad_id TEXT NOT NULL,
+                    fetched_at REAL NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS itad_reverse_ids (
+                    itad_id TEXT PRIMARY KEY,
+                    app_ids TEXT NOT NULL,
                     fetched_at REAL NOT NULL
                 )
                 """
@@ -994,6 +1244,15 @@ class Plugin:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS kv_cache (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    fetched_at REAL NOT NULL
+                )
+                """
+            )
             try:
                 conn.execute(
                     "ALTER TABLE ignored_apps ADD COLUMN reason TEXT NOT NULL DEFAULT 'not_interested'"
@@ -1003,12 +1262,159 @@ class Plugin:
             conn.commit()
             self._db_conn = conn
 
+    def _preload_l1_cache_sync(self) -> None:
+        """Warm L1 in-memory caches from SQLite on startup so first RPC avoids disk I/O."""
+        now = time.time()
+        store_rows: List[Tuple[int, str, str, float]] = []
+        itad_id_rows: List[Tuple[int, str, float]] = []
+        itad_rev_rows: List[Tuple[str, str, float]] = []
+        itad_ov_rows: List[Tuple[int, str, str, float]] = []
+        hltb_rows: List[Tuple[int, str, float, int]] = []
+        mc_rows: List[Tuple[int, Optional[int], Optional[str], float]] = []
+        ignored_rows: List[Tuple[int]] = []
+        hltb_cfg_row: Optional[Tuple[str, float]] = None
+
+        with self._db_lock:
+            if self._db_conn is None:
+                return
+            try:
+                store_rows = self._db_conn.execute(
+                    "SELECT app_id, country, payload, fetched_at FROM store_items WHERE fetched_at >= ?",
+                    (now - STORE_CACHE_TTL_SECONDS,),
+                ).fetchall()
+                itad_id_rows = self._db_conn.execute(
+                    "SELECT app_id, itad_id, fetched_at FROM itad_ids WHERE fetched_at >= ?",
+                    (now - ITAD_ID_CACHE_TTL_SECONDS,),
+                ).fetchall()
+                itad_rev_rows = self._db_conn.execute(
+                    "SELECT itad_id, app_ids, fetched_at FROM itad_reverse_ids WHERE fetched_at >= ?",
+                    (now - ITAD_ID_CACHE_TTL_SECONDS,),
+                ).fetchall()
+                itad_ov_rows = self._db_conn.execute(
+                    "SELECT app_id, country, payload, fetched_at FROM itad_overview WHERE fetched_at >= ?",
+                    (now - ITAD_OVERVIEW_TTL_SECONDS,),
+                ).fetchall()
+                hltb_rows = self._db_conn.execute(
+                    "SELECT app_id, payload, fetched_at, schema_version FROM hltb_cache WHERE schema_version = ?",
+                    (HLTB_SCHEMA_VERSION,),
+                ).fetchall()
+                mc_rows = self._db_conn.execute(
+                    "SELECT app_id, score, url, fetched_at FROM metacritic_cache WHERE fetched_at >= ?",
+                    (now - METACRITIC_CACHE_TTL_SECONDS,),
+                ).fetchall()
+                ignored_rows = self._db_conn.execute("SELECT app_id FROM ignored_apps").fetchall()
+                hltb_cfg_row = self._db_conn.execute(
+                    "SELECT value, fetched_at FROM kv_cache WHERE key = 'hltb_config'",
+                ).fetchone()
+            except Exception as exc:
+                decky.logger.warning(f"L1 cache preload skipped: {exc}")
+                return
+
+        store_mem: Dict[Tuple[int, str], Tuple[Dict[str, Any], float]] = {}
+        for app_id, country, payload_str, fetched_at in store_rows:
+            try:
+                parsed = json.loads(payload_str)
+                if isinstance(parsed, dict) and "controllerSupport" in parsed:
+                    store_mem[(int(app_id), str(country))] = (parsed, float(fetched_at))
+            except Exception:
+                pass
+
+        itad_id_mem: Dict[int, Tuple[Optional[str], float]] = {}
+        for app_id, itad_id, fetched_at in itad_id_rows:
+            ts = float(fetched_at)
+            ttl = ITAD_ID_CACHE_TTL_SECONDS if itad_id else ITAD_MISS_TTL_SECONDS
+            if (now - ts) <= ttl:
+                itad_id_mem[int(app_id)] = (itad_id or None, ts)
+
+        itad_rev_mem: Dict[str, Tuple[List[int], float]] = {}
+        for gid, app_ids_str, fetched_at in itad_rev_rows:
+            ts = float(fetched_at)
+            try:
+                raw_ids = json.loads(app_ids_str)
+                aids = [int(x) for x in raw_ids if isinstance(x, int) and x > 0]
+            except Exception:
+                continue
+            ttl = ITAD_ID_CACHE_TTL_SECONDS if aids else ITAD_MISS_TTL_SECONDS
+            if (now - ts) <= ttl:
+                itad_rev_mem[str(gid)] = (aids, ts)
+
+        itad_ov_mem: Dict[Tuple[int, str], Tuple[Dict[str, Any], float]] = {}
+        for app_id, country, payload_str, fetched_at in itad_ov_rows:
+            try:
+                parsed = json.loads(payload_str)
+                if isinstance(parsed, dict):
+                    itad_ov_mem[(int(app_id), str(country))] = (parsed, float(fetched_at))
+            except Exception:
+                pass
+
+        hltb_mem: Dict[int, Tuple[Dict[str, Any], float]] = {}
+        for app_id, payload_str, fetched_at, _schema_ver in hltb_rows:
+            try:
+                parsed = json.loads(payload_str)
+                if isinstance(parsed, dict):
+                    parsed["cached"] = True
+                    hltb_mem[int(app_id)] = (parsed, float(fetched_at))
+            except Exception:
+                pass
+
+        mc_mem: Dict[int, Tuple[Dict[str, Any], float]] = {}
+        for app_id, score, url, fetched_at in mc_rows:
+            ts = float(fetched_at)
+            ttl = METACRITIC_CACHE_TTL_SECONDS if score is not None else METACRITIC_MISS_TTL_SECONDS
+            if (now - ts) <= ttl:
+                mc_mem[int(app_id)] = (
+                    {
+                        "score": int(score) if score is not None else None,
+                        "url": str(url) if url else None,
+                        "loaded": True,
+                    },
+                    ts,
+                )
+
+        ignored_set: set[int] = set()
+        for (aid,) in ignored_rows:
+            parsed_aid = _to_int(aid)
+            if parsed_aid and parsed_aid > 0:
+                ignored_set.add(parsed_aid)
+
+        with self._mem_lock:
+            for k, v in store_mem.items():
+                self._store_mem.setdefault(k, v)
+            for k, v in itad_id_mem.items():
+                self._itad_id_mem.setdefault(k, v)
+            for k, v in itad_rev_mem.items():
+                self._itad_rev_mem.setdefault(k, v)
+            for k, v in itad_ov_mem.items():
+                self._itad_ov_mem.setdefault(k, v)
+            for k, v in hltb_mem.items():
+                self._hltb_mem.setdefault(k, v)
+            for k, v in mc_mem.items():
+                self._mc_mem.setdefault(k, v)
+            if self._ignored_mem is None:
+                self._ignored_mem = ignored_set
+
+        if hltb_cfg_row is not None and (now - float(hltb_cfg_row[1])) <= HLTB_CONFIG_TTL_SECONDS:
+            try:
+                cfg = json.loads(str(hltb_cfg_row[0]))
+                s_url = str(cfg.get("searchUrl") or "")
+                i_url = str(cfg.get("initUrl") or "") or None
+                if s_url.startswith("https://") and self._hltb_config is None:
+                    self._hltb_config = (s_url, i_url, float(hltb_cfg_row[1]))
+            except Exception:
+                pass
+
     async def _main(self) -> None:
         self._ensure_initialized()
+        await asyncio.to_thread(self._preload_l1_cache_sync)
         decky.logger.info("Wishlist Browser backend initialized.")
 
     async def _unload(self) -> None:
         await self.stop_key_setup_server()
+        self._http_pool.close_all()
+        try:
+            self._io_pool.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
         with self._db_lock:
             if self._db_conn is not None:
                 try:
@@ -1048,21 +1454,12 @@ class Plugin:
     def _http_get_text(
         self, url: str, headers: Optional[Dict[str, str]] = None
     ) -> str:
-        req = urllib.request.Request(
+        raw = self._http_pool.request(
+            "GET",
             url,
-            method="GET",
-            headers={
-                "User-Agent": BROWSER_USER_AGENT,
-                "Accept": "*/*",
-                **(headers or {}),
-            },
+            headers={"Accept": "*/*", **(headers or {})},
         )
-        with urllib.request.urlopen(
-            req,
-            timeout=REQUEST_TIMEOUT_SECONDS,
-            context=self._ssl_ctx,
-        ) as resp:
-            return resp.read().decode("utf-8", errors="replace")
+        return raw.decode("utf-8", errors="replace")
 
     def _http_get_json(self, url: str, headers: Optional[Dict[str, str]] = None) -> Any:
         raw = self._http_get_text(
@@ -1074,29 +1471,56 @@ class Plugin:
     def _http_post_json(
         self, url: str, body: Any, headers: Optional[Dict[str, str]] = None
     ) -> Any:
-        encoded = json.dumps(body).encode("utf-8")
-        req = urllib.request.Request(
+        encoded = json.dumps(body, separators=(",", ":")).encode("utf-8")
+        raw = self._http_pool.request(
+            "POST",
             url,
-            data=encoded,
-            method="POST",
+            body=encoded,
             headers={
-                "User-Agent": BROWSER_USER_AGENT,
                 "Content-Type": "application/json",
                 "Accept": "application/json",
                 **(headers or {}),
             },
         )
-        with urllib.request.urlopen(
-            req,
-            timeout=REQUEST_TIMEOUT_SECONDS,
-            context=self._ssl_ctx,
-        ) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-            return json.loads(raw)
+        return json.loads(raw.decode("utf-8", errors="replace"))
 
     # ------------------------------------------------------------------
-    # SQLite Cache Helpers
+    # SQLite + L1 Memory Cache Helpers
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _chunk_list(items: List[Any], size: int = SQLITE_IN_CHUNK_SIZE) -> List[List[Any]]:
+        return [items[i : i + size] for i in range(0, len(items), size)]
+
+    def _read_kv_cache(self, key: str, ttl: float) -> Optional[str]:
+        now = time.time()
+        with self._db_lock:
+            if self._db_conn is None:
+                return None
+            row = self._db_conn.execute(
+                "SELECT value, fetched_at FROM kv_cache WHERE key = ?",
+                (key,),
+            ).fetchone()
+            if row is not None and (now - float(row[1])) <= ttl:
+                return str(row[0])
+        return None
+
+    def _write_kv_cache(self, key: str, value: str) -> None:
+        now = time.time()
+        with self._db_lock:
+            if self._db_conn is None:
+                return
+            self._db_conn.execute(
+                """
+                INSERT INTO kv_cache(key, value, fetched_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value,
+                    fetched_at = excluded.fetched_at
+                """,
+                (key, value, now),
+            )
+            self._db_conn.commit()
 
     def _read_store_cache(
         self, app_ids: List[int], country: str
@@ -1105,29 +1529,56 @@ class Plugin:
             return {}
         now = time.time()
         found: Dict[int, Dict[str, Any]] = {}
+        missing: List[int] = []
+
+        with self._mem_lock:
+            for aid in app_ids:
+                entry = self._store_mem.get((aid, country))
+                if entry is not None and (now - entry[1]) <= STORE_CACHE_TTL_SECONDS:
+                    found[aid] = entry[0]
+                else:
+                    missing.append(aid)
+
+        if not missing:
+            return found
+
+        db_hits: List[Tuple[int, Dict[str, Any], float]] = []
         with self._db_lock:
             if self._db_conn is None:
                 return found
-            placeholders = ",".join("?" for _ in app_ids)
-            rows = self._db_conn.execute(
-                f"SELECT app_id, payload, fetched_at FROM store_items "
-                f"WHERE country = ? AND app_id IN ({placeholders})",
-                [country, *app_ids],
-            ).fetchall()
-            for app_id, payload_str, fetched_at in rows:
-                if (now - float(fetched_at)) <= STORE_CACHE_TTL_SECONDS:
-                    try:
-                        parsed = json.loads(payload_str)
-                        if isinstance(parsed, dict) and "controllerSupport" in parsed:
-                            found[int(app_id)] = parsed
-                    except Exception:
-                        pass
+            for chunk in self._chunk_list(missing):
+                placeholders = ",".join("?" for _ in chunk)
+                rows = self._db_conn.execute(
+                    f"SELECT app_id, payload, fetched_at FROM store_items "
+                    f"WHERE country = ? AND app_id IN ({placeholders})",
+                    [country, *chunk],
+                ).fetchall()
+                for app_id, payload_str, fetched_at in rows:
+                    ts = float(fetched_at)
+                    if (now - ts) <= STORE_CACHE_TTL_SECONDS:
+                        try:
+                            parsed = json.loads(payload_str)
+                            if isinstance(parsed, dict) and "controllerSupport" in parsed:
+                                aid_int = int(app_id)
+                                found[aid_int] = parsed
+                                db_hits.append((aid_int, parsed, ts))
+                        except Exception:
+                            pass
+
+        if db_hits:
+            with self._mem_lock:
+                for aid_int, parsed, ts in db_hits:
+                    self._store_mem[(aid_int, country)] = (parsed, ts)
+
         return found
 
     def _write_store_cache(self, items: List[Dict[str, Any]], country: str) -> None:
         if not items:
             return
         now = time.time()
+        with self._mem_lock:
+            for item in items:
+                self._store_mem[(int(item["appId"]), country)] = (item, now)
         with self._db_lock:
             if self._db_conn is None:
                 return
@@ -1139,7 +1590,10 @@ class Plugin:
                     payload = excluded.payload,
                     fetched_at = excluded.fetched_at
                 """,
-                [(int(item["appId"]), country, json.dumps(item), now) for item in items],
+                [
+                    (int(item["appId"]), country, json.dumps(item, separators=(",", ":")), now)
+                    for item in items
+                ],
             )
             self._db_conn.commit()
 
@@ -1148,24 +1602,55 @@ class Plugin:
             return {}
         now = time.time()
         found: Dict[int, Optional[str]] = {}
+        missing: List[int] = []
+
+        with self._mem_lock:
+            for aid in app_ids:
+                entry = self._itad_id_mem.get(aid)
+                if entry is not None:
+                    gid, ts = entry
+                    ttl = ITAD_ID_CACHE_TTL_SECONDS if gid else ITAD_MISS_TTL_SECONDS
+                    if (now - ts) <= ttl:
+                        found[aid] = gid
+                        continue
+                missing.append(aid)
+
+        if not missing:
+            return found
+
+        db_hits: List[Tuple[int, Optional[str], float]] = []
         with self._db_lock:
             if self._db_conn is None:
                 return found
-            placeholders = ",".join("?" for _ in app_ids)
-            rows = self._db_conn.execute(
-                f"SELECT app_id, itad_id, fetched_at FROM itad_ids WHERE app_id IN ({placeholders})",
-                app_ids,
-            ).fetchall()
-            for app_id, itad_id, fetched_at in rows:
-                ttl = ITAD_ID_CACHE_TTL_SECONDS if itad_id else ITAD_MISS_TTL_SECONDS
-                if (now - float(fetched_at)) <= ttl:
-                    found[int(app_id)] = itad_id or None
+            for chunk in self._chunk_list(missing):
+                placeholders = ",".join("?" for _ in chunk)
+                rows = self._db_conn.execute(
+                    f"SELECT app_id, itad_id, fetched_at FROM itad_ids WHERE app_id IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                for app_id, itad_id, fetched_at in rows:
+                    ts = float(fetched_at)
+                    ttl = ITAD_ID_CACHE_TTL_SECONDS if itad_id else ITAD_MISS_TTL_SECONDS
+                    if (now - ts) <= ttl:
+                        aid_int = int(app_id)
+                        val = itad_id or None
+                        found[aid_int] = val
+                        db_hits.append((aid_int, val, ts))
+
+        if db_hits:
+            with self._mem_lock:
+                for aid_int, val, ts in db_hits:
+                    self._itad_id_mem[aid_int] = (val, ts)
+
         return found
 
     def _write_itad_id_cache(self, mapping: Dict[int, Optional[str]]) -> None:
         if not mapping:
             return
         now = time.time()
+        with self._mem_lock:
+            for aid, gid in mapping.items():
+                self._itad_id_mem[int(aid)] = (gid or None, now)
         with self._db_lock:
             if self._db_conn is None:
                 return
@@ -1181,6 +1666,82 @@ class Plugin:
             )
             self._db_conn.commit()
 
+    def _read_itad_reverse_id_cache(self, itad_ids: List[str]) -> Dict[str, List[int]]:
+        if not itad_ids:
+            return {}
+        now = time.time()
+        found: Dict[str, List[int]] = {}
+        missing: List[str] = []
+
+        with self._mem_lock:
+            for gid in itad_ids:
+                entry = self._itad_rev_mem.get(gid)
+                if entry is not None:
+                    aids, ts = entry
+                    ttl = ITAD_ID_CACHE_TTL_SECONDS if aids else ITAD_MISS_TTL_SECONDS
+                    if (now - ts) <= ttl:
+                        found[gid] = list(aids)
+                        continue
+                missing.append(gid)
+
+        if not missing:
+            return found
+
+        db_hits: List[Tuple[str, List[int], float]] = []
+        with self._db_lock:
+            if self._db_conn is None:
+                return found
+            for chunk in self._chunk_list(missing):
+                placeholders = ",".join("?" for _ in chunk)
+                rows = self._db_conn.execute(
+                    f"SELECT itad_id, app_ids, fetched_at FROM itad_reverse_ids "
+                    f"WHERE itad_id IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                for gid, app_ids_str, fetched_at in rows:
+                    ts = float(fetched_at)
+                    try:
+                        parsed_raw = json.loads(app_ids_str)
+                        aids = [int(x) for x in parsed_raw if isinstance(x, int) and x > 0]
+                    except Exception:
+                        continue
+                    ttl = ITAD_ID_CACHE_TTL_SECONDS if aids else ITAD_MISS_TTL_SECONDS
+                    if (now - ts) <= ttl:
+                        found[str(gid)] = aids
+                        db_hits.append((str(gid), aids, ts))
+
+        if db_hits:
+            with self._mem_lock:
+                for gid, aids, ts in db_hits:
+                    self._itad_rev_mem[gid] = (list(aids), ts)
+
+        return found
+
+    def _write_itad_reverse_id_cache(self, mapping: Dict[str, List[int]]) -> None:
+        if not mapping:
+            return
+        now = time.time()
+        with self._mem_lock:
+            for gid, aids in mapping.items():
+                self._itad_rev_mem[gid] = (list(aids), now)
+        with self._db_lock:
+            if self._db_conn is None:
+                return
+            self._db_conn.executemany(
+                """
+                INSERT INTO itad_reverse_ids(itad_id, app_ids, fetched_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(itad_id) DO UPDATE SET
+                    app_ids = excluded.app_ids,
+                    fetched_at = excluded.fetched_at
+                """,
+                [
+                    (gid, json.dumps(aids, separators=(",", ":")), now)
+                    for gid, aids in mapping.items()
+                ],
+            )
+            self._db_conn.commit()
+
     def _read_itad_overview_cache(
         self, app_ids: List[int], country: str
     ) -> Dict[int, Dict[str, Any]]:
@@ -1188,21 +1749,46 @@ class Plugin:
             return {}
         now = time.time()
         found: Dict[int, Dict[str, Any]] = {}
+        missing: List[int] = []
+
+        with self._mem_lock:
+            for aid in app_ids:
+                entry = self._itad_ov_mem.get((aid, country))
+                if entry is not None and (now - entry[1]) <= ITAD_OVERVIEW_TTL_SECONDS:
+                    found[aid] = entry[0]
+                else:
+                    missing.append(aid)
+
+        if not missing:
+            return found
+
+        db_hits: List[Tuple[int, Dict[str, Any], float]] = []
         with self._db_lock:
             if self._db_conn is None:
                 return found
-            placeholders = ",".join("?" for _ in app_ids)
-            rows = self._db_conn.execute(
-                f"SELECT app_id, payload, fetched_at FROM itad_overview "
-                f"WHERE country = ? AND app_id IN ({placeholders})",
-                [country, *app_ids],
-            ).fetchall()
-            for app_id, payload_str, fetched_at in rows:
-                if (now - float(fetched_at)) <= ITAD_OVERVIEW_TTL_SECONDS:
-                    try:
-                        found[int(app_id)] = json.loads(payload_str)
-                    except Exception:
-                        pass
+            for chunk in self._chunk_list(missing):
+                placeholders = ",".join("?" for _ in chunk)
+                rows = self._db_conn.execute(
+                    f"SELECT app_id, payload, fetched_at FROM itad_overview "
+                    f"WHERE country = ? AND app_id IN ({placeholders})",
+                    [country, *chunk],
+                ).fetchall()
+                for app_id, payload_str, fetched_at in rows:
+                    ts = float(fetched_at)
+                    if (now - ts) <= ITAD_OVERVIEW_TTL_SECONDS:
+                        try:
+                            parsed = json.loads(payload_str)
+                            aid_int = int(app_id)
+                            found[aid_int] = parsed
+                            db_hits.append((aid_int, parsed, ts))
+                        except Exception:
+                            pass
+
+        if db_hits:
+            with self._mem_lock:
+                for aid_int, parsed, ts in db_hits:
+                    self._itad_ov_mem[(aid_int, country)] = (parsed, ts)
+
         return found
 
     def _write_itad_overview_cache(
@@ -1211,6 +1797,9 @@ class Plugin:
         if not items:
             return
         now = time.time()
+        with self._mem_lock:
+            for aid, payload in items.items():
+                self._itad_ov_mem[(int(aid), country)] = (payload, now)
         with self._db_lock:
             if self._db_conn is None:
                 return
@@ -1222,7 +1811,10 @@ class Plugin:
                     payload = excluded.payload,
                     fetched_at = excluded.fetched_at
                 """,
-                [(int(aid), country, json.dumps(payload), now) for aid, payload in items.items()],
+                [
+                    (int(aid), country, json.dumps(payload, separators=(",", ":")), now)
+                    for aid, payload in items.items()
+                ],
             )
             self._db_conn.commit()
 
@@ -1233,44 +1825,94 @@ class Plugin:
             return {}
         now = time.time()
         result: Dict[int, Tuple[Dict[str, Any], bool]] = {}
+        missing: List[int] = []
+
+        with self._mem_lock:
+            for aid in app_ids:
+                entry = self._hltb_mem.get(aid)
+                if entry is not None:
+                    parsed, ts = entry
+                    ttl = (
+                        HLTB_CACHE_TTL_SECONDS
+                        if parsed.get("status") == "ok"
+                        else HLTB_ERROR_TTL_SECONDS
+                    )
+                    result[aid] = (parsed, (now - ts) <= ttl)
+                else:
+                    missing.append(aid)
+
+        if not missing:
+            return result
+
+        db_hits: List[Tuple[int, Dict[str, Any], float]] = []
         with self._db_lock:
             if self._db_conn is None:
                 return result
-            placeholders = ",".join("?" for _ in app_ids)
-            rows = self._db_conn.execute(
-                f"SELECT app_id, payload, fetched_at, schema_version FROM hltb_cache "
-                f"WHERE app_id IN ({placeholders})",
-                app_ids,
-            ).fetchall()
-            for app_id, payload_str, fetched_at, schema_ver in rows:
-                if int(schema_ver or 0) != HLTB_SCHEMA_VERSION:
-                    continue
-                try:
-                    parsed = json.loads(payload_str)
-                except Exception:
-                    continue
-                ttl = (
-                    HLTB_CACHE_TTL_SECONDS
-                    if parsed.get("status") == "ok"
-                    else HLTB_ERROR_TTL_SECONDS
-                )
-                is_fresh = (now - float(fetched_at)) <= ttl
-                parsed["cached"] = True
-                result[int(app_id)] = (parsed, is_fresh)
+            for chunk in self._chunk_list(missing):
+                placeholders = ",".join("?" for _ in chunk)
+                rows = self._db_conn.execute(
+                    f"SELECT app_id, payload, fetched_at, schema_version FROM hltb_cache "
+                    f"WHERE app_id IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                for app_id, payload_str, fetched_at, schema_ver in rows:
+                    if int(schema_ver or 0) != HLTB_SCHEMA_VERSION:
+                        continue
+                    try:
+                        parsed = json.loads(payload_str)
+                    except Exception:
+                        continue
+                    ts = float(fetched_at)
+                    ttl = (
+                        HLTB_CACHE_TTL_SECONDS
+                        if parsed.get("status") == "ok"
+                        else HLTB_ERROR_TTL_SECONDS
+                    )
+                    is_fresh = (now - ts) <= ttl
+                    parsed["cached"] = True
+                    aid_int = int(app_id)
+                    result[aid_int] = (parsed, is_fresh)
+                    db_hits.append((aid_int, parsed, ts))
+
+        if db_hits:
+            with self._mem_lock:
+                for aid_int, parsed, ts in db_hits:
+                    self._hltb_mem[aid_int] = (parsed, ts)
+
         return result
 
-    def _write_hltb_cache(
-        self, app_id: int, game_name: str, payload: Dict[str, Any]
+    def _write_hltb_cache_batch(
+        self, entries: List[Tuple[int, str, Dict[str, Any]]]
     ) -> None:
-        if app_id <= 0:
+        if not entries:
             return
         now = time.time()
-        to_store = dict(payload)
-        to_store["cached"] = True
+        rows_to_insert: List[Tuple[int, str, str, float, int]] = []
+        mem_updates: List[Tuple[int, Dict[str, Any]]] = []
+        for app_id, game_name, payload in entries:
+            if app_id <= 0:
+                continue
+            to_store = dict(payload)
+            to_store["cached"] = True
+            mem_updates.append((app_id, to_store))
+            rows_to_insert.append(
+                (
+                    app_id,
+                    game_name,
+                    json.dumps(to_store, separators=(",", ":")),
+                    now,
+                    HLTB_SCHEMA_VERSION,
+                )
+            )
+        if not rows_to_insert:
+            return
+        with self._mem_lock:
+            for aid, to_store in mem_updates:
+                self._hltb_mem[aid] = (to_store, now)
         with self._db_lock:
             if self._db_conn is None:
                 return
-            self._db_conn.execute(
+            self._db_conn.executemany(
                 """
                 INSERT INTO hltb_cache(app_id, game_name, payload, fetched_at, schema_version)
                 VALUES (?, ?, ?, ?, ?)
@@ -1280,9 +1922,14 @@ class Plugin:
                     fetched_at = excluded.fetched_at,
                     schema_version = excluded.schema_version
                 """,
-                (app_id, game_name, json.dumps(to_store), now, HLTB_SCHEMA_VERSION),
+                rows_to_insert,
             )
             self._db_conn.commit()
+
+    def _write_hltb_cache(
+        self, app_id: int, game_name: str, payload: Dict[str, Any]
+    ) -> None:
+        self._write_hltb_cache_batch([(app_id, game_name, payload)])
 
     def _read_metacritic_cache_batch(
         self, app_ids: List[int]
@@ -1291,39 +1938,83 @@ class Plugin:
             return {}
         now = time.time()
         found: Dict[int, Dict[str, Any]] = {}
+        missing: List[int] = []
+
+        with self._mem_lock:
+            for aid in app_ids:
+                entry = self._mc_mem.get(aid)
+                if entry is not None:
+                    parsed, ts = entry
+                    ttl = (
+                        METACRITIC_CACHE_TTL_SECONDS
+                        if parsed.get("score") is not None
+                        else METACRITIC_MISS_TTL_SECONDS
+                    )
+                    if (now - ts) <= ttl:
+                        found[aid] = parsed
+                        continue
+                missing.append(aid)
+
+        if not missing:
+            return found
+
+        db_hits: List[Tuple[int, Dict[str, Any], float]] = []
         with self._db_lock:
             if self._db_conn is None:
                 return found
-            placeholders = ",".join("?" for _ in app_ids)
-            rows = self._db_conn.execute(
-                f"SELECT app_id, score, url, fetched_at FROM metacritic_cache "
-                f"WHERE app_id IN ({placeholders})",
-                app_ids,
-            ).fetchall()
-            for app_id, score, url, fetched_at in rows:
-                ttl = (
-                    METACRITIC_CACHE_TTL_SECONDS
-                    if score is not None
-                    else METACRITIC_MISS_TTL_SECONDS
-                )
-                if (now - float(fetched_at)) <= ttl:
-                    found[int(app_id)] = {
-                        "score": int(score) if score is not None else None,
-                        "url": str(url) if url else None,
-                        "loaded": True,
-                    }
+            for chunk in self._chunk_list(missing):
+                placeholders = ",".join("?" for _ in chunk)
+                rows = self._db_conn.execute(
+                    f"SELECT app_id, score, url, fetched_at FROM metacritic_cache "
+                    f"WHERE app_id IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                for app_id, score, url, fetched_at in rows:
+                    ts = float(fetched_at)
+                    ttl = (
+                        METACRITIC_CACHE_TTL_SECONDS
+                        if score is not None
+                        else METACRITIC_MISS_TTL_SECONDS
+                    )
+                    if (now - ts) <= ttl:
+                        aid_int = int(app_id)
+                        parsed = {
+                            "score": int(score) if score is not None else None,
+                            "url": str(url) if url else None,
+                            "loaded": True,
+                        }
+                        found[aid_int] = parsed
+                        db_hits.append((aid_int, parsed, ts))
+
+        if db_hits:
+            with self._mem_lock:
+                for aid_int, parsed, ts in db_hits:
+                    self._mc_mem[aid_int] = (parsed, ts)
+
         return found
 
-    def _write_metacritic_cache(
-        self, app_id: int, score: Optional[int], url: Optional[str]
+    def _write_metacritic_cache_batch(
+        self, entries: List[Tuple[int, Optional[int], Optional[str]]]
     ) -> None:
-        if app_id <= 0:
+        if not entries:
             return
         now = time.time()
+        rows_to_insert: List[Tuple[int, Optional[int], Optional[str], float]] = []
+        with self._mem_lock:
+            for app_id, score, url in entries:
+                if app_id <= 0:
+                    continue
+                self._mc_mem[app_id] = (
+                    {"score": score, "url": url, "loaded": True},
+                    now,
+                )
+                rows_to_insert.append((app_id, score, url, now))
+        if not rows_to_insert:
+            return
         with self._db_lock:
             if self._db_conn is None:
                 return
-            self._db_conn.execute(
+            self._db_conn.executemany(
                 """
                 INSERT INTO metacritic_cache(app_id, score, url, fetched_at)
                 VALUES (?, ?, ?, ?)
@@ -1332,13 +2023,20 @@ class Plugin:
                     url = excluded.url,
                     fetched_at = excluded.fetched_at
                 """,
-                (app_id, score, url, now),
+                rows_to_insert,
             )
             self._db_conn.commit()
 
-    def _fetch_metacritic_sync(self, app_id: int) -> Dict[str, Any]:
+    def _write_metacritic_cache(
+        self, app_id: int, score: Optional[int], url: Optional[str]
+    ) -> None:
+        self._write_metacritic_cache_batch([(app_id, score, url)])
+
+    def _fetch_metacritic_sync(
+        self, app_id: int, write_cache: bool = True
+    ) -> Tuple[Dict[str, Any], bool]:
         if app_id <= 0 or time.time() < self._steam_rate_limit_until:
-            return {"score": None, "url": None, "loaded": False}
+            return {"score": None, "url": None, "loaded": False}, False
         url = (
             f"https://store.steampowered.com/api/appdetails"
             f"?appids={app_id}&filters=metacritic"
@@ -1346,81 +2044,134 @@ class Plugin:
         try:
             data = self._http_get_json(url)
             parsed = parse_metacritic_response(app_id, data)
-            self._write_metacritic_cache(app_id, parsed["score"], parsed["url"])
-            return parsed
+            if write_cache:
+                self._write_metacritic_cache(app_id, parsed["score"], parsed["url"])
+            return parsed, True
         except urllib.error.HTTPError as exc:
             if exc.code == 429:
                 self._steam_rate_limit_until = time.time() + RATE_LIMIT_COOLDOWN_SECONDS
-                return {"score": None, "url": None, "loaded": False}
+                return {"score": None, "url": None, "loaded": False}, False
             if exc.code in (400, 404):
-                self._write_metacritic_cache(app_id, None, None)
-                return {"score": None, "url": None, "loaded": True}
-            return {"score": None, "url": None, "loaded": False}
+                if write_cache:
+                    self._write_metacritic_cache(app_id, None, None)
+                return {"score": None, "url": None, "loaded": True}, True
+            return {"score": None, "url": None, "loaded": False}, False
         except Exception as exc:
             decky.logger.info(f"Metacritic lookup failed for app {app_id}: {exc}")
-            return {"score": None, "url": None, "loaded": False}
+            return {"score": None, "url": None, "loaded": False}, False
 
     # ------------------------------------------------------------------
     # Steam Wishlist & StoreBrowse Fetchers
     # ------------------------------------------------------------------
 
-    def _fetch_steam_wishlist_sync(self, steam_id: str) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    def _fetch_steam_wishlist_sync(
+        self, steam_id: str, force_refresh: bool = False
+    ) -> Tuple[List[Dict[str, Any]], Optional[str]]:
         if not STEAMID64_RE.match(steam_id):
             return [], "Invalid or missing SteamID64"
+        now = time.time()
+        if not force_refresh:
+            with self._mem_lock:
+                cached = self._wishlist_mem.get(steam_id)
+                if cached is not None and (now - cached[1]) <= WISHLIST_MEM_TTL_SECONDS:
+                    return list(cached[0]), None
         url = (
             "https://api.steampowered.com/IWishlistService/GetWishlist/v1/"
             f"?steamid={urllib.parse.quote(steam_id)}"
         )
         try:
             data = self._http_get_json(url)
-            return parse_wishlist_response(data), None
+            parsed = parse_wishlist_response(data)
+            if parsed:
+                with self._mem_lock:
+                    self._wishlist_mem[steam_id] = (list(parsed), time.time())
+            return parsed, None
         except urllib.error.HTTPError as exc:
             return [], f"Steam wishlist HTTP {exc.code}"
         except Exception as exc:
             return [], f"Steam wishlist fetch failed: {exc}"
 
+    def _fetch_store_browse_chunk_sync(
+        self, chunk: List[int], country: str
+    ) -> List[Dict[str, Any]]:
+        input_payload = {
+            "ids": [{"appid": int(aid)} for aid in chunk],
+            "context": {
+                "language": "english",
+                "country_code": country,
+            },
+            "data_request": {
+                "include_assets": True,
+                "include_release": True,
+                "include_platforms": True,
+                "include_reviews": True,
+                "include_basic_info": True,
+                "include_tag_count": 5,
+            },
+        }
+        encoded = urllib.parse.quote(json.dumps(input_payload, separators=(",", ":")))
+        url = f"https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json={encoded}"
+        try:
+            resp = self._http_get_json(url)
+            raw_items = (resp.get("response") or {}).get("store_items") or []
+            parsed_chunk: List[Dict[str, Any]] = []
+            for raw_item in raw_items:
+                if not isinstance(raw_item, dict):
+                    continue
+                parsed = parse_store_browse_item(raw_item, country)
+                if parsed["appId"] > 0:
+                    parsed_chunk.append(parsed)
+            return parsed_chunk
+        except Exception as exc:
+            decky.logger.warning(f"IStoreBrowseService batch failed: {exc}")
+            return []
+
     def _fetch_store_browse_batch_sync(
         self, app_ids: List[int], country: str
     ) -> Dict[int, Dict[str, Any]]:
-        results: Dict[int, Dict[str, Any]] = {}
-        for idx in range(0, len(app_ids), 50):
-            chunk = app_ids[idx : idx + 50]
-            input_payload = {
-                "ids": [{"appid": int(aid)} for aid in chunk],
-                "context": {
-                    "language": "english",
-                    "country_code": country,
-                },
-                "data_request": {
-                    "include_assets": True,
-                    "include_release": True,
-                    "include_platforms": True,
-                    "include_reviews": True,
-                    "include_basic_info": True,
-                    "include_tag_count": 5,
-                },
-            }
-            encoded = urllib.parse.quote(json.dumps(input_payload, separators=(",", ":")))
-            url = f"https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json={encoded}"
-            try:
-                resp = self._http_get_json(url)
-                raw_items = (resp.get("response") or {}).get("store_items") or []
-                parsed_chunk: List[Dict[str, Any]] = []
-                for raw_item in raw_items:
-                    if not isinstance(raw_item, dict):
-                        continue
-                    parsed = parse_store_browse_item(raw_item, country)
-                    if parsed["appId"] > 0:
-                        results[parsed["appId"]] = parsed
-                        parsed_chunk.append(parsed)
-                self._write_store_cache(parsed_chunk, country)
-            except Exception as exc:
-                decky.logger.warning(f"IStoreBrowseService batch failed: {exc}")
-        return results
+        if not app_ids:
+            return {}
+        chunks = [app_ids[idx : idx + 50] for idx in range(0, len(app_ids), 50)]
+        all_parsed: List[Dict[str, Any]] = []
+
+        if len(chunks) == 1:
+            all_parsed = self._fetch_store_browse_chunk_sync(chunks[0], country)
+        else:
+            futures = [
+                self._io_pool.submit(self._fetch_store_browse_chunk_sync, chunk, country)
+                for chunk in chunks
+            ]
+            for fut in futures:
+                try:
+                    all_parsed.extend(fut.result())
+                except Exception as exc:
+                    decky.logger.warning(f"IStoreBrowseService worker failed: {exc}")
+
+        if all_parsed:
+            self._write_store_cache(all_parsed, country)
+
+        return {item["appId"]: item for item in all_parsed}
 
     # ------------------------------------------------------------------
     # IsThereAnyDeal Fetchers
     # ------------------------------------------------------------------
+
+    def _lookup_itad_ids_chunk_sync(self, chunk: List[int]) -> Dict[int, Optional[str]]:
+        body = [f"app/{aid}" for aid in chunk]
+        try:
+            resp = self._http_post_json(
+                "https://api.isthereanydeal.com/lookup/id/shop/61/v1",
+                body,
+            )
+            if isinstance(resp, dict):
+                chunk_map: Dict[int, Optional[str]] = {}
+                for aid in chunk:
+                    val = resp.get(f"app/{aid}")
+                    chunk_map[aid] = str(val).strip() if val else None
+                return chunk_map
+        except Exception as exc:
+            decky.logger.info(f"ITAD lookup failed: {exc}")
+        return {}
 
     def _lookup_itad_ids_sync(self, app_ids: List[int]) -> Dict[int, Optional[str]]:
         if not app_ids:
@@ -1428,27 +2179,44 @@ class Plugin:
         cached = self._read_itad_id_cache(app_ids)
         missing = [aid for aid in app_ids if aid not in cached]
         resolved = dict(cached)
+        if not missing:
+            return resolved
 
-        for idx in range(0, len(missing), 200):
-            chunk = missing[idx : idx + 200]
-            body = [f"app/{aid}" for aid in chunk]
-            try:
-                resp = self._http_post_json(
-                    "https://api.isthereanydeal.com/lookup/id/shop/61/v1",
-                    body,
-                )
-                chunk_map: Dict[int, Optional[str]] = {}
-                if isinstance(resp, dict):
-                    for aid in chunk:
-                        val = resp.get(f"app/{aid}")
-                        gid = str(val).strip() if val else None
-                        chunk_map[aid] = gid
-                        resolved[aid] = gid
-                    self._write_itad_id_cache(chunk_map)
-            except Exception as exc:
-                decky.logger.info(f"ITAD lookup failed: {exc}")
+        chunks = [missing[idx : idx + 200] for idx in range(0, len(missing), 200)]
+        fetched_all: Dict[int, Optional[str]] = {}
+        if len(chunks) == 1:
+            fetched_all = self._lookup_itad_ids_chunk_sync(chunks[0])
+        else:
+            futures = [
+                self._io_pool.submit(self._lookup_itad_ids_chunk_sync, chunk)
+                for chunk in chunks
+            ]
+            for fut in futures:
+                try:
+                    fetched_all.update(fut.result())
+                except Exception as exc:
+                    decky.logger.info(f"ITAD lookup worker failed: {exc}")
+
+        if fetched_all:
+            self._write_itad_id_cache(fetched_all)
+            resolved.update(fetched_all)
 
         return resolved
+
+    def _lookup_steam_ids_chunk_sync(self, chunk: List[str]) -> Dict[str, List[int]]:
+        try:
+            resp = self._http_post_json(
+                "https://api.isthereanydeal.com/lookup/shop/61/id/v1",
+                chunk,
+            )
+            if isinstance(resp, dict):
+                return {
+                    gid: extract_steam_app_ids_from_shop_ids(resp.get(gid))
+                    for gid in chunk
+                }
+        except Exception as exc:
+            decky.logger.info(f"ITAD reverse Steam ID lookup failed: {exc}")
+        return {}
 
     def _lookup_steam_ids_from_itad_sync(self, itad_ids: List[str]) -> Dict[str, List[int]]:
         clean_ids: List[str] = []
@@ -1461,26 +2229,36 @@ class Plugin:
         if not clean_ids:
             return {}
 
-        resolved: Dict[str, List[int]] = {}
-        reverse_cache: Dict[int, Optional[str]] = {}
-        for idx in range(0, len(clean_ids), 200):
-            chunk = clean_ids[idx : idx + 200]
-            try:
-                resp = self._http_post_json(
-                    "https://api.isthereanydeal.com/lookup/shop/61/id/v1",
-                    chunk,
-                )
-                if isinstance(resp, dict):
-                    for gid in chunk:
-                        aids = extract_steam_app_ids_from_shop_ids(resp.get(gid))
-                        resolved[gid] = aids
-                        for aid in aids:
-                            reverse_cache[aid] = gid
-            except Exception as exc:
-                decky.logger.info(f"ITAD reverse Steam ID lookup failed: {exc}")
+        cached = self._read_itad_reverse_id_cache(clean_ids)
+        missing = [gid for gid in clean_ids if gid not in cached]
+        resolved = dict(cached)
+        if not missing:
+            return resolved
 
-        if reverse_cache:
-            self._write_itad_id_cache(reverse_cache)
+        chunks = [missing[idx : idx + 200] for idx in range(0, len(missing), 200)]
+        fetched_rev: Dict[str, List[int]] = {}
+        if len(chunks) == 1:
+            fetched_rev = self._lookup_steam_ids_chunk_sync(chunks[0])
+        else:
+            futures = [
+                self._io_pool.submit(self._lookup_steam_ids_chunk_sync, chunk)
+                for chunk in chunks
+            ]
+            for fut in futures:
+                try:
+                    fetched_rev.update(fut.result())
+                except Exception as exc:
+                    decky.logger.info(f"ITAD reverse Steam ID worker failed: {exc}")
+
+        if fetched_rev:
+            self._write_itad_reverse_id_cache(fetched_rev)
+            forward_cache: Dict[int, Optional[str]] = {}
+            for gid, aids in fetched_rev.items():
+                resolved[gid] = aids
+                for aid in aids:
+                    forward_cache[aid] = gid
+            if forward_cache:
+                self._write_itad_id_cache(forward_cache)
 
         return resolved
 
@@ -1510,21 +2288,27 @@ class Plugin:
         )
         results = dict(cached)
         missing_pairs = [(aid, gid) for aid, gid in valid_pairs if aid not in cached]
-        itad_to_app = {gid: aid for aid, gid in missing_pairs if gid}
+        if not missing_pairs:
+            return results, None
 
-        itad_error: Optional[str] = None
-        for idx in range(0, len(missing_pairs), 200):
-            chunk = missing_pairs[idx : idx + 200]
+        itad_to_app = {gid: aid for aid, gid in missing_pairs if gid}
+        shops_qs = (
+            f"&shops={urllib.parse.quote(','.join(str(s) for s in clean_shops))}"
+            if clean_shops
+            else ""
+        )
+        url = (
+            "https://api.isthereanydeal.com/games/overview/v2"
+            f"?country={urllib.parse.quote(country)}{shops_qs}&key={urllib.parse.quote(api_key)}"
+        )
+        abort_event = threading.Event()
+
+        def _fetch_chunk(
+            chunk: List[Tuple[int, Optional[str]]],
+        ) -> Tuple[Dict[int, Dict[str, Any]], Optional[str]]:
+            if abort_event.is_set():
+                return {}, None
             gids = [gid for _, gid in chunk if gid]
-            shops_qs = (
-                f"&shops={urllib.parse.quote(','.join(str(s) for s in clean_shops))}"
-                if clean_shops
-                else ""
-            )
-            url = (
-                "https://api.isthereanydeal.com/games/overview/v2"
-                f"?country={urllib.parse.quote(country)}{shops_qs}&key={urllib.parse.quote(api_key)}"
-            )
             try:
                 resp = self._http_post_json(url, gids)
                 chunk_parsed: Dict[int, Dict[str, Any]] = {}
@@ -1538,30 +2322,46 @@ class Plugin:
                     if gid and gid in itad_to_app:
                         aid = itad_to_app[gid]
                         chunk_parsed[aid] = parsed
-                        results[aid] = parsed
-                # Ensure games returned with no active overview still don't thrash lookups
                 for aid, gid in chunk:
                     if aid not in chunk_parsed:
-                        empty_entry = {
+                        chunk_parsed[aid] = {
                             "itadId": gid,
                             "itadUrl": None,
                             "bundledCount": 0,
                             "current": None,
                             "lowest": None,
                         }
-                        chunk_parsed[aid] = empty_entry
-                        results[aid] = empty_entry
-                self._write_itad_overview_cache(chunk_parsed, cache_scope)
+                return chunk_parsed, None
             except urllib.error.HTTPError as exc:
                 if exc.code in (401, 403):
-                    itad_error = "Invalid IsThereAnyDeal API key (HTTP 401/403)."
-                    break
+                    abort_event.set()
+                    return {}, "Invalid IsThereAnyDeal API key (HTTP 401/403)."
                 if exc.code == 429:
-                    itad_error = "IsThereAnyDeal rate limit reached; try again shortly."
-                    break
-                itad_error = f"IsThereAnyDeal error (HTTP {exc.code})."
+                    abort_event.set()
+                    return {}, "IsThereAnyDeal rate limit reached; try again shortly."
+                return {}, f"IsThereAnyDeal error (HTTP {exc.code})."
             except Exception as exc:
-                itad_error = f"IsThereAnyDeal request failed: {exc}"
+                return {}, f"IsThereAnyDeal request failed: {exc}"
+
+        chunks = [missing_pairs[idx : idx + 200] for idx in range(0, len(missing_pairs), 200)]
+        itad_error: Optional[str] = None
+        new_entries: Dict[int, Dict[str, Any]] = {}
+
+        if len(chunks) == 1:
+            chunk_parsed, itad_error = _fetch_chunk(chunks[0])
+            new_entries.update(chunk_parsed)
+        else:
+            futures = [self._io_pool.submit(_fetch_chunk, chunk) for chunk in chunks]
+            for fut in futures:
+                chunk_parsed, err = fut.result()
+                if chunk_parsed:
+                    new_entries.update(chunk_parsed)
+                if err and not itad_error:
+                    itad_error = err
+
+        if new_entries:
+            self._write_itad_overview_cache(new_entries, cache_scope)
+            results.update(new_entries)
 
         return results, itad_error
 
@@ -1575,52 +2375,92 @@ class Plugin:
             if (time.time() - fetched_at) < HLTB_CONFIG_TTL_SECONDS:
                 return search_url, init_url
 
-        discovered_search: Optional[str] = None
-        discovered_init: Optional[str] = None
+        with self._hltb_init_lock:
+            if not force_refresh and self._hltb_config is not None:
+                search_url, init_url, fetched_at = self._hltb_config
+                if (time.time() - fetched_at) < HLTB_CONFIG_TTL_SECONDS:
+                    return search_url, init_url
 
-        try:
-            homepage = self._http_get_text("https://howlongtobeat.com/")
-            chunk_paths = NEXT_SCRIPT_RE.findall(homepage)
-            prioritized = sorted(
-                dict.fromkeys(chunk_paths),
-                key=lambda p: 0 if ("_app" in p or "layout" in p) else 1,
-            )[:25]
+            if not force_refresh:
+                persisted = self._read_kv_cache("hltb_config", HLTB_CONFIG_TTL_SECONDS)
+                if persisted:
+                    try:
+                        parsed_cfg = json.loads(persisted)
+                        s_url = str(parsed_cfg.get("searchUrl") or "")
+                        i_url = str(parsed_cfg.get("initUrl") or "") or None
+                        if s_url.startswith("https://"):
+                            self._hltb_config = (s_url, i_url, time.time())
+                            return s_url, i_url
+                    except Exception:
+                        pass
 
-            for chunk in prioritized:
-                chunk_url = chunk if chunk.startswith("http") else f"https://howlongtobeat.com{chunk}"
-                try:
-                    js = self._http_get_text(
-                        chunk_url,
-                        headers={"Referer": "https://howlongtobeat.com/"},
+            discovered_search: Optional[str] = None
+            discovered_init: Optional[str] = None
+
+            try:
+                homepage = self._http_get_text("https://howlongtobeat.com/")
+                chunk_paths = NEXT_SCRIPT_RE.findall(homepage)
+                prioritized = sorted(
+                    dict.fromkeys(chunk_paths),
+                    key=lambda p: 0 if ("_app" in p or "layout" in p) else 1,
+                )[:25]
+
+                def _fetch_chunk(chunk_path: str) -> str:
+                    chunk_url = (
+                        chunk_path
+                        if chunk_path.startswith("http")
+                        else f"https://howlongtobeat.com{chunk_path}"
                     )
-                except Exception:
-                    continue
+                    try:
+                        return self._http_get_text(
+                            chunk_url,
+                            headers={"Referer": "https://howlongtobeat.com/"},
+                        )
+                    except Exception:
+                        return ""
 
-                init_match = HLTB_INIT_RE.search(js)
-                if init_match:
-                    discovered_init = init_match.group(1)
+                for wave_start in range(0, len(prioritized), 5):
+                    wave = prioritized[wave_start : wave_start + 5]
+                    futures = [self._io_pool.submit(_fetch_chunk, c) for c in wave]
+                    for fut in futures:
+                        js = fut.result()
+                        if not js:
+                            continue
+                        init_match = HLTB_INIT_RE.search(js)
+                        if init_match:
+                            discovered_init = init_match.group(1)
 
-                api_match = HLTB_API_RE.search(js)
-                if api_match:
-                    candidate = api_match.group(1).rstrip("/")
-                    if not candidate.endswith("/init"):
-                        discovered_search = candidate
+                        api_match = HLTB_API_RE.search(js)
+                        if api_match:
+                            candidate = api_match.group(1).rstrip("/")
+                            if not candidate.endswith("/init"):
+                                discovered_search = candidate
 
-                if discovered_search is None and discovered_init is not None:
-                    discovered_search = discovered_init[: -len("/init")]
+                        if discovered_search is None and discovered_init is not None:
+                            discovered_search = discovered_init[: -len("/init")]
 
-                if discovered_search is not None and discovered_init is not None:
-                    break
-        except Exception as exc:
-            decky.logger.info(f"HLTB config discovery fallback to default: {exc}")
+                        if discovered_search is not None and discovered_init is not None:
+                            break
+                    if discovered_search is not None and discovered_init is not None:
+                        break
+            except Exception as exc:
+                decky.logger.info(f"HLTB config discovery fallback to default: {exc}")
 
-        search_path = discovered_search or "/api/search/site"
-        init_path = discovered_init or f"{search_path}/init"
-        search_url = f"https://howlongtobeat.com{search_path}"
-        init_url = f"https://howlongtobeat.com{init_path}"
+            search_path = discovered_search or "/api/search/site"
+            init_path = discovered_init or f"{search_path}/init"
+            search_url = f"https://howlongtobeat.com{search_path}"
+            init_url = f"https://howlongtobeat.com{init_path}"
 
-        self._hltb_config = (search_url, init_url, time.time())
-        return search_url, init_url
+            self._hltb_config = (search_url, init_url, time.time())
+            if discovered_search or discovered_init:
+                self._write_kv_cache(
+                    "hltb_config",
+                    json.dumps(
+                        {"searchUrl": search_url, "initUrl": init_url},
+                        separators=(",", ":"),
+                    ),
+                )
+            return search_url, init_url
 
     def _get_hltb_auth_sync(
         self, init_url: str, force_refresh: bool = False
@@ -1630,25 +2470,31 @@ class Plugin:
             if (time.time() - fetched_at) < HLTB_TOKEN_TTL_SECONDS:
                 return token, hp_key, hp_val
 
-        try:
-            init_raw = self._http_get_text(
-                f"{init_url}?t={int(time.time() * 1000)}",
-                headers={
-                    "Referer": "https://howlongtobeat.com/",
-                    "Origin": "https://howlongtobeat.com",
-                    "Accept": "application/json",
-                },
-            )
-            init_json = json.loads(init_raw)
-            if isinstance(init_json, dict) and init_json.get("token"):
-                token = str(init_json["token"])
-                hp_key = str(init_json["hpKey"]) if init_json.get("hpKey") else None
-                hp_val = init_json.get("hpVal")
-                self._hltb_token = (token, hp_key, hp_val, time.time())
-                return token, hp_key, hp_val
-        except Exception:
-            pass
-        return None
+        with self._hltb_init_lock:
+            if not force_refresh and self._hltb_token is not None:
+                token, hp_key, hp_val, fetched_at = self._hltb_token
+                if (time.time() - fetched_at) < HLTB_TOKEN_TTL_SECONDS:
+                    return token, hp_key, hp_val
+
+            try:
+                init_raw = self._http_get_text(
+                    f"{init_url}?t={int(time.time() * 1000)}",
+                    headers={
+                        "Referer": "https://howlongtobeat.com/",
+                        "Origin": "https://howlongtobeat.com",
+                        "Accept": "application/json",
+                    },
+                )
+                init_json = json.loads(init_raw)
+                if isinstance(init_json, dict) and init_json.get("token"):
+                    token = str(init_json["token"])
+                    hp_key = str(init_json["hpKey"]) if init_json.get("hpKey") else None
+                    hp_val = init_json.get("hpVal")
+                    self._hltb_token = (token, hp_key, hp_val, time.time())
+                    return token, hp_key, hp_val
+            except Exception:
+                pass
+            return None
 
     def _query_hltb_sync(self, app_id: int, game_name: str) -> Dict[str, Any]:
         terms = [t for t in normalize_game_title(game_name).split(" ") if t]
@@ -1731,6 +2577,45 @@ class Plugin:
     # Public RPCs
     # ------------------------------------------------------------------
 
+    def _resolve_store_for_ids_sync(
+        self, app_ids: List[int], country: str, force_refresh: bool
+    ) -> Dict[int, Dict[str, Any]]:
+        if not app_ids:
+            return {}
+        store_map = {} if force_refresh else self._read_store_cache(app_ids, country)
+        missing_store_ids = [aid for aid in app_ids if aid not in store_map]
+        if missing_store_ids:
+            fetched_store = self._fetch_store_browse_batch_sync(missing_store_ids, country)
+            store_map.update(fetched_store)
+        return store_map
+
+    def _resolve_itad_for_ids_sync(
+        self,
+        app_ids: List[int],
+        country: str,
+        api_key: str,
+        force_refresh: bool,
+        shops: List[int],
+        drm_filter: str,
+    ) -> Tuple[Dict[int, Optional[str]], Dict[int, Dict[str, Any]], Optional[str]]:
+        if not app_ids:
+            return {}, {}, None
+        try:
+            itad_id_map = self._lookup_itad_ids_sync(app_ids)
+            if api_key and itad_id_map:
+                itad_overview_map, itad_error = self._fetch_itad_overview_sync(
+                    itad_id_map,
+                    country,
+                    api_key,
+                    force_refresh,
+                    shops,
+                    drm_filter,
+                )
+                return itad_id_map, itad_overview_map, itad_error
+            return itad_id_map, {}, None
+        except Exception as exc:
+            return {}, {}, f"ITAD integration warning: {exc}"
+
     async def get_wishlist(
         self,
         steam_id: str = "",
@@ -1744,19 +2629,127 @@ class Plugin:
         effective_steam_id = settings["steamIdOverride"] or str(steam_id or "").strip()
         effective_country = normalize_country(settings["country"], fallback=country or "US")
         itad_key = settings["itadApiKey"]
-
-        # 1. Fetch wishlist entries (public Steam Web API + optional client DynamicStore list)
-        wishlist_entries, steam_err = await asyncio.to_thread(
-            self._fetch_steam_wishlist_sync,
-            effective_steam_id,
-        )
+        itad_shops = settings.get("itadShops") or []
+        itad_drm_filter = str(settings.get("itadDrmFilter") or "all")
 
         clean_client_ids: List[int] = []
+        seen_client_ids: set[int] = set()
         if isinstance(client_app_ids, list):
             for raw_id in client_app_ids:
                 aid = _to_int(raw_id)
-                if aid is not None and aid > 0:
+                if aid is not None and aid > 0 and aid not in seen_client_ids:
+                    seen_client_ids.add(aid)
                     clean_client_ids.append(aid)
+
+        # Coalesce concurrent identical non-forced requests (e.g. QAM pre-warm + WishlistPage mount)
+        if not force_refresh:
+            loop = asyncio.get_running_loop()
+            coalesce_key = (
+                effective_steam_id,
+                effective_country,
+                bool(itad_key),
+                tuple(itad_shops),
+                itad_drm_filter,
+                tuple(sorted(clean_client_ids)),
+            )
+            existing = self._inflight_wishlist.get(coalesce_key)
+            if existing is not None and not existing.done() and existing.get_loop() is loop:
+                return await asyncio.shield(existing)
+
+            task = loop.create_task(
+                self._get_wishlist_impl(
+                    settings,
+                    effective_steam_id,
+                    effective_country,
+                    itad_key,
+                    itad_shops,
+                    itad_drm_filter,
+                    clean_client_ids,
+                    seen_client_ids,
+                    False,
+                )
+            )
+            self._inflight_wishlist[coalesce_key] = task
+            try:
+                return await asyncio.shield(task)
+            finally:
+                if self._inflight_wishlist.get(coalesce_key) is task:
+                    self._inflight_wishlist.pop(coalesce_key, None)
+
+        return await self._get_wishlist_impl(
+            settings,
+            effective_steam_id,
+            effective_country,
+            itad_key,
+            itad_shops,
+            itad_drm_filter,
+            clean_client_ids,
+            seen_client_ids,
+            True,
+        )
+
+    async def _get_wishlist_impl(
+        self,
+        settings: Dict[str, Any],
+        effective_steam_id: str,
+        effective_country: str,
+        itad_key: str,
+        itad_shops: List[int],
+        itad_drm_filter: str,
+        clean_client_ids: List[int],
+        seen_client_ids: set[int],
+        force_refresh: bool,
+    ) -> Dict[str, Any]:
+
+        # Invalidate short wishlist cache if client DynamicStore reports a different app set
+        if not force_refresh and clean_client_ids and effective_steam_id:
+            with self._mem_lock:
+                cached_wl = self._wishlist_mem.get(effective_steam_id)
+                if cached_wl is not None:
+                    cached_ids = {e["appId"] for e in cached_wl[0]}
+                    if cached_ids != seen_client_ids:
+                        self._wishlist_mem.pop(effective_steam_id, None)
+
+        # 1. Fetch wishlist entries; when client_app_ids are already known, overlap Store & ITAD
+        #    fetches with GetWishlist so the Steam wishlist RTT is completely hidden.
+        pre_store_map: Dict[int, Dict[str, Any]] = {}
+        pre_itad_id_map: Dict[int, Optional[str]] = {}
+        pre_itad_overview_map: Dict[int, Dict[str, Any]] = {}
+        pre_itad_error: Optional[str] = None
+
+        if clean_client_ids:
+            (
+                (wishlist_entries, steam_err),
+                pre_store_map,
+                (pre_itad_id_map, pre_itad_overview_map, pre_itad_error),
+            ) = await asyncio.gather(
+                asyncio.to_thread(
+                    self._fetch_steam_wishlist_sync,
+                    effective_steam_id,
+                    force_refresh,
+                ),
+                asyncio.to_thread(
+                    self._resolve_store_for_ids_sync,
+                    clean_client_ids,
+                    effective_country,
+                    force_refresh,
+                ),
+                asyncio.to_thread(
+                    self._resolve_itad_for_ids_sync,
+                    clean_client_ids,
+                    effective_country,
+                    itad_key,
+                    force_refresh,
+                    itad_shops,
+                    itad_drm_filter,
+                ),
+            )
+        else:
+            wishlist_entries, steam_err = await asyncio.to_thread(
+                self._fetch_steam_wishlist_sync,
+                effective_steam_id,
+                force_refresh,
+            )
 
         source = "steam_api" if wishlist_entries else "none"
         merged_map: Dict[int, Dict[str, Any]] = {}
@@ -1800,50 +2793,54 @@ class Plugin:
                 "hltbCachedCount": 0,
                 "fetchedAt": time.time(),
                 "message": hint,
+                "settings": settings,
             }
 
         app_ids = list(merged_map.keys())
+        extra_ids = [aid for aid in app_ids if aid not in seen_client_ids]
 
-        # 2. Fetch Steam store metadata (cache + batched IStoreBrowseService)
-        store_map = (
-            {}
-            if force_refresh
-            else await asyncio.to_thread(self._read_store_cache, app_ids, effective_country)
-        )
-        missing_store_ids = [aid for aid in app_ids if aid not in store_map]
-        if missing_store_ids:
-            fetched_store = await asyncio.to_thread(
-                self._fetch_store_browse_batch_sync,
-                missing_store_ids,
-                effective_country,
-            )
-            store_map.update(fetched_store)
+        # 2 & 3 & 4. Fetch any remaining Store + ITAD metadata AND read HLTB/MC caches IN PARALLEL
+        store_map = dict(pre_store_map)
+        itad_id_map = dict(pre_itad_id_map)
+        itad_overview_map = dict(pre_itad_overview_map)
+        itad_error = pre_itad_error
 
-        itad_shops = settings.get("itadShops") or []
-        itad_drm_filter = str(settings.get("itadDrmFilter") or "all")
-
-        # 3. Map AppIDs -> ITAD UUIDs (keyless) & optionally fetch ITAD Overview (keyed)
-        itad_id_map: Dict[int, Optional[str]] = {}
-        itad_overview_map: Dict[int, Dict[str, Any]] = {}
-        itad_error: Optional[str] = None
-        try:
-            itad_id_map = await asyncio.to_thread(self._lookup_itad_ids_sync, app_ids)
-            if itad_key and itad_id_map:
-                itad_overview_map, itad_error = await asyncio.to_thread(
-                    self._fetch_itad_overview_sync,
-                    itad_id_map,
+        if extra_ids:
+            (
+                extra_store,
+                (extra_itad_ids, extra_itad_ov, extra_itad_err),
+                hltb_cached,
+                mc_cached,
+            ) = await asyncio.gather(
+                asyncio.to_thread(
+                    self._resolve_store_for_ids_sync,
+                    extra_ids,
+                    effective_country,
+                    force_refresh,
+                ),
+                asyncio.to_thread(
+                    self._resolve_itad_for_ids_sync,
+                    extra_ids,
                     effective_country,
                     itad_key,
                     force_refresh,
                     itad_shops,
                     itad_drm_filter,
-                )
-        except Exception as exc:
-            itad_error = f"ITAD integration warning: {exc}"
+                ),
+                asyncio.to_thread(self._read_hltb_cache_batch, app_ids),
+                asyncio.to_thread(self._read_metacritic_cache_batch, app_ids),
+            )
+            store_map.update(extra_store)
+            itad_id_map.update(extra_itad_ids)
+            itad_overview_map.update(extra_itad_ov)
+            if extra_itad_err and not itad_error:
+                itad_error = extra_itad_err
+        else:
+            hltb_cached, mc_cached = await asyncio.gather(
+                asyncio.to_thread(self._read_hltb_cache_batch, app_ids),
+                asyncio.to_thread(self._read_metacritic_cache_batch, app_ids),
+            )
 
-        # 4. Attach cached HLTB and Metacritic rows immediately without network delay
-        hltb_cached = await asyncio.to_thread(self._read_hltb_cache_batch, app_ids)
-        mc_cached = await asyncio.to_thread(self._read_metacritic_cache_batch, app_ids)
         hltb_cached_count = 0
 
         combined: List[Dict[str, Any]] = []
@@ -1912,17 +2909,20 @@ class Plugin:
             "hltbCachedCount": hltb_cached_count,
             "fetchedAt": time.time(),
             "message": None,
+            "settings": settings,
         }
 
     def _fetch_hltb_batch_sync(self, games: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-        capped = games[:10]
+        capped = games[:20]
         clean_games: List[Tuple[int, str]] = []
+        seen_ids: set[int] = set()
         for g in capped:
             if not isinstance(g, dict):
                 continue
             aid = _to_int(g.get("appId"))
             name = str(g.get("name") or "").strip()
-            if aid and aid > 0 and name:
+            if aid and aid > 0 and name and aid not in seen_ids:
+                seen_ids.add(aid)
                 clean_games.append((aid, name))
 
         if not clean_games:
@@ -1930,38 +2930,64 @@ class Plugin:
 
         cached_map = self._read_hltb_cache_batch([aid for aid, _ in clean_games])
         out: Dict[str, Dict[str, Any]] = {}
-        live_count = 0
+        to_fetch: List[Tuple[int, str]] = []
 
         for aid, name in clean_games:
             cached = cached_map.get(aid)
             if cached is not None and cached[1]:
                 out[str(aid)] = cached[0]
-                continue
+            else:
+                to_fetch.append((aid, name))
 
-            if live_count > 0:
-                time.sleep(0.25)
-            live_count += 1
+        if not to_fetch:
+            return out
 
+        def _worker(
+            aid: int, name: str
+        ) -> Tuple[int, str, Dict[str, Any], bool]:
+            cached = cached_map.get(aid)
             try:
                 parsed = self._query_hltb_sync(aid, name)
-                self._write_hltb_cache(aid, name, parsed)
-                out[str(aid)] = parsed
+                return aid, name, parsed, True
             except Exception as exc:
                 decky.logger.info(f"HLTB lookup failed for '{name}': {exc}")
                 if cached is not None:
-                    out[str(aid)] = cached[0]
-                else:
-                    err_entry = {
-                        "status": "error",
-                        "gameName": None,
-                        "mainHours": None,
-                        "mainExtraHours": None,
-                        "completionistHours": None,
-                        "allStylesHours": None,
-                        "cached": False,
-                    }
-                    self._write_hltb_cache(aid, name, err_entry)
-                    out[str(aid)] = err_entry
+                    return aid, name, cached[0], False
+                err_entry = {
+                    "status": "error",
+                    "gameName": None,
+                    "mainHours": None,
+                    "mainExtraHours": None,
+                    "completionistHours": None,
+                    "allStylesHours": None,
+                    "cached": False,
+                }
+                return aid, name, err_entry, True
+
+        to_write: List[Tuple[int, str, Dict[str, Any]]] = []
+        if len(to_fetch) == 1:
+            aid, name, entry, should_write = _worker(to_fetch[0][0], to_fetch[0][1])
+            out[str(aid)] = entry
+            if should_write:
+                to_write.append((aid, name, entry))
+        else:
+            sem = threading.Semaphore(HLTB_BATCH_WORKERS)
+
+            def _bounded_worker(aid: int, name: str) -> Tuple[int, str, Dict[str, Any], bool]:
+                with sem:
+                    return _worker(aid, name)
+
+            futures = [
+                self._io_pool.submit(_bounded_worker, aid, name) for aid, name in to_fetch
+            ]
+            for fut in futures:
+                aid, name, entry, should_write = fut.result()
+                out[str(aid)] = entry
+                if should_write:
+                    to_write.append((aid, name, entry))
+
+        if to_write:
+            self._write_hltb_cache_batch(to_write)
 
         return out
 
@@ -1974,7 +3000,7 @@ class Plugin:
     def _fetch_metacritic_batch_sync(self, app_ids: List[int]) -> Dict[str, Dict[str, Any]]:
         clean_ids: List[int] = []
         seen: set[int] = set()
-        for raw_id in app_ids[:10]:
+        for raw_id in app_ids[:20]:
             aid = _to_int(raw_id)
             if aid and aid > 0 and aid not in seen:
                 seen.add(aid)
@@ -1984,16 +3010,40 @@ class Plugin:
 
         cached = self._read_metacritic_cache_batch(clean_ids)
         out: Dict[str, Dict[str, Any]] = {}
-        live_count = 0
+        to_fetch: List[int] = []
 
         for aid in clean_ids:
             if aid in cached:
                 out[str(aid)] = cached[aid]
-                continue
-            if live_count > 0:
-                time.sleep(0.15)
-            live_count += 1
-            out[str(aid)] = self._fetch_metacritic_sync(aid)
+            else:
+                to_fetch.append(aid)
+
+        if not to_fetch:
+            return out
+
+        to_write: List[Tuple[int, Optional[int], Optional[str]]] = []
+        if len(to_fetch) == 1:
+            parsed, should_write = self._fetch_metacritic_sync(to_fetch[0], write_cache=False)
+            out[str(to_fetch[0])] = parsed
+            if should_write:
+                to_write.append((to_fetch[0], parsed["score"], parsed["url"]))
+        else:
+            sem = threading.Semaphore(MC_BATCH_WORKERS)
+
+            def _bounded_mc(aid: int) -> Tuple[int, Dict[str, Any], bool]:
+                with sem:
+                    parsed, should_write = self._fetch_metacritic_sync(aid, write_cache=False)
+                    return aid, parsed, should_write
+
+            futures = [self._io_pool.submit(_bounded_mc, aid) for aid in to_fetch]
+            for fut in futures:
+                aid, parsed, should_write = fut.result()
+                out[str(aid)] = parsed
+                if should_write:
+                    to_write.append((aid, parsed["score"], parsed["url"]))
+
+        if to_write:
+            self._write_metacritic_cache_batch(to_write)
 
         return out
 
@@ -2004,6 +3054,64 @@ class Plugin:
             return {"results": {}}
         results = await asyncio.to_thread(self._fetch_metacritic_batch_sync, app_ids)
         return {"results": results}
+
+    def _fetch_game_itad_deals_sync(
+        self,
+        aid: int,
+        effective_country: str,
+        itad_key: str,
+        itad_shops: List[int],
+        drm_filter: str,
+        cache_scope: str,
+    ) -> Tuple[Optional[str], Optional[str], List[Dict[str, Any]], Optional[str]]:
+        if aid <= 0:
+            return None, None, [], None
+
+        id_map = self._lookup_itad_ids_sync([aid])
+        itad_id = id_map.get(aid)
+        itad_url: Optional[str] = None
+        cached_ov = self._read_itad_overview_cache([aid], cache_scope)
+        if aid in cached_ov:
+            itad_url = cached_ov[aid].get("itadUrl")
+
+        deals: List[Dict[str, Any]] = []
+        itad_error: Optional[str] = None
+
+        if itad_key and itad_id:
+            now = time.time()
+            with self._mem_lock:
+                cached_prices = self._game_prices_mem.get((aid, cache_scope))
+            if (
+                cached_prices is not None
+                and (now - cached_prices[1]) <= GAME_PRICES_TTL_SECONDS
+            ):
+                deals = list(cached_prices[0])
+            else:
+                shops_qs = (
+                    f"&shops={urllib.parse.quote(','.join(str(s) for s in itad_shops))}"
+                    if itad_shops
+                    else ""
+                )
+                url = (
+                    "https://api.isthereanydeal.com/games/prices/v3"
+                    f"?country={urllib.parse.quote(effective_country)}{shops_qs}&key={urllib.parse.quote(itad_key)}"
+                )
+                try:
+                    raw_prices = self._http_post_json(url, [itad_id])
+                    deals = parse_itad_prices_response(raw_prices)
+                    if drm_filter != "all":
+                        deals = [d for d in deals if matches_itad_drm_filter(d, drm_filter)]
+                    with self._mem_lock:
+                        self._game_prices_mem[(aid, cache_scope)] = (list(deals), time.time())
+                except urllib.error.HTTPError as exc:
+                    if exc.code in (401, 403):
+                        itad_error = "Invalid IsThereAnyDeal API key (HTTP 401/403)."
+                    else:
+                        itad_error = f"ITAD prices request failed (HTTP {exc.code})."
+                except Exception as exc:
+                    itad_error = f"ITAD prices request failed: {exc}"
+
+        return itad_id, itad_url, deals, itad_error
 
     async def get_game_deals(
         self, app_id: int, country: str = "US", game_name: str = ""
@@ -2017,52 +3125,38 @@ class Plugin:
         drm_filter = str(settings.get("itadDrmFilter") or "all")
         cache_scope = build_itad_cache_scope(effective_country, itad_shops, drm_filter)
 
-        itad_id: Optional[str] = None
-        itad_url: Optional[str] = None
-        deals: List[Dict[str, Any]] = []
-        itad_error: Optional[str] = None
+        # Run ITAD prices, HLTB lookup, and Metacritic lookup in parallel
+        itad_task = asyncio.to_thread(
+            self._fetch_game_itad_deals_sync,
+            aid,
+            effective_country,
+            itad_key,
+            itad_shops,
+            drm_filter,
+            cache_scope,
+        )
+        hltb_task = (
+            self.fetch_hltb_batch([{"appId": aid, "name": game_name}])
+            if (aid > 0 and game_name)
+            else None
+        )
+        mc_task = self.fetch_metacritic_batch([aid]) if aid > 0 else None
 
-        if aid > 0:
-            id_map = await asyncio.to_thread(self._lookup_itad_ids_sync, [aid])
-            itad_id = id_map.get(aid)
-            cached_ov = await asyncio.to_thread(
-                self._read_itad_overview_cache, [aid], cache_scope
-            )
-            if aid in cached_ov:
-                itad_url = cached_ov[aid].get("itadUrl")
+        async def _empty_res() -> Dict[str, Any]:
+            return {"results": {}}
 
-        if itad_key and itad_id:
-            shops_qs = (
-                f"&shops={urllib.parse.quote(','.join(str(s) for s in itad_shops))}"
-                if itad_shops
-                else ""
-            )
-            url = (
-                "https://api.isthereanydeal.com/games/prices/v3"
-                f"?country={urllib.parse.quote(effective_country)}{shops_qs}&key={urllib.parse.quote(itad_key)}"
-            )
-            try:
-                raw_prices = await asyncio.to_thread(self._http_post_json, url, [itad_id])
-                deals = parse_itad_prices_response(raw_prices)
-                if drm_filter != "all":
-                    deals = [d for d in deals if matches_itad_drm_filter(d, drm_filter)]
-            except urllib.error.HTTPError as exc:
-                if exc.code in (401, 403):
-                    itad_error = "Invalid IsThereAnyDeal API key (HTTP 401/403)."
-                else:
-                    itad_error = f"ITAD prices request failed (HTTP {exc.code})."
-            except Exception as exc:
-                itad_error = f"ITAD prices request failed: {exc}"
+        (itad_id, itad_url, deals, itad_error), hltb_res, mc_res = await asyncio.gather(
+            itad_task,
+            hltb_task if hltb_task is not None else _empty_res(),
+            mc_task if mc_task is not None else _empty_res(),
+        )
 
-        hltb_entry: Optional[Dict[str, Any]] = None
-        if aid > 0 and game_name:
-            batch_res = await self.fetch_hltb_batch([{"appId": aid, "name": game_name}])
-            hltb_entry = (batch_res.get("results") or {}).get(str(aid))
-
-        mc_entry: Dict[str, Any] = {"score": None, "url": None, "loaded": False}
-        if aid > 0:
-            mc_res = await self.fetch_metacritic_batch([aid])
-            mc_entry = (mc_res.get("results") or {}).get(str(aid)) or mc_entry
+        hltb_entry: Optional[Dict[str, Any]] = (hltb_res.get("results") or {}).get(str(aid))
+        mc_entry: Dict[str, Any] = (mc_res.get("results") or {}).get(str(aid)) or {
+            "score": None,
+            "url": None,
+            "loaded": False,
+        }
 
         if not itad_url and aid > 0:
             itad_url = f"https://isthereanydeal.com/steam/app/{aid}/"
@@ -2253,8 +3347,10 @@ class Plugin:
             resolved_entries.append((aid, raw_store, item))
 
         app_ids = [aid for aid, _, _ in resolved_entries]
-        hltb_cached = await asyncio.to_thread(self._read_hltb_cache_batch, app_ids)
-        mc_cached = await asyncio.to_thread(self._read_metacritic_cache_batch, app_ids)
+        hltb_cached, mc_cached = await asyncio.gather(
+            asyncio.to_thread(self._read_hltb_cache_batch, app_ids),
+            asyncio.to_thread(self._read_metacritic_cache_batch, app_ids),
+        )
 
         combined: List[Dict[str, Any]] = []
         for idx, (aid, raw_store, item) in enumerate(resolved_entries):
@@ -2377,6 +3473,9 @@ class Plugin:
         }
 
     def _read_ignored_app_ids_sync(self) -> set[int]:
+        with self._mem_lock:
+            if self._ignored_mem is not None:
+                return set(self._ignored_mem)
         out: set[int] = set()
         with self._db_lock:
             if self._db_conn is None:
@@ -2386,6 +3485,8 @@ class Plugin:
                 parsed = _to_int(aid)
                 if parsed and parsed > 0:
                     out.add(parsed)
+        with self._mem_lock:
+            self._ignored_mem = set(out)
         return out
 
     async def ignore_app(
@@ -2402,6 +3503,9 @@ class Plugin:
                     (aid, time.time(), clean_reason),
                 )
                 self._db_conn.commit()
+        with self._mem_lock:
+            if self._ignored_mem is not None:
+                self._ignored_mem.add(aid)
         return {"ok": True, "appId": aid, "reason": clean_reason}
 
     async def unignore_app(self, app_id: int) -> Dict[str, Any]:
@@ -2412,6 +3516,9 @@ class Plugin:
             if self._db_conn is not None:
                 self._db_conn.execute("DELETE FROM ignored_apps WHERE app_id = ?", (aid,))
                 self._db_conn.commit()
+        with self._mem_lock:
+            if self._ignored_mem is not None:
+                self._ignored_mem.discard(aid)
         return {"ok": True, "appId": aid}
 
     async def get_ignored_apps(self) -> List[int]:
@@ -2494,11 +3601,24 @@ class Plugin:
                 if self._db_conn is not None:
                     self._db_conn.execute("DELETE FROM store_items")
                     self._db_conn.execute("DELETE FROM itad_ids")
+                    self._db_conn.execute("DELETE FROM itad_reverse_ids")
                     self._db_conn.execute("DELETE FROM itad_overview")
                     self._db_conn.execute("DELETE FROM hltb_cache")
                     self._db_conn.execute("DELETE FROM metacritic_cache")
+                    self._db_conn.execute("DELETE FROM kv_cache")
                     self._db_conn.commit()
+            with self._mem_lock:
+                self._store_mem.clear()
+                self._itad_id_mem.clear()
+                self._itad_rev_mem.clear()
+                self._itad_ov_mem.clear()
+                self._hltb_mem.clear()
+                self._mc_mem.clear()
+                self._game_prices_mem.clear()
+                self._wishlist_mem.clear()
             self._itad_hot_deals_cache.clear()
+            self._hltb_config = None
+            self._hltb_token = None
             return {"ok": True, "message": "Cleared wishlist, ITAD, HLTB, and Metacritic caches."}
         except Exception as exc:
             decky.logger.error(f"Failed to clear cache: {exc}")
@@ -2514,21 +3634,22 @@ class Plugin:
         try:
             with self._db_lock:
                 if self._db_conn is not None:
-                    store_count = int(
-                        (self._db_conn.execute("SELECT COUNT(*) FROM store_items").fetchone() or [0])[0]
-                    )
-                    itad_id_count = int(
-                        (self._db_conn.execute("SELECT COUNT(*) FROM itad_ids").fetchone() or [0])[0]
-                    )
-                    itad_overview_count = int(
-                        (self._db_conn.execute("SELECT COUNT(*) FROM itad_overview").fetchone() or [0])[0]
-                    )
-                    hltb_count = int(
-                        (self._db_conn.execute("SELECT COUNT(*) FROM hltb_cache").fetchone() or [0])[0]
-                    )
-                    mc_count = int(
-                        (self._db_conn.execute("SELECT COUNT(*) FROM metacritic_cache").fetchone() or [0])[0]
-                    )
+                    row = self._db_conn.execute(
+                        """
+                        SELECT
+                            (SELECT COUNT(*) FROM store_items),
+                            (SELECT COUNT(*) FROM itad_ids),
+                            (SELECT COUNT(*) FROM itad_overview),
+                            (SELECT COUNT(*) FROM hltb_cache),
+                            (SELECT COUNT(*) FROM metacritic_cache)
+                        """
+                    ).fetchone()
+                    if row is not None:
+                        store_count = int(row[0] or 0)
+                        itad_id_count = int(row[1] or 0)
+                        itad_overview_count = int(row[2] or 0)
+                        hltb_count = int(row[3] or 0)
+                        mc_count = int(row[4] or 0)
             if self.db_path.exists():
                 size_bytes = self.db_path.stat().st_size
         except Exception as exc:

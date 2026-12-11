@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useMemo } from "react";
 import { Focusable, NavEntryPositionPreferences } from "@decky/ui";
 import { FaSteam, FaUsers } from "react-icons/fa";
 import { DeckCompatBadge } from "./DeckCompatIcon";
@@ -31,7 +31,7 @@ interface RecentReleasesTabProps {
 // Prevents decky-custom-cards from treating Recent Releases cards as Steam Library cards.
 const DCC_IGNORE_CLASS = "dwb-dcc-ignore-modaloverlay";
 
-export const RecentReleasesTab: React.FC<RecentReleasesTabProps> = ({
+export const RecentReleasesTab: React.FC<RecentReleasesTabProps> = React.memo(({
   games,
   nowEpochSec,
   country,
@@ -40,7 +40,7 @@ export const RecentReleasesTab: React.FC<RecentReleasesTabProps> = ({
   onOpenDetails,
   onRequestRemoveFromWishlist,
 }) => {
-  const rows = chunkIntoRows(games, cardsPerRow);
+  const rows = useMemo(() => chunkIntoRows(games, cardsPerRow), [games, cardsPerRow]);
 
   return (
     <Focusable
@@ -159,6 +159,7 @@ export const RecentReleasesTab: React.FC<RecentReleasesTabProps> = ({
                       src={game.headerImage}
                       alt={game.name}
                       loading="lazy"
+                      decoding="async"
                       style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
                     />
 
@@ -427,4 +428,4 @@ export const RecentReleasesTab: React.FC<RecentReleasesTabProps> = ({
       )}
     </Focusable>
   );
-};
+});

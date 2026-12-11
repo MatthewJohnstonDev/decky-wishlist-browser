@@ -893,6 +893,174 @@ class PluginEndToEndTest(unittest.TestCase):
             self.assertEqual([item["appId"] for item in res_owned["items"]], [99999])
             self.assertEqual(res_owned["excludedCount"], 1)
 
+    def test_http_pool_keepalive_gzip_and_error_handling(self):
+        import gzip
+        import http.server
+        import threading
+
+        seen_ports = []
+
+        class _Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format, *args):
+                return
+
+            def do_GET(self):
+                seen_ports.append(self.client_address[1])
+                if self.path == "/gzip":
+                    payload = gzip.compress(b'{"hello":"world","ok":true}')
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Encoding", "gzip")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                elif self.path == "/404":
+                    body = b"not found"
+                    self.send_response(404)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    body = b'{"plain":1}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            base = f"http://127.0.0.1:{srv.server_address[1]}"
+            r1 = self.plugin._http_get_json(f"{base}/gzip")
+            r2 = self.plugin._http_get_json(f"{base}/plain")
+            self.assertEqual(r1, {"hello": "world", "ok": True})
+            self.assertEqual(r2, {"plain": 1})
+            # Both requests should reuse the same keep-alive TCP socket
+            self.assertEqual(len(seen_ports), 2)
+            self.assertEqual(seen_ports[0], seen_ports[1])
+
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                self.plugin._http_get_json(f"{base}/404")
+            self.assertEqual(ctx.exception.code, 404)
+            ctx.exception.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_reverse_itad_cache_game_prices_cache_and_large_sqlite_chunking(self):
+        asyncio.run(self.plugin.save_settings({"itadApiKey": "valid-key"}))
+        calls = {"reverse": 0, "prices": 0}
+
+        def fake_post(url, payload):
+            if "/lookup/shop/61/id/v1" in url:
+                calls["reverse"] += 1
+                return {gid: [f"app/{2000 + i}"] for i, gid in enumerate(payload)}
+            if "/lookup/id/shop/61/v1" in url:
+                return {"app/2000": "gid-0"}
+            if "/games/prices/v3" in url:
+                calls["prices"] += 1
+                return [
+                    {
+                        "id": "gid-0",
+                        "deals": [
+                            {
+                                "shop": {"id": 6, "name": "Fanatical"},
+                                "price": {"amountInt": 599, "currency": "USD"},
+                                "regular": {"amountInt": 1999, "currency": "USD"},
+                                "cut": 70,
+                            }
+                        ],
+                    }
+                ]
+            raise AssertionError(f"Unexpected POST: {url}")
+
+        with mock.patch.object(self.plugin, "_http_post_json", side_effect=fake_post):
+            first = self.plugin._lookup_steam_ids_from_itad_sync(["gid-0", "gid-1"])
+            second = self.plugin._lookup_steam_ids_from_itad_sync(["gid-0", "gid-1"])
+            self.assertEqual(first, second)
+            self.assertEqual(calls["reverse"], 1)
+
+            d1 = asyncio.run(self.plugin.get_game_deals(2000, "US", ""))
+            d2 = asyncio.run(self.plugin.get_game_deals(2000, "US", ""))
+            self.assertEqual(d1["deals"][0]["priceCents"], 599)
+            self.assertEqual(d2["deals"][0]["priceCents"], 599)
+            self.assertEqual(calls["prices"], 1)
+
+            asyncio.run(self.plugin.clear_cache())
+            d3 = asyncio.run(self.plugin.get_game_deals(2000, "US", ""))
+            self.assertEqual(d3["deals"][0]["priceCents"], 599)
+            self.assertEqual(calls["prices"], 2)
+
+        # Verify SQLite chunked IN (...) handles > SQLITE_IN_CHUNK_SIZE (500) cleanly
+        big_ids = list(range(1, 650))
+        self.plugin._write_itad_id_cache({aid: f"gid-{aid}" for aid in big_ids})
+        with self.plugin._mem_lock:
+            self.plugin._itad_id_mem.clear()
+        reloaded = self.plugin._read_itad_id_cache(big_ids)
+        self.assertEqual(len(reloaded), len(big_ids))
+        self.assertEqual(reloaded[649], "gid-649")
+
+    def test_startup_l1_preload_and_wishlist_request_coalescing(self):
+        # Populate SQLite via first plugin instance
+        self.plugin._write_store_cache(
+            [
+                {
+                    "appId": 413150,
+                    "country": "US",
+                    "name": "Stardew Valley",
+                    "controllerSupport": "full",
+                }
+            ],
+            "US",
+        )
+        self.plugin._write_itad_id_cache({413150: "gid-stardew"})
+        self.plugin._write_metacritic_cache(413150, 89, "https://mc/stardew")
+        asyncio.run(self.plugin.ignore_app(999, "not_interested"))
+
+        # Fresh Plugin instance calling _main() should preload SQLite into L1 RAM
+        plugin2 = main.Plugin()
+        try:
+            asyncio.run(plugin2._main())
+            with plugin2._mem_lock:
+                self.assertIn((413150, "US"), plugin2._store_mem)
+                self.assertEqual(plugin2._itad_id_mem.get(413150)[0], "gid-stardew")
+                self.assertEqual(plugin2._mc_mem.get(413150)[0]["score"], 89)
+                self.assertIn(999, plugin2._ignored_mem or set())
+
+            # Two concurrent identical get_wishlist calls coalesce into one backend fetch
+            import time as _time
+
+            wl_calls = {"count": 0}
+
+            def fake_get(url, headers=None):
+                if "IWishlistService/GetWishlist" in url:
+                    wl_calls["count"] += 1
+                    _time.sleep(0.05)
+                    return {
+                        "response": {
+                            "items": [{"appid": 413150, "priority": 1, "date_added": 1700000000}]
+                        }
+                    }
+                raise AssertionError(f"Unexpected GET: {url}")
+
+            async def run_concurrent():
+                return await asyncio.gather(
+                    plugin2.get_wishlist("76561198000000001", "US", [413150], False),
+                    plugin2.get_wishlist("76561198000000001", "US", [413150], False),
+                )
+
+            with mock.patch.object(plugin2, "_http_get_json", side_effect=fake_get):
+                r1, r2 = asyncio.run(run_concurrent())
+            self.assertEqual(wl_calls["count"], 1)
+            self.assertEqual(r1["totalCount"], 1)
+            self.assertEqual(r2["totalCount"], 1)
+        finally:
+            asyncio.run(plugin2._unload())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -135,6 +135,7 @@ export interface WishlistResponse {
   hltbCachedCount: number;
   fetchedAt: number;
   message: string | null;
+  settings?: WishlistSettings;
 }
 
 export interface WishlistFilters {

@@ -19,8 +19,8 @@ import type {
 } from "./types";
 import {
   countActiveModalFilters,
-  filterAndSortWishlist,
-  filterHotDeals,
+  countMatchingHotDeals,
+  countMatchingWishlist,
   formatShortPriceLimit,
 } from "./utils";
 
@@ -184,13 +184,13 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
       return null;
     }
     if (mode === "wishlist") {
-      return filterAndSortWishlist(gamesForCount, draft, "priority", nowEpochSec).length;
+      return countMatchingWishlist(gamesForCount, draft, nowEpochSec);
     }
     const base =
       initialIncludeFamilyGames && !draftIncludeFamily
         ? gamesForCount.filter((g) => (g.familyCopies ?? 0) === 0)
         : gamesForCount;
-    return filterHotDeals(base, draft, nowEpochSec).length;
+    return countMatchingHotDeals(base, draft, nowEpochSec);
   }, [
     gamesForCount,
     willReloadForFamily,

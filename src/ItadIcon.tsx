@@ -11,7 +11,7 @@ interface ItadIconProps {
  * Pass `color` (e.g. "currentColor") for a monochrome silhouette inside badges,
  * or omit it to render in the official ITAD blue + white palette.
  */
-export const ItadIcon: React.FC<ItadIconProps> = ({ size = 12, color, style }) => {
+export const ItadIcon: React.FC<ItadIconProps> = React.memo(({ size = 12, color, style }) => {
   const monochrome = Boolean(color);
   const bodyFill = color || "#3690ce";
   const tailFill = color || "#ffffff";
@@ -51,4 +51,4 @@ export const ItadIcon: React.FC<ItadIconProps> = ({ size = 12, color, style }) =
       )}
     </svg>
   );
-};
+});

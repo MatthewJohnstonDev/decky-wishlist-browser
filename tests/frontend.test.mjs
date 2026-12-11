@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { getWishlistRequestKey } from "../src/uiStateCache.ts";
+import {
+  applyWishlistResponseToCache,
+  clearWishlistUiCache,
+  getWishlistRequestKey,
+  uiStateCache,
+} from "../src/uiStateCache.ts";
 
 import {
   chunkIntoRows,
@@ -8,6 +13,8 @@ import {
   computeDealMetrics,
   computeLoadMoreScrollTop,
   countActiveModalFilters,
+  countMatchingHotDeals,
+  countMatchingWishlist,
   decodeSteamIgnoreListProtobuf,
   decodeSteamInterestStateProtobuf,
   encodeSteamAppIdProtobuf,
@@ -838,4 +845,78 @@ test("getRecentWishlistReleases and formatRelativeReleaseAge handle 30-day windo
     recent.map((g) => g.appId),
     [1, 2, 3]
   );
+});
+
+test("countMatchingWishlist and countMatchingHotDeals match full filter outputs", () => {
+  const now = 1720000000;
+  const games = [
+    makeGame({ appId: 1, name: "Hades", priceCents: 999, discountPct: 60, deckCategory: 3, reviewPercent: 98, metacriticScore: 93 }),
+    makeGame({ appId: 2, name: "Hollow Knight", priceCents: 1499, discountPct: 0, deckCategory: 3, reviewPercent: 97, metacriticScore: 90 }),
+    makeGame({ appId: 3, name: "Upcoming RPG", isComingSoon: true, releaseDate: now + 86400, priceCents: null, discountPct: 0 }),
+    makeGame({ appId: 4, name: "Budget Indie", priceCents: 499, discountPct: 50, deckCategory: 1, reviewPercent: 82, metacriticScore: 76 }),
+  ];
+
+  const base = {
+    onSaleOnly: false,
+    historicalLowOnly: false,
+    deckVerifiedOnly: false,
+    maxPrice: 0,
+    minMetacritic: 0,
+    minReviewPercent: 0,
+    lengthFilter: "any",
+    releaseDateFilter: "any",
+    familyFilter: "all",
+    searchQuery: "",
+  };
+
+  for (const f of [
+    base,
+    { ...base, onSaleOnly: true },
+    { ...base, deckVerifiedOnly: true, maxPrice: 12 },
+    { ...base, minMetacritic: 85, searchQuery: "h" },
+  ]) {
+    assert.equal(
+      countMatchingWishlist(games, f, now),
+      filterAndSortWishlist(games, f, "priority", now).length
+    );
+    assert.equal(
+      countMatchingHotDeals(games, f, now),
+      filterHotDeals(games, f, now).length
+    );
+  }
+});
+
+test("applyWishlistResponseToCache and clearWishlistUiCache manage pre-warm cache cleanly", () => {
+  clearWishlistUiCache();
+  assert.equal(uiStateCache.games.length, 0);
+  assert.equal(uiStateCache.requestKey, null);
+
+  applyWishlistResponseToCache(
+    {
+      status: "ok",
+      items: [makeGame({ appId: 413150, name: "Stardew Valley" })],
+      totalCount: 1,
+      steamId: "76561198000000001",
+      country: "GB",
+      source: "steam_api",
+      itadConfigured: true,
+      itadError: null,
+      hltbCachedCount: 0,
+      fetchedAt: Date.now() / 1000,
+      message: null,
+    },
+    "req-key-1",
+    "US"
+  );
+
+  assert.equal(uiStateCache.games.length, 1);
+  assert.equal(uiStateCache.country, "GB");
+  assert.equal(uiStateCache.itadConfigured, true);
+  assert.equal(uiStateCache.requestKey, "req-key-1");
+  assert.ok(uiStateCache.fetchedAt > 0);
+
+  clearWishlistUiCache();
+  assert.equal(uiStateCache.games.length, 0);
+  assert.equal(uiStateCache.fetchedAt, 0);
+  assert.equal(uiStateCache.requestKey, null);
 });

@@ -18,16 +18,13 @@ import {
   FaFire,
   FaHeart,
   FaSearch,
-  FaSteam,
   FaSync,
   FaTimes,
-  FaUsers,
 } from "react-icons/fa";
-import { DeckCompatBadge } from "./DeckCompatIcon";
 import { FiltersModal } from "./FiltersModal";
+import { GameCard } from "./GameCard";
 import { GameDetailModal } from "./GameDetailModal";
 import { HOT_DEALS_SORT_OPTIONS, HotDealsTab, type HotDealsSummary } from "./HotDealsTab";
-import { ItadIcon } from "./ItadIcon";
 import { RecentReleasesTab } from "./RecentReleasesTab";
 import { ReleaseCalendarTab } from "./ReleaseCalendarTab";
 import { SearchModal } from "./SearchModal";
@@ -54,23 +51,21 @@ import type {
   WishlistResponse,
   WishlistSettings,
 } from "./types";
-import { createResetFilters, getWishlistRequestKey, uiStateCache } from "./uiStateCache";
+import {
+  applyWishlistResponseToCache,
+  createResetFilters,
+  getWishlistRequestKey,
+  uiStateCache,
+  WISHLIST_CACHE_TTL_MS,
+} from "./uiStateCache";
 import {
   chunkIntoRows,
   clearSingleFilter,
-  computeDealMetrics,
   computeLoadMoreScrollTop,
   countActiveModalFilters,
-  formatFamilyBadgeLabel,
-  formatHltbPill,
-  formatPrice,
-  formatReleaseDateShort,
-  formatReviewCount,
   filterAndSortWishlist,
   getActiveFilterTags,
-  getMetacriticColor,
   getRecentWishlistReleases,
-  getReviewColor,
   groupWishlistCalendar,
   isUnreleasedGame,
   summarizeWishlist,
@@ -78,8 +73,8 @@ import {
 } from "./utils";
 
 const PAGE_SIZE = 30;
-const HLTB_BATCH_SIZE = 6;
-const MC_BATCH_SIZE = 8;
+const HLTB_BATCH_SIZE = 15;
+const MC_BATCH_SIZE = 16;
 
 const DEFAULT_SETTINGS: WishlistSettings = {
   itadApiKey: "",
@@ -117,6 +112,7 @@ const PAGE_CSS = `
     flex-direction: column;
     min-width: 0;
     box-sizing: border-box;
+    contain: layout style;
     transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
     cursor: pointer;
   }
@@ -261,8 +257,7 @@ const PAGE_CSS = `
   }
 `;
 
-// Prevents decky-custom-cards from treating Wishlist Browser cards as Steam Library cards.
-const DCC_IGNORE_CLASS = "dwb-dcc-ignore-modaloverlay";
+const PageStyles = React.memo(() => <style>{PAGE_CSS}</style>);
 
 export const WishlistPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<BrowserTab>(() => uiStateCache.activeTab);
@@ -327,29 +322,49 @@ export const WishlistPage: React.FC = () => {
   const removingAppIdsRef = useRef<Set<number>>(new Set());
   const hltbInflightRef = useRef<Set<number>>(new Set());
   const mcInflightRef = useRef<Set<number>>(new Set());
+  const familyEnrichedAppIdsRef = useRef<Set<number>>(new Set());
   const loadGenRef = useRef(0);
+  const [nowEpochSec, setNowEpochSec] = useState<number>(() => Date.now() / 1000);
 
   const loadWishlist = useCallback(async (forceRefresh: boolean = false) => {
     const gen = ++loadGenRef.current;
     if (forceRefresh) {
       setRefreshing(true);
-    } else {
+      familyEnrichedAppIdsRef.current.clear();
+    } else if (uiStateCache.games.length === 0) {
       setLoading(true);
     }
     setStatusMessage(null);
     hltbInflightRef.current.clear();
     mcInflightRef.current.clear();
 
+    // Fetch Steam Family library in parallel without blocking wishlist display
+    fetchSteamFamilyLibrary(forceRefresh)
+      .then((fetchedFamily) => {
+        if (gen !== loadGenRef.current) return;
+        uiStateCache.familyLibrary = fetchedFamily;
+        setFamilyLibrary((prev) => {
+          if (
+            prev.inFamily === fetchedFamily.inFamily &&
+            prev.familyGroupId === fetchedFamily.familyGroupId &&
+            prev.familyName === fetchedFamily.familyName &&
+            prev.copiesByAppId === fetchedFamily.copiesByAppId
+          ) {
+            return prev;
+          }
+          return fetchedFamily;
+        });
+      })
+      .catch(() => {
+        // Non-fatal family library fetch error
+      });
+
     try {
-      const [savedSettings, detectedCountry, fetchedFamily] = await Promise.all([
+      const [savedSettings, detectedCountry] = await Promise.all([
         call<[], WishlistSettings>("get_settings").catch(() => null),
         detectCountryCode(),
-        fetchSteamFamilyLibrary(forceRefresh).catch(() => readClientFamilyLibrary()),
       ]);
       if (gen !== loadGenRef.current) return;
-
-      uiStateCache.familyLibrary = fetchedFamily;
-      setFamilyLibrary(fetchedFamily);
 
       const loadedSettings = savedSettings ?? DEFAULT_SETTINGS;
       uiStateCache.settings = loadedSettings;
@@ -369,45 +384,64 @@ export const WishlistPage: React.FC = () => {
         !forceRefresh &&
         requestKey !== null &&
         requestKey === uiStateCache.requestKey &&
-        Date.now() - uiStateCache.fetchedAt < 5 * 60 * 1000
+        uiStateCache.games.length > 0 &&
+        Date.now() - uiStateCache.fetchedAt < WISHLIST_CACHE_TTL_MS
       ) {
-        setGames(uiStateCache.games);
+        setGames((prev) => (prev === uiStateCache.games ? prev : uiStateCache.games));
         setCountry(uiStateCache.country);
         setItadConfigured(uiStateCache.itadConfigured);
         setItadError(uiStateCache.itadError);
         return;
       }
 
-      const resp = await call<
-        [string, string, number[], boolean],
-        WishlistResponse
-      >("get_wishlist", steamId, detectedCountry, clientIds, forceRefresh);
+      if (forceRefresh) {
+        uiStateCache.pendingWishlistPrefetch = null;
+      }
+
+      if (!forceRefresh && uiStateCache.games.length === 0) {
+        setLoading(true);
+      }
+
+      let resp: WishlistResponse;
+      if (
+        !forceRefresh &&
+        requestKey !== null &&
+        uiStateCache.pendingWishlistPrefetch?.requestKey === requestKey
+      ) {
+        resp = await uiStateCache.pendingWishlistPrefetch.promise;
+      } else {
+        const promise = call<[string, string, number[], boolean], WishlistResponse>(
+          "get_wishlist",
+          steamId,
+          detectedCountry,
+          clientIds,
+          forceRefresh
+        );
+        if (!forceRefresh && requestKey !== null) {
+          uiStateCache.pendingWishlistPrefetch = { requestKey, promise };
+        }
+        try {
+          resp = await promise;
+        } finally {
+          if (uiStateCache.pendingWishlistPrefetch?.promise === promise) {
+            uiStateCache.pendingWishlistPrefetch = null;
+          }
+        }
+      }
 
       if (gen !== loadGenRef.current) return;
 
-      const resolvedCountry = resp.country || detectedCountry || "US";
-      const resolvedItadConfigured = Boolean(resp.itadConfigured);
-      const resolvedItadError = resp.itadError || null;
+      applyWishlistResponseToCache(resp, requestKey, detectedCountry);
 
-      uiStateCache.country = resolvedCountry;
-      uiStateCache.itadConfigured = resolvedItadConfigured;
-      uiStateCache.itadError = resolvedItadError;
-
-      setCountry(resolvedCountry);
-      setItadConfigured(resolvedItadConfigured);
-      setItadError(resolvedItadError);
+      setCountry(uiStateCache.country);
+      setItadConfigured(uiStateCache.itadConfigured);
+      setItadError(uiStateCache.itadError);
 
       if (resp.status === "ok") {
-        const nextItems = resp.items || [];
-        uiStateCache.games = nextItems;
-        uiStateCache.fetchedAt = Date.now();
-        uiStateCache.requestKey = requestKey;
-        setGames(nextItems);
+        setNowEpochSec(Date.now() / 1000);
+        setGames(uiStateCache.games);
         setStatusMessage(null);
       } else {
-        uiStateCache.games = [];
-        uiStateCache.fetchedAt = 0;
-        uiStateCache.requestKey = null;
         setGames([]);
         setStatusMessage(resp.message || "Could not load wishlist.");
       }
@@ -491,25 +525,62 @@ export const WishlistPage: React.FC = () => {
     }
   }, [filters, sortMode]);
 
-  const gamesWithFamily = useMemo(
-    () =>
-      games.map((g) => {
-        const copies = familyLibrary.copiesByAppId[g.appId] ?? g.familyCopies ?? 0;
-        return copies === (g.familyCopies ?? 0) ? g : { ...g, familyCopies: copies };
-      }),
-    [games, familyLibrary.copiesByAppId]
-  );
+  const prevWishlistAppIdsRef = useRef<number[]>([]);
+  const wishlistAppIds = useMemo(() => {
+    const prev = prevWishlistAppIdsRef.current;
+    if (prev.length === games.length) {
+      let same = true;
+      for (let i = 0; i < games.length; i += 1) {
+        if (prev[i] !== games[i].appId) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return prev;
+    }
+    const next = games.map((g) => g.appId);
+    prevWishlistAppIdsRef.current = next;
+    return next;
+  }, [games]);
 
-  // Enrich copy counts via SteamClient.FamilySharing.GetAvailableLenders for wishlisted apps
+  const gamesWithFamily = useMemo(() => {
+    const copiesMap = familyLibrary.copiesByAppId;
+    let anyChanged = false;
+    for (let i = 0; i < games.length; i += 1) {
+      const g = games[i];
+      const copies = copiesMap[g.appId] ?? g.familyCopies ?? 0;
+      if (copies !== (g.familyCopies ?? 0)) {
+        anyChanged = true;
+        break;
+      }
+    }
+    if (!anyChanged) return games;
+    return games.map((g) => {
+      const copies = copiesMap[g.appId] ?? g.familyCopies ?? 0;
+      return copies === (g.familyCopies ?? 0) ? g : { ...g, familyCopies: copies };
+    });
+  }, [games, familyLibrary.copiesByAppId]);
+
+  const familyLibraryRef = useRef(familyLibrary);
+  familyLibraryRef.current = familyLibrary;
+
+  // Enrich copy counts via SteamClient.FamilySharing.GetAvailableLenders only once per appId
   useEffect(() => {
-    if (loading || games.length === 0 || !familyLibrary.inFamily) return;
+    if (loading || wishlistAppIds.length === 0 || !familyLibrary.inFamily) return;
+    const uncheckedIds = wishlistAppIds.filter((id) => !familyEnrichedAppIdsRef.current.has(id));
+    if (uncheckedIds.length === 0) return;
+    for (const id of uncheckedIds) {
+      familyEnrichedAppIdsRef.current.add(id);
+    }
+
     let cancelled = false;
-    const ids = games.map((g) => g.appId);
-    enrichFamilyCopyCountsForApps(ids, familyLibrary)
+    const baseLib = familyLibraryRef.current;
+    enrichFamilyCopyCountsForApps(uncheckedIds, baseLib)
       .then((enriched) => {
         if (cancelled) return;
+        const currentCopies = familyLibraryRef.current.copiesByAppId;
         const changed = Object.entries(enriched).some(
-          ([k, v]) => familyLibrary.copiesByAppId[Number(k)] !== v
+          ([k, v]) => currentCopies[Number(k)] !== v
         );
         if (changed) {
           setFamilyLibrary((prev) => {
@@ -529,9 +600,8 @@ export const WishlistPage: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [loading, games, familyLibrary.inFamily]);
+  }, [loading, wishlistAppIds, familyLibrary.inFamily]);
 
-  const nowEpochSec = useMemo(() => Date.now() / 1000, [gamesWithFamily]);
   const releasedGames = useMemo(
     () => gamesWithFamily.filter((g) => !isUnreleasedGame(g, nowEpochSec)),
     [gamesWithFamily, nowEpochSec]
@@ -540,13 +610,16 @@ export const WishlistPage: React.FC = () => {
   const unreleasedCount = gamesWithFamily.length - releasedGames.length;
 
   const recentGames = useMemo(
-    () => getRecentWishlistReleases(gamesWithFamily, nowEpochSec, 30),
-    [gamesWithFamily, nowEpochSec]
+    () => (activeTab === "calendar" ? getRecentWishlistReleases(gamesWithFamily, nowEpochSec, 30) : []),
+    [activeTab, gamesWithFamily, nowEpochSec]
   );
 
   const calendarSections = useMemo(
-    () => groupWishlistCalendar(games, nowEpochSec),
-    [games, nowEpochSec]
+    () =>
+      activeTab === "calendar" && calendarSubTab === "upcoming"
+        ? groupWishlistCalendar(games, nowEpochSec)
+        : [],
+    [activeTab, calendarSubTab, games, nowEpochSec]
   );
 
   const filteredGames = useMemo(
@@ -686,8 +759,29 @@ export const WishlistPage: React.FC = () => {
     setVisibleLimit((prev) => prev + PAGE_SIZE);
   };
 
-  const summary = useMemo(() => summarizeWishlist(games), [games]);
-  const wishlistAppIds = useMemo(() => games.map((g) => g.appId), [games]);
+  const summary = useMemo(() => summarizeWishlist(gamesWithFamily), [gamesWithFamily]);
+  const visibleGamesRef = useRef(visibleGames);
+  visibleGamesRef.current = visibleGames;
+
+  const registerCardElement = useCallback((appId: number, el: HTMLDivElement | null) => {
+    if (el) {
+      cardElementRefs.current.set(appId, el);
+    } else {
+      cardElementRefs.current.delete(appId);
+    }
+  }, []);
+
+  const registerCardNav = useCallback((appId: number, handle: any) => {
+    if (handle) {
+      cardNavRefs.current.set(appId, handle);
+    } else {
+      cardNavRefs.current.delete(appId);
+    }
+  }, []);
+
+  const handleOpenSteamStoreForGame = useCallback((game: WishlistGame) => {
+    openSteamStorePage(game.appId);
+  }, []);
 
   const mergeHltbUpdates = useCallback((updates: Record<string, HltbData>) => {
     setGames((prev) =>
@@ -897,40 +991,38 @@ export const WishlistPage: React.FC = () => {
     );
   };
 
-  const executeRemoveFromWishlist = useCallback(
-    async (game: WishlistGame) => {
-      if (removingAppIdsRef.current.has(game.appId)) return;
-      removingAppIdsRef.current.add(game.appId);
-      try {
-        const res = await removeAppFromSteamWishlist(game.appId);
-        if (res.synced) {
-          const idx = visibleGames.findIndex((g) => g.appId === game.appId);
-          if (idx >= 0) {
-            const neighbor = visibleGames[idx + 1] ?? visibleGames[idx - 1] ?? null;
-            pendingRemoveFocusAppIdRef.current = neighbor ? neighbor.appId : null;
-          }
-          setGames((prev) => {
-            const next = prev.filter((g) => g.appId !== game.appId);
-            uiStateCache.games = next;
-            return next;
-          });
-          toaster.toast({
-            title: "Wishlist Browser",
-            body: `Removed "${game.name}" from your Steam Wishlist.`,
-          });
-        } else {
-          const detail = res.debug ? ` (${res.debug})` : "";
-          toaster.toast({
-            title: "Wishlist Browser",
-            body: `Could not remove "${game.name}" from wishlist${detail}.`,
-          });
+  const executeRemoveFromWishlist = useCallback(async (game: WishlistGame) => {
+    if (removingAppIdsRef.current.has(game.appId)) return;
+    removingAppIdsRef.current.add(game.appId);
+    try {
+      const res = await removeAppFromSteamWishlist(game.appId);
+      if (res.synced) {
+        const currentVisible = visibleGamesRef.current;
+        const idx = currentVisible.findIndex((g) => g.appId === game.appId);
+        if (idx >= 0) {
+          const neighbor = currentVisible[idx + 1] ?? currentVisible[idx - 1] ?? null;
+          pendingRemoveFocusAppIdRef.current = neighbor ? neighbor.appId : null;
         }
-      } finally {
-        removingAppIdsRef.current.delete(game.appId);
+        setGames((prev) => {
+          const next = prev.filter((g) => g.appId !== game.appId);
+          uiStateCache.games = next;
+          return next;
+        });
+        toaster.toast({
+          title: "Wishlist Browser",
+          body: `Removed "${game.name}" from your Steam Wishlist.`,
+        });
+      } else {
+        const detail = res.debug ? ` (${res.debug})` : "";
+        toaster.toast({
+          title: "Wishlist Browser",
+          body: `Could not remove "${game.name}" from wishlist${detail}.`,
+        });
       }
-    },
-    [visibleGames]
-  );
+    } finally {
+      removingAppIdsRef.current.delete(game.appId);
+    }
+  }, []);
 
   const handleRequestRemoveFromWishlist = useCallback(
     (game: WishlistGame) => {
@@ -951,38 +1043,55 @@ export const WishlistPage: React.FC = () => {
     [executeRemoveFromWishlist]
   );
 
-  const handleOpenDetails = (
-    game: WishlistGame,
-    extraCallbacks?: {
-      onHltbLoaded?: (appId: number, hltb: HltbData) => void;
-      onMetacriticLoaded?: (
-        appId: number,
-        mc: { score: number | null; url: string | null; loaded: boolean }
-      ) => void;
+  const handleOpenDetails = useCallback(
+    (
+      game: WishlistGame,
+      extraCallbacks?: {
+        onHltbLoaded?: (appId: number, hltb: HltbData) => void;
+        onMetacriticLoaded?: (
+          appId: number,
+          mc: { score: number | null; url: string | null; loaded: boolean }
+        ) => void;
+      },
+      canRemoveFromWishlist?: boolean
+    ) => {
+      const allowRemove =
+        typeof canRemoveFromWishlist === "boolean"
+          ? canRemoveFromWishlist
+          : activeTab !== "hot_deals";
+      showModal(
+        <GameDetailModal
+          game={game}
+          country={country}
+          familyName={familyLibrary.familyName}
+          onRequestRemoveFromWishlist={allowRemove ? handleRequestRemoveFromWishlist : undefined}
+          onHltbLoaded={(appId, hltb) => {
+            mergeHltbUpdates({ [String(appId)]: hltb });
+            extraCallbacks?.onHltbLoaded?.(appId, hltb);
+          }}
+          onMetacriticLoaded={(appId, mc) => {
+            mergeMetacriticUpdates({ [String(appId)]: mc });
+            extraCallbacks?.onMetacriticLoaded?.(appId, mc);
+          }}
+        />
+      );
     },
-    canRemoveFromWishlist?: boolean
-  ) => {
-    const allowRemove =
-      typeof canRemoveFromWishlist === "boolean"
-        ? canRemoveFromWishlist
-        : activeTab !== "hot_deals";
-    showModal(
-      <GameDetailModal
-        game={game}
-        country={country}
-        familyName={familyLibrary.familyName}
-        onRequestRemoveFromWishlist={allowRemove ? handleRequestRemoveFromWishlist : undefined}
-        onHltbLoaded={(appId, hltb) => {
-          mergeHltbUpdates({ [String(appId)]: hltb });
-          extraCallbacks?.onHltbLoaded?.(appId, hltb);
-        }}
-        onMetacriticLoaded={(appId, mc) => {
-          mergeMetacriticUpdates({ [String(appId)]: mc });
-          extraCallbacks?.onMetacriticLoaded?.(appId, mc);
-        }}
-      />
-    );
-  };
+    [
+      activeTab,
+      country,
+      familyLibrary.familyName,
+      handleRequestRemoveFromWishlist,
+      mergeHltbUpdates,
+      mergeMetacriticUpdates,
+    ]
+  );
+
+  const handleOpenWishlistCardDetails = useCallback(
+    (game: WishlistGame) => {
+      handleOpenDetails(game);
+    },
+    [handleOpenDetails]
+  );
 
   const handleGameWishlistedFromHotDeals = useCallback((game: WishlistGame) => {
     setGames((prev) => {
@@ -1093,7 +1202,7 @@ export const WishlistPage: React.FC = () => {
           pointerEvents: "none",
         }}
       />
-      <style>{PAGE_CSS}</style>
+      <PageStyles />
       <Focusable
         ref={scrollContainerRef}
         onScroll={(e) => {
@@ -1649,375 +1758,20 @@ export const WishlistPage: React.FC = () => {
                 gap: "16px",
               }}
             >
-              {rowGames.map((game) => {
-                const deals = computeDealMetrics(game);
-                const hltbText = formatHltbPill(game.hltb, settings.hltbDisplay);
-                const releaseDateLabel = formatReleaseDateShort(
-                  game.releaseDate,
-                  game.releaseText
-                );
-                const hasMc =
-                  game.metacriticScore !== null && game.metacriticScore !== undefined;
-                const steamPriceStr = game.isFree
-                  ? "Free"
-                  : formatPrice(game.priceCents, country, game.formattedPrice) ||
-                    "Price unavailable";
-                const showItadPrice = Boolean(
-                  deals.bestPriceSource === "itad" && game.itad?.current
-                );
-                const displayPriceStr =
-                  showItadPrice && game.itad?.current
-                    ? formatPrice(game.itad.current.priceCents, game.itad.current.currency)
-                    : steamPriceStr;
-                const displayOriginalPriceStr =
-                  showItadPrice && game.itad?.current
-                    ? game.itad.current.regularCents !== null &&
-                      game.itad.current.priceCents !== null &&
-                      game.itad.current.regularCents > game.itad.current.priceCents
-                      ? formatPrice(game.itad.current.regularCents, game.itad.current.currency)
-                      : null
-                    : game.discountPct > 0 && game.formattedOriginalPrice
-                      ? game.formattedOriginalPrice
-                      : null;
-                const isDiscounted = Boolean(
-                  displayOriginalPriceStr ||
-                    (showItadPrice ? (game.itad?.current?.cut ?? 0) > 0 : game.discountPct > 0)
-                );
-                const lowest = game.itad?.lowest;
-
-                return (
-                  <Focusable
-                    key={game.appId}
-                    ref={(el) => {
-                      if (el) {
-                        cardElementRefs.current.set(game.appId, el);
-                      } else {
-                        cardElementRefs.current.delete(game.appId);
-                      }
-                    }}
-                    className={`dwb-card ${DCC_IGNORE_CLASS}`}
-                    focusClassName="dwb-focused"
-                    onOKActionDescription="Deals & Details"
-                    onSecondaryActionDescription="Open Steam Store"
-                    onSecondaryButton={() => openSteamStorePage(game.appId)}
-                    onOptionsActionDescription="Remove from Wishlist"
-                    onOptionsButton={() => handleRequestRemoveFromWishlist(game)}
-                    onActivate={() => handleOpenDetails(game)}
-                    onClick={() => handleOpenDetails(game)}
-                    {...({
-                      "data-dcc-ignore": "true",
-                      navRef: (handle: any) => {
-                        if (handle) {
-                          cardNavRefs.current.set(game.appId, handle);
-                        } else {
-                          cardNavRefs.current.delete(game.appId);
-                        }
-                      },
-                    } as Record<string, unknown>)}
-                  >
-                    {/* Cover Image */}
-                    <div
-                      className={`dwb-card-cover ${DCC_IGNORE_CLASS}`}
-                      data-dcc-ignore="true"
-                      style={{
-                        position: "relative",
-                        width: "100%",
-                        aspectRatio: "460 / 215",
-                        backgroundColor: "#101720",
-                        overflow: "hidden",
-                      }}
-                    >
-                      <img
-                        src={game.headerImage}
-                        alt={game.name}
-                        loading="lazy"
-                        style={{
-                          width: "100%",
-                          height: "100%",
-                          objectFit: "cover",
-                          display: "block",
-                        }}
-                      />
-
-                      <div
-                        style={{
-                          position: "absolute",
-                          top: "8px",
-                          left: "8px",
-                          right: "8px",
-                          display: "flex",
-                          alignItems: "flex-start",
-                          gap: "6px",
-                        }}
-                      >
-                        {/* Top-left Historical Low badge */}
-                        {(deals.isHistoricalLow || deals.isNearHistoricalLow) && (
-                          <span
-                            style={{
-                              minWidth: 0,
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
-                              backgroundColor: deals.isHistoricalLow
-                                ? "#ffd75e"
-                                : "rgba(255, 215, 94, 0.9)",
-                              color: "#1a1400",
-                              fontSize: "10px",
-                              fontWeight: deals.isHistoricalLow ? 800 : 700,
-                              padding: "2px 6px",
-                              borderRadius: "4px",
-                            }}
-                          >
-                            {deals.isHistoricalLow ? "★ ALL-TIME LOW" : "NEAR LOW"}
-                          </span>
-                        )}
-
-                        {/* Top-right Discount badge */}
-                        {deals.bestDiscountPct > 0 && (
-                          <span
-                            title={
-                              deals.bestDiscountSource === "itad"
-                                ? `Third-party deal (${deals.bestDiscountShopName})`
-                                : "Steam discount"
-                            }
-                            style={{
-                              flexShrink: 0,
-                              marginLeft: "auto",
-                              backgroundColor: "#4c6b22",
-                              color: "#beee11",
-                              border: "none",
-                              fontSize: "11px",
-                              fontWeight: 800,
-                              padding: "2px 6px",
-                              borderRadius: "4px",
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: "4px",
-                              whiteSpace: "nowrap",
-                              boxSizing: "border-box",
-                            }}
-                          >
-                            {deals.bestDiscountSource === "itad" ? (
-                              <ItadIcon size={10} color="currentColor" />
-                            ) : (
-                              <FaSteam size={10} style={{ flexShrink: 0 }} />
-                            )}
-                            <span>-{deals.bestDiscountPct}%</span>
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Bottom-left Steam Family badge */}
-                      {(game.familyCopies ?? 0) > 0 && (
-                        <span
-                          style={{
-                            position: "absolute",
-                            bottom: "8px",
-                            left: "8px",
-                            backgroundColor: "rgba(18, 42, 66, 0.92)",
-                            color: "#8ed1fc",
-                            border: "1px solid rgba(102, 192, 244, 0.65)",
-                            fontSize: "10px",
-                            fontWeight: 700,
-                            padding: "2px 6px",
-                            borderRadius: "4px",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: "4px",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          <FaUsers size={10} />
-                          <span>{formatFamilyBadgeLabel(game.familyCopies ?? 0)}</span>
-                        </span>
-                      )}
-
-                      {/* Bottom-right Controller + Deck compatibility badge */}
-                      <DeckCompatBadge
-                        category={game.deckCategory}
-                        controllerSupport={game.controllerSupport}
-                      />
-                    </div>
-
-                    {/* Body */}
-                    <div
-                      style={{
-                        padding: "10px 12px 12px",
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: "7px",
-                        flex: 1,
-                        minWidth: 0,
-                        justifyContent: "space-between",
-                      }}
-                    >
-                      <div
-                        style={{
-                          fontSize: "14px",
-                          fontWeight: 700,
-                          color: "#ffffff",
-                          lineHeight: 1.25,
-                          display: "-webkit-box",
-                          WebkitLineClamp: 2,
-                          WebkitBoxOrient: "vertical",
-                          overflow: "hidden",
-                        }}
-                      >
-                        {game.name}
-                      </div>
-
-                      {/* Lowest Price Row (Steam or ITAD) */}
-                      <div style={{ minWidth: 0 }}>
-                        <div
-                          style={{
-                            display: "flex",
-                            justifyContent: "space-between",
-                            alignItems: "baseline",
-                            flexWrap: "wrap",
-                            rowGap: "3px",
-                            columnGap: "8px",
-                            minWidth: 0,
-                          }}
-                        >
-                          <div
-                            style={{
-                              display: "flex",
-                              alignItems: "center",
-                              gap: "5px",
-                              minWidth: 0,
-                            }}
-                          >
-                            {showItadPrice ? (
-                              <ItadIcon size={12} />
-                            ) : (
-                              <FaSteam size={12} color="#66c0f4" style={{ flexShrink: 0 }} />
-                            )}
-                            <span
-                              style={{
-                                fontSize: "15px",
-                                fontWeight: 800,
-                                color: isDiscounted ? "#beee11" : "#ffffff",
-                                whiteSpace: "nowrap",
-                              }}
-                            >
-                              {displayPriceStr}
-                            </span>
-                            {displayOriginalPriceStr && (
-                              <span
-                                style={{
-                                  fontSize: "11px",
-                                  color: "#76808c",
-                                  textDecoration: "line-through",
-                                  whiteSpace: "nowrap",
-                                }}
-                              >
-                                {displayOriginalPriceStr}
-                              </span>
-                            )}
-                          </div>
-
-                          {lowest && lowest.priceCents !== null && (
-                            <span
-                              style={{
-                                fontSize: "11px",
-                                color: "#8f98a0",
-                                whiteSpace: "nowrap",
-                                flexShrink: 0,
-                              }}
-                            >
-                              Low: {formatPrice(lowest.priceCents, lowest.currency)}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Footer Metadata: Reviews + Release Date + MC + HLTB */}
-                      <div
-                        style={{
-                          display: "flex",
-                          justifyContent: "space-between",
-                          alignItems: "center",
-                          flexWrap: "wrap",
-                          rowGap: "5px",
-                          columnGap: "6px",
-                          paddingTop: "6px",
-                          borderTop: "1px solid rgba(255,255,255,0.06)",
-                          fontSize: "11px",
-                          minWidth: 0,
-                        }}
-                      >
-                        <span
-                          style={{
-                            color: getReviewColor(game.reviewPercent),
-                            fontWeight: 600,
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {game.reviewPercent !== null
-                            ? `${game.reviewPercent}% (${formatReviewCount(game.reviewCount)})`
-                            : game.isComingSoon
-                              ? game.releaseText || "Upcoming"
-                              : "No reviews"}
-                        </span>
-
-                        {releaseDateLabel && (
-                          <span
-                            style={{
-                              color: "#8f98a0",
-                              fontWeight: 500,
-                              whiteSpace: "nowrap",
-                            }}
-                          >
-                            {releaseDateLabel}
-                          </span>
-                        )}
-
-                        {(hasMc || hltbText) && (
-                          <div
-                            style={{
-                              display: "flex",
-                              alignItems: "center",
-                              flexWrap: "wrap",
-                              gap: "5px",
-                              minWidth: 0,
-                            }}
-                          >
-                            {hasMc && (
-                              <span
-                                style={{
-                                  backgroundColor: "rgba(0, 0, 0, 0.35)",
-                                  color: getMetacriticColor(game.metacriticScore!),
-                                  border: `1px solid ${getMetacriticColor(game.metacriticScore!)}`,
-                                  padding: "1px 5px",
-                                  borderRadius: "4px",
-                                  fontWeight: 700,
-                                  whiteSpace: "nowrap",
-                                }}
-                              >
-                                MC {game.metacriticScore}
-                              </span>
-                            )}
-                            {hltbText && (
-                              <span
-                                style={{
-                                  backgroundColor: "rgba(102, 192, 244, 0.16)",
-                                  color: "#9fd6f9",
-                                  padding: "2px 6px",
-                                  borderRadius: "4px",
-                                  fontWeight: 600,
-                                  whiteSpace: "nowrap",
-                                }}
-                              >
-                                ⏱ {hltbText}
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </Focusable>
-                );
-              })}
+              {rowGames.map((game) => (
+                <GameCard
+                  key={game.appId}
+                  game={game}
+                  country={country}
+                  hltbDisplay={settings.hltbDisplay}
+                  variant="wishlist"
+                  onOpenDetails={handleOpenWishlistCardDetails}
+                  onSecondaryAction={handleOpenSteamStoreForGame}
+                  onOptionsAction={handleRequestRemoveFromWishlist}
+                  registerCardElement={registerCardElement}
+                  registerCardNav={registerCardNav}
+                />
+              ))}
             </Focusable>
           ))}
 

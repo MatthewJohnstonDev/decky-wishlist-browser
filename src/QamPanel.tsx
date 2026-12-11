@@ -15,6 +15,7 @@ import { ItadSetupModal } from "./ItadSetupModal";
 import {
   detectCountryCode,
   detectCurrentSteamId,
+  fetchSteamFamilyLibrary,
   readClientWishlistAppIds,
 } from "./steamClient";
 import {
@@ -27,7 +28,13 @@ import {
   type WishlistResponse,
   type WishlistSettings,
 } from "./types";
-import { uiStateCache } from "./uiStateCache";
+import {
+  applyWishlistResponseToCache,
+  clearWishlistUiCache,
+  getWishlistRequestKey,
+  uiStateCache,
+  WISHLIST_CACHE_TTL_MS,
+} from "./uiStateCache";
 
 const DEFAULT_SETTINGS: WishlistSettings = {
   itadApiKey: "",
@@ -127,12 +134,70 @@ export const QamPanel: React.FC = () => {
     }
   };
 
+  const prefetchWishlistInBackground = async (loadedSettings: WishlistSettings) => {
+    try {
+      // Warm Steam Family library in parallel without blocking wishlist prefetch
+      void fetchSteamFamilyLibrary(false)
+        .then((lib) => {
+          uiStateCache.familyLibrary = lib;
+        })
+        .catch(() => {});
+
+      const detectedCountry = await detectCountryCode();
+      const steamId = detectCurrentSteamId();
+      const clientIds = readClientWishlistAppIds();
+      if (!loadedSettings.steamIdOverride && !steamId && clientIds.length === 0) {
+        return;
+      }
+
+      const requestKey = getWishlistRequestKey(
+        loadedSettings,
+        steamId,
+        detectedCountry,
+        clientIds
+      );
+      if (
+        requestKey === uiStateCache.requestKey &&
+        uiStateCache.games.length > 0 &&
+        Date.now() - uiStateCache.fetchedAt < WISHLIST_CACHE_TTL_MS
+      ) {
+        return;
+      }
+      if (uiStateCache.pendingWishlistPrefetch?.requestKey === requestKey) {
+        return;
+      }
+
+      const promise = call<[string, string, number[], boolean], WishlistResponse>(
+        "get_wishlist",
+        steamId,
+        detectedCountry,
+        clientIds,
+        false
+      );
+      uiStateCache.pendingWishlistPrefetch = { requestKey, promise };
+      try {
+        const resp = await promise;
+        if (resp && resp.status === "ok") {
+          applyWishlistResponseToCache(resp, requestKey, detectedCountry);
+        }
+      } finally {
+        if (uiStateCache.pendingWishlistPrefetch?.promise === promise) {
+          uiStateCache.pendingWishlistPrefetch = null;
+        }
+      }
+    } catch {
+      // Silent background pre-warm; WishlistPage handles any user-facing errors on open
+    }
+  };
+
   useEffect(() => {
     call<[], WishlistSettings>("get_settings")
       .then((loaded) => {
+        uiStateCache.settings = loaded;
         setSettings(loaded);
         setItadDraft(loaded.itadApiKey || "");
         setSteamIdDraft(loaded.steamIdOverride || "");
+        void prefetchWishlistInBackground(loaded);
       })
       .catch(() => {});
     refreshDiagnostics();
@@ -167,17 +232,21 @@ export const QamPanel: React.FC = () => {
   const handleRefreshWishlist = async () => {
     setBusy(true);
     try {
-      const steamId = settings.steamIdOverride || detectedSteamId;
+      const steamId = detectedSteamId;
+      const detectedCountry = await detectCountryCode();
       const effectiveCountry =
-        settings.country === "AUTO" ? await detectCountryCode() : settings.country;
+        settings.country === "AUTO" ? detectedCountry : settings.country;
       const clientIds = readClientWishlistAppIds();
+      const requestKey = getWishlistRequestKey(settings, steamId, detectedCountry, clientIds);
+      uiStateCache.pendingWishlistPrefetch = null;
       const res = await call<[string, string, number[], boolean], WishlistResponse>(
         "get_wishlist",
-        steamId,
+        settings.steamIdOverride || steamId,
         effectiveCountry,
         clientIds,
         true
       );
+      applyWishlistResponseToCache(res, requestKey, detectedCountry);
       toaster.toast({
         title: "Wishlist Browser",
         body:
@@ -308,6 +377,7 @@ export const QamPanel: React.FC = () => {
     setBusy(true);
     try {
       const res = await call<[], { ok: boolean; message: string }>("clear_cache");
+      clearWishlistUiCache();
       toaster.toast({
         title: "Wishlist Browser",
         body: res.message,
