@@ -961,6 +961,9 @@ export function filterAndSortCollections(
 ): CollectionSummary[] {
   const query = (opts.searchQuery || "").trim().toLowerCase();
   const filtered = collections.filter((col) => {
+    if (col.catalogLoaded && (col.totalKnownCount ?? col.ownedCount) < 2) {
+      return false;
+    }
     if (opts.kindFilter !== "all" && col.kind !== opts.kindFilter) {
       return false;
     }

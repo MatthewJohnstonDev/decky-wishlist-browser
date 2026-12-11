@@ -59,7 +59,7 @@ import {
 } from "./utils";
 
 const COLLECTION_PAGE_SIZE = 24;
-const COLLECTION_ENRICH_BATCH_SIZE = 4;
+const COLLECTION_ENRICH_BATCH_SIZE = 6;
 const HLTB_BATCH_SIZE = 6;
 const MC_BATCH_SIZE = 8;
 const OVERVIEW_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -559,10 +559,12 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = ({
         const updates = res?.results;
         if (!updates || Object.keys(updates).length === 0) return;
         setCollections((prev) => {
-          const next = prev.map((c) => {
-            const hit = updates[c.id];
-            return hit ? { ...c, ...hit } : c;
-          });
+          const next = prev
+            .map((c) => {
+              const hit = updates[c.id];
+              return hit ? { ...c, ...hit } : c;
+            })
+            .filter((c) => !(c.catalogLoaded && (c.totalKnownCount ?? c.ownedCount) < 2));
           uiStateCache.collectionsItems = next;
           return next;
         });

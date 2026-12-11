@@ -941,6 +941,97 @@ class PluginEndToEndTest(unittest.TestCase):
         self.assertEqual(by_id["developer:capcom co., ltd."]["ownedCount"], 2)
         self.assertNotIn("developer:concernedape", by_id)
 
+        # 2.5 Publisher-as-franchise and low-signal game filters
+        self.assertTrue(
+            main.is_publisher_or_studio_franchise(
+                "PlayStation Studios", ["PlayStation Publishing LLC"], ["Insomniac Games"]
+            )
+        )
+        self.assertTrue(
+            main.is_publisher_or_studio_franchise(
+                "Devolver Digital", ["Devolver Digital"], ["Massive Monster"]
+            )
+        )
+        self.assertTrue(
+            main.is_publisher_or_studio_franchise(
+                "Capcom", ["CAPCOM Co., Ltd."], ["CAPCOM Co., Ltd."]
+            )
+        )
+        self.assertFalse(
+            main.is_publisher_or_studio_franchise(
+                "Resident Evil", ["CAPCOM Co., Ltd."], ["CAPCOM Co., Ltd."]
+            )
+        )
+        self.assertFalse(
+            main.is_publisher_or_studio_franchise(
+                "Half-Life", ["Valve"], ["Valve"]
+            )
+        )
+
+        # Low-signal items should be rejected while legitimate games pass
+        now_ts = 1796900000.0
+        old_release = int(now_ts - 400 * 86400)
+        self.assertFalse(
+            main.is_released_collection_game(
+                {
+                    "appId": 250820,
+                    "name": "SteamVR",
+                    "appType": 0,
+                    "isDlc": False,
+                    "isVisible": True,
+                    "isFree": True,
+                    "priceCents": 0,
+                    "releaseDate": old_release,
+                    "reviewCount": 88000,
+                    "developers": ["Valve"],
+                },
+                250820,
+                now_ts,
+                "developer",
+                "Valve",
+            )
+        )
+        self.assertFalse(
+            main.is_released_collection_game(
+                {
+                    "appId": 4192760,
+                    "name": "G-MODE ARMORED CORE MOBILE 3",
+                    "appType": 0,
+                    "isDlc": False,
+                    "isVisible": True,
+                    "isFree": False,
+                    "priceCents": 1099,
+                    "releaseDate": old_release,
+                    "reviewCount": 19,
+                    "developers": ["FromSoftware, Inc."],
+                },
+                4192760,
+                now_ts,
+                "developer",
+                "FromSoftware, Inc.",
+            )
+        )
+        self.assertFalse(
+            main.is_released_collection_game(
+                {
+                    "appId": 320,
+                    "name": "Half-Life 2: Deathmatch",
+                    "appType": 0,
+                    "isDlc": False,
+                    "isVisible": True,
+                    "isFree": False,
+                    "priceCents": None,
+                    "releaseDate": old_release,
+                    "reviewCount": 10326,
+                    "developers": ["Valve"],
+                },
+                320,
+                now_ts,
+                "developer",
+                "Valve",
+            )
+        )
+
         # 3. End-to-end RPCs: get_collections_overview -> enrich_collections_batch -> get_collection_games
         def fake_get(url, headers=None):
             if "IStoreBrowseService/GetItems" in url:
@@ -954,8 +1045,16 @@ class PluginEndToEndTest(unittest.TestCase):
                                 "visible": True,
                                 "basic_info": {
                                     "developers": [{"name": "CAPCOM Co., Ltd."}],
-                                    "franchises": [{"name": "Resident Evil"}],
+                                    "publishers": [{"name": "CAPCOM Co., Ltd."}],
+                                    "franchises": [{"name": "Resident Evil"}, {"name": "Capcom"}],
                                 },
+                                "best_purchase_option": {
+                                    "final_price_in_cents": 3999,
+                                    "original_price_in_cents": 3999,
+                                    "formatted_final_price": "$39.99",
+                                    "discount_pct": 0,
+                                },
+                                "reviews": {"summary_filtered": {"review_count": 160000, "percent_positive": 97}},
                                 "release": {"steam_release_date": 1548374400, "is_coming_soon": False},
                             },
                             {
@@ -965,6 +1064,7 @@ class PluginEndToEndTest(unittest.TestCase):
                                 "visible": True,
                                 "basic_info": {
                                     "developers": [{"name": "CAPCOM Co., Ltd."}],
+                                    "publishers": [{"name": "CAPCOM Co., Ltd."}],
                                     "franchises": [{"name": "Resident Evil"}],
                                 },
                                 "best_purchase_option": {
@@ -974,6 +1074,7 @@ class PluginEndToEndTest(unittest.TestCase):
                                     "formatted_original_price": "$39.99",
                                     "discount_pct": 50,
                                 },
+                                "reviews": {"summary_filtered": {"review_count": 190000, "percent_positive": 97}},
                                 "release": {"steam_release_date": 1679616000, "is_coming_soon": False},
                             },
                             {
@@ -983,8 +1084,29 @@ class PluginEndToEndTest(unittest.TestCase):
                                 "visible": True,
                                 "basic_info": {
                                     "developers": [{"name": "CAPCOM Co., Ltd."}],
+                                    "publishers": [{"name": "CAPCOM Co., Ltd."}],
                                     "franchises": [{"name": "Resident Evil"}],
                                 },
+                                "best_purchase_option": {
+                                    "final_price_in_cents": 3999,
+                                    "original_price_in_cents": 3999,
+                                    "formatted_final_price": "$39.99",
+                                    "discount_pct": 0,
+                                },
+                                "reviews": {"summary_filtered": {"review_count": 90000, "percent_positive": 82}},
+                                "release": {"steam_release_date": 1585872000, "is_coming_soon": False},
+                            },
+                            {
+                                "appid": 952061,
+                                "name": "Resident Evil 3 Demo",
+                                "type": 0,
+                                "visible": True,
+                                "is_free": True,
+                                "basic_info": {
+                                    "developers": [{"name": "CAPCOM Co., Ltd."}],
+                                    "franchises": [{"name": "Resident Evil"}],
+                                },
+                                "reviews": {"summary_filtered": {"review_count": 5000, "percent_positive": 85}},
                                 "release": {"steam_release_date": 1585872000, "is_coming_soon": False},
                             },
                             {
@@ -992,6 +1114,9 @@ class PluginEndToEndTest(unittest.TestCase):
                                 "name": "Resident Evil Future",
                                 "type": 0,
                                 "visible": True,
+                                "basic_info": {
+                                    "franchises": [{"name": "Resident Evil"}],
+                                },
                                 "release": {"steam_release_date": 2500000000, "is_coming_soon": True},
                             },
                         ]
@@ -999,11 +1124,12 @@ class PluginEndToEndTest(unittest.TestCase):
                 }
             if "store.steampowered.com/search/results" in url:
                 return {
-                    "total_count": 4,
+                    "total_count": 5,
                     "results_html": (
                         '<a href="https://store.steampowered.com/app/883710/RE2/" data-ds-appid="883710"></a>'
                         '<a href="https://store.steampowered.com/app/2050650/RE4/" data-ds-appid="2050650"></a>'
                         '<a href="https://store.steampowered.com/app/952060/RE3/" data-ds-appid="952060"></a>'
+                        '<a href="https://store.steampowered.com/app/952061/RE3_Demo/" data-ds-appid="952061"></a>'
                         '<a href="https://store.steampowered.com/app/9999999/REF/" data-ds-appid="9999999"></a>'
                     ),
                 }
@@ -1017,6 +1143,7 @@ class PluginEndToEndTest(unittest.TestCase):
                 self.plugin.get_collections_overview([883710], [2050650], [], "US", False)
             )
             self.assertEqual(overview["status"], "ok")
+            # 'Capcom' publisher-as-franchise is filtered out, leaving only 'Resident Evil'
             self.assertEqual(len(overview["collections"]), 1)
             re_col = overview["collections"][0]
             self.assertEqual(re_col["id"], "franchise:resident evil")
@@ -1026,7 +1153,7 @@ class PluginEndToEndTest(unittest.TestCase):
                 self.plugin.enrich_collections_batch([re_col], [883710], [2050650], [], "US")
             )
             stats = enriched["results"]["franchise:resident evil"]
-            # Excludes owned (883710) and upcoming/coming-soon (9999999); keeps RE4 & RE3
+            # Excludes owned (883710), Demo (952061), and upcoming (9999999); keeps RE4 & RE3
             self.assertEqual(stats["missingCount"], 2)
             self.assertEqual(stats["wishlistedCount"], 1)
             self.assertEqual(stats["onSaleCount"], 1)

@@ -103,6 +103,195 @@ STEAM_SEARCH_APP_HREF_RE = re.compile(
     re.IGNORECASE,
 )
 STEAM_SEARCH_DS_APPID_RE = re.compile(r"""data-ds-appid=["']([^"']+)["']""", re.IGNORECASE)
+COMPANY_PUNCT_RE = re.compile(r"[,.\-_:/&+()]+")
+LOW_SIGNAL_COLLECTION_TITLE_RE = re.compile(
+    r"\b(?:"
+    r"playtest|demo|prologue|benchmark|dedicated\s+server|sdk|editor|"
+    r"mod\s+tools?|authoring\s+tools?|soundtrack|original\s+soundtrack|ost|"
+    r"art\s*book|digital\s+art|final\s+hours|making\s+of|documentary|"
+    r"steamvr|vr\s+runtime|development\s+kit|beta\s+test|test\s+server|"
+    r"public\s+test|pts|demo\s+version|trial\s+version|friend'?s?\s+pass|"
+    r"character\s+creator|companion\s+app"
+    r")\b",
+    re.IGNORECASE,
+)
+LOW_SIGNAL_COLLECTION_TAGS = frozenset(
+    {
+        "utilities",
+        "software",
+        "video production",
+        "audio production",
+        "web publishing",
+        "game development",
+        "benchmark",
+        "documentary",
+        "animation & modeling",
+        "design & illustration",
+        "photo editing",
+        "education",
+    }
+)
+COMPANY_SUFFIX_TOKENS = frozenset(
+    {
+        "ltd",
+        "limited",
+        "inc",
+        "incorporated",
+        "llc",
+        "llp",
+        "corp",
+        "corporation",
+        "co",
+        "gmbh",
+        "sa",
+        "srl",
+        "bv",
+        "ag",
+        "ab",
+        "oy",
+        "as",
+        "plc",
+        "pty",
+        "kg",
+        "publishing",
+        "publishers",
+        "publisher",
+        "entertainment",
+        "interactive",
+        "digital",
+        "studios",
+        "studio",
+        "games",
+        "game",
+        "software",
+        "pc",
+        "europe",
+        "america",
+        "americas",
+        "us",
+        "usa",
+        "uk",
+        "japan",
+        "asia",
+        "worldwide",
+        "global",
+        "holdings",
+        "group",
+        "online",
+        "media",
+        "works",
+        "productions",
+        "distribution",
+        "originals",
+        "presents",
+    }
+)
+PUBLISHER_FRANCHISE_BLOCKLIST = frozenset(
+    {
+        "ea",
+        "ea originals",
+        "electronic arts",
+        "playstation",
+        "playstation studios",
+        "playstation pc",
+        "xbox",
+        "xbox game studios",
+        "microsoft",
+        "sega",
+        "ubisoft",
+        "2k",
+        "2k games",
+        "capcom",
+        "bandai namco",
+        "square enix",
+        "humble",
+        "humble games",
+        "humble bundle",
+        "devolver",
+        "devolver digital",
+        "annapurna",
+        "annapurna interactive",
+        "focus",
+        "focus entertainment",
+        "focus home interactive",
+        "hooded horse",
+        "team17",
+        "raw fury",
+        "tinybuild",
+        "thq nordic",
+        "505",
+        "505 games",
+        "paradox",
+        "paradox interactive",
+        "nacon",
+        "private division",
+        "kalypso",
+        "koei tecmo",
+        "daedalic",
+        "daedalic entertainment",
+        "rebellion",
+        "bethesda",
+        "bethesda softworks",
+        "atari",
+        "konami",
+        "atlus",
+        "nis america",
+        "xseed",
+        "xseed games",
+        "marvelous",
+        "spike chunsoft",
+        "arc system works",
+        "deep silver",
+        "embracer",
+        "plaion",
+        "gearbox",
+        "gearbox publishing",
+        "astragon",
+        "fellow traveller",
+        "chucklefish",
+        "finji",
+        "coffee stain",
+        "ghost ship",
+        "no more robots",
+        "super rare",
+        "super rare originals",
+        "akupara",
+        "whitethorn",
+        "curve",
+        "curve games",
+        "curve digital",
+        "wired productions",
+        "merge games",
+        "headup",
+        "modus games",
+        "maximum entertainment",
+        "fireshine",
+        "kepler interactive",
+        "microids",
+        "playway",
+        "indie.io",
+        "freedom games",
+        "dreadxp",
+        "new blood",
+        "nightdive",
+        "dotemu",
+        "klei",
+        "supergiant",
+        "valve",
+        "cd projekt",
+        "cd projekt red",
+        "fromsoftware",
+        "rockstar",
+        "blizzard",
+        "activision",
+        "warner bros",
+        "wb games",
+        "sony",
+        "epic games",
+        "riot games",
+        "netflix",
+    }
+)
 
 BROWSER_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -887,6 +1076,42 @@ def normalize_collection_id(kind: str, name: str) -> str:
     return f"{clean_kind}:{clean_name}"
 
 
+def _normalize_company_stem(name: str) -> str:
+    """Strip punctuation and trailing corporate/publisher suffixes for company comparison."""
+    cleaned = TRADEMARK_RE.sub("", str(name or "")).lower()
+    cleaned = COMPANY_PUNCT_RE.sub(" ", cleaned)
+    tokens = [t for t in WHITESPACE_RE.sub(" ", cleaned).strip().split(" ") if t]
+    while len(tokens) > 1 and tokens[-1] in COMPANY_SUFFIX_TOKENS:
+        tokens.pop()
+    return " ".join(tokens)
+
+
+def is_publisher_or_studio_franchise(
+    franchise_name: str,
+    publishers: Optional[List[str]] = None,
+    developers: Optional[List[str]] = None,
+) -> bool:
+    """Return True if a Steam franchise tag is actually a publisher/developer umbrella name."""
+    norm_full = WHITESPACE_RE.sub(" ", TRADEMARK_RE.sub("", str(franchise_name or "")).strip()).lower()
+    if not norm_full or len(norm_full) <= 1:
+        return True
+    stem = _normalize_company_stem(franchise_name)
+    if norm_full in PUBLISHER_FRANCHISE_BLOCKLIST or stem in PUBLISHER_FRANCHISE_BLOCKLIST:
+        return True
+
+    for company in [*(publishers or []), *(developers or [])]:
+        comp_full = WHITESPACE_RE.sub(" ", TRADEMARK_RE.sub("", str(company or "")).strip()).lower()
+        if not comp_full:
+            continue
+        if norm_full == comp_full:
+            return True
+        comp_stem = _normalize_company_stem(company)
+        if stem and comp_stem and len(stem) >= 2 and stem == comp_stem:
+            return True
+
+    return False
+
+
 def parse_steam_search_app_ids(results_html: str) -> List[int]:
     """Extract unique single-app Steam AppIDs from Steam store search HTML, ignoring bundles/packages."""
     if not isinstance(results_html, str) or not results_html:
@@ -919,8 +1144,10 @@ def is_released_collection_game(
     store: Optional[Dict[str, Any]],
     app_id: int,
     now_ts: Optional[float] = None,
+    collection_kind: Optional[str] = None,
+    collection_name: Optional[str] = None,
 ) -> bool:
-    """Return True if a store item is a visible, released base game suitable for Collections."""
+    """Return True if a store item is a high-signal, visible, released base game suitable for Collections."""
     if not isinstance(store, dict):
         return False
     app_type = store.get("appType")
@@ -932,10 +1159,67 @@ def is_released_collection_game(
         return False
     if store.get("isComingSoon"):
         return False
+
+    # Must be purchasable or Free-to-Play (skip delisted / bundle-only / unpurchasable stubs)
+    is_free = bool(store.get("isFree"))
+    if store.get("priceCents") is None and not is_free:
+        return False
+
+    # Filter out demos, playtests, tools, servers, soundtracks, artbooks, documentaries, etc.
+    name_str = str(store.get("name") or "")
+    if LOW_SIGNAL_COLLECTION_TITLE_RE.search(name_str):
+        return False
+    raw_tags = store.get("tags") or []
+    if isinstance(raw_tags, list):
+        for tag in raw_tags:
+            if str(tag or "").strip().lower() in LOW_SIGNAL_COLLECTION_TAGS:
+                return False
+
+    # Verify the candidate actually belongs to the requested franchise/developer when metadata is present
+    if collection_kind and collection_name:
+        target_norm = WHITESPACE_RE.sub(" ", str(collection_name).strip()).lower()
+        if collection_kind == "franchise":
+            item_franchises = store.get("franchises")
+            if isinstance(item_franchises, list) and item_franchises:
+                norm_set = {
+                    WHITESPACE_RE.sub(" ", str(f or "").strip()).lower()
+                    for f in item_franchises
+                    if f
+                }
+                if target_norm not in norm_set:
+                    return False
+        elif collection_kind == "developer":
+            item_devs = store.get("developers")
+            if isinstance(item_devs, list) and item_devs:
+                norm_set = {
+                    WHITESPACE_RE.sub(" ", str(d or "").strip()).lower()
+                    for d in item_devs
+                    if d
+                }
+                if target_norm not in norm_set:
+                    return False
+
     now = time.time() if now_ts is None else float(now_ts)
     rd = store.get("releaseDate")
     if isinstance(rd, (int, float)) and rd > now:
         return False
+
+    # Filter out low-signal / obscure shovelware / flip-phone ports / test apps by review threshold
+    review_count = max(0, _to_int(store.get("reviewCount"), 0) or 0)
+    age_sec = (now - float(rd)) if isinstance(rd, (int, float)) and rd > 0 else None
+    is_brand_new = age_sec is not None and age_sec <= 14 * 86400
+    is_recent = age_sec is not None and age_sec <= 90 * 86400
+
+    if is_free:
+        min_reviews = 50 if is_recent else 250
+        if review_count < min_reviews:
+            return False
+    else:
+        if not is_brand_new:
+            min_reviews = 10 if is_recent else 50
+            if review_count < min_reviews:
+                return False
+
     return True
 
 
@@ -946,6 +1230,18 @@ def build_collections_from_owned_meta(
 ) -> List[Dict[str, Any]]:
     """Group owned base games into Franchise (1+ owned) and Developer (2+ owned) collections."""
     buckets: Dict[str, Dict[str, Any]] = {}
+    all_known_companies: List[str] = []
+    seen_companies: set[str] = set()
+
+    for meta in owned_meta_list:
+        if not isinstance(meta, dict):
+            continue
+        for field in ("publishers", "developers"):
+            for comp in (meta.get(field) or []):
+                c_str = str(comp or "").strip()
+                if c_str and c_str.lower() not in seen_companies:
+                    seen_companies.add(c_str.lower())
+                    all_known_companies.append(c_str)
 
     for meta in owned_meta_list:
         if not isinstance(meta, dict):
@@ -958,6 +1254,8 @@ def build_collections_from_owned_meta(
             continue
 
         header_img = str(meta.get("headerImage") or "").strip() or build_steam_asset_url(None, aid)
+        app_publishers = meta.get("publishers") or []
+        app_developers = meta.get("developers") or []
 
         for kind, field in (("franchise", "franchises"), ("developer", "developers")):
             raw_names = meta.get(field) or []
@@ -967,6 +1265,10 @@ def build_collections_from_owned_meta(
             for raw_name in raw_names:
                 clean_name = WHITESPACE_RE.sub(" ", str(raw_name or "").strip())
                 if not clean_name:
+                    continue
+                if kind == "franchise" and is_publisher_or_studio_franchise(
+                    clean_name, app_publishers, app_developers
+                ):
                     continue
                 cid = normalize_collection_id(kind, clean_name)
                 if cid in seen_in_app:
@@ -982,8 +1284,13 @@ def build_collections_from_owned_meta(
                         "ownedAppIds": [],
                         "ownedAppIdSet": set(),
                         "ownedSampleImages": [],
+                        "publishers": list(app_publishers),
+                        "developers": list(app_developers),
                     }
                     buckets[cid] = bucket
+                else:
+                    bucket["publishers"].extend(app_publishers)
+                    bucket["developers"].extend(app_developers)
                 if aid not in bucket["ownedAppIdSet"]:
                     bucket["ownedAppIdSet"].add(aid)
                     bucket["ownedAppIds"].append(aid)
@@ -995,6 +1302,11 @@ def build_collections_from_owned_meta(
         owned_count = len(bucket["ownedAppIds"])
         min_req = min_franchise_owned if bucket["kind"] == "franchise" else min_developer_owned
         if owned_count < min_req:
+            continue
+        # Secondary check across all library publishers/developers in case one owned game lacked the publisher tag
+        if bucket["kind"] == "franchise" and is_publisher_or_studio_franchise(
+            bucket["name"], all_known_companies, bucket["developers"]
+        ):
             continue
         collections.append(
             {
@@ -1169,10 +1481,17 @@ class Plugin:
                     header_image TEXT NOT NULL,
                     franchises TEXT NOT NULL,
                     developers TEXT NOT NULL,
+                    publishers TEXT NOT NULL DEFAULT '',
                     fetched_at REAL NOT NULL
                 )
                 """
             )
+            try:
+                conn.execute(
+                    "ALTER TABLE owned_app_meta ADD COLUMN publishers TEXT NOT NULL DEFAULT ''"
+                )
+            except sqlite3.OperationalError:
+                pass
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS collection_catalog_cache (
@@ -1302,7 +1621,11 @@ class Plugin:
                 if (now - float(fetched_at)) <= STORE_CACHE_TTL_SECONDS:
                     try:
                         parsed = json.loads(payload_str)
-                        if isinstance(parsed, dict) and "controllerSupport" in parsed:
+                        if (
+                            isinstance(parsed, dict)
+                            and "controllerSupport" in parsed
+                            and "franchises" in parsed
+                        ):
                             found[int(app_id)] = parsed
                     except Exception:
                         pass
@@ -1556,15 +1879,18 @@ class Plugin:
                 chunk = app_ids[idx : idx + 400]
                 placeholders = ",".join("?" for _ in chunk)
                 rows = self._db_conn.execute(
-                    f"SELECT app_id, name, app_type, is_dlc, header_image, franchises, developers, fetched_at "
+                    f"SELECT app_id, name, app_type, is_dlc, header_image, franchises, developers, publishers, fetched_at "
                     f"FROM owned_app_meta WHERE app_id IN ({placeholders})",
                     chunk,
                 ).fetchall()
-                for app_id, name, app_type, is_dlc, header_img, franchises_str, developers_str, fetched_at in rows:
+                for app_id, name, app_type, is_dlc, header_img, franchises_str, developers_str, publishers_str, fetched_at in rows:
+                    if not publishers_str:
+                        continue
                     if (now - float(fetched_at)) <= OWNED_META_TTL_SECONDS:
                         try:
                             franchises = json.loads(franchises_str)
                             developers = json.loads(developers_str)
+                            publishers = json.loads(publishers_str)
                             found[int(app_id)] = {
                                 "appId": int(app_id),
                                 "name": str(name or ""),
@@ -1573,6 +1899,7 @@ class Plugin:
                                 "headerImage": str(header_img or ""),
                                 "franchises": franchises if isinstance(franchises, list) else [],
                                 "developers": developers if isinstance(developers, list) else [],
+                                "publishers": publishers if isinstance(publishers, list) else [],
                             }
                         except Exception:
                             pass
@@ -1587,8 +1914,8 @@ class Plugin:
                 return
             self._db_conn.executemany(
                 """
-                INSERT INTO owned_app_meta(app_id, name, app_type, is_dlc, header_image, franchises, developers, fetched_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO owned_app_meta(app_id, name, app_type, is_dlc, header_image, franchises, developers, publishers, fetched_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(app_id) DO UPDATE SET
                     name = excluded.name,
                     app_type = excluded.app_type,
@@ -1596,6 +1923,7 @@ class Plugin:
                     header_image = excluded.header_image,
                     franchises = excluded.franchises,
                     developers = excluded.developers,
+                    publishers = excluded.publishers,
                     fetched_at = excluded.fetched_at
                 """,
                 [
@@ -1607,6 +1935,7 @@ class Plugin:
                         str(item.get("headerImage") or ""),
                         json.dumps(item.get("franchises") or []),
                         json.dumps(item.get("developers") or []),
+                        json.dumps(item.get("publishers") or []),
                         now,
                     )
                     for item in items
@@ -1704,6 +2033,7 @@ class Plugin:
                             "headerImage": parsed["headerImage"],
                             "franchises": parsed.get("franchises") or [],
                             "developers": parsed.get("developers") or [],
+                            "publishers": parsed.get("publishers") or [],
                         }
                         results[aid] = entry
                         parsed_chunk.append(entry)
@@ -1718,6 +2048,7 @@ class Plugin:
                             "headerImage": build_steam_asset_url(None, aid),
                             "franchises": [],
                             "developers": [],
+                            "publishers": [],
                         }
                         results[aid] = stub
                         parsed_chunk.append(stub)
@@ -1781,11 +2112,14 @@ class Plugin:
         best_discount = 0
         wishlisted_count = 0
 
+        col_kind = str(collection.get("kind") or "franchise")
+        col_name = str(collection.get("name") or "")
+
         for aid in catalog_app_ids:
             if aid in owned_set or aid in ignored_set:
                 continue
             store = store_map.get(aid)
-            if not is_released_collection_game(store, aid, now_ts):
+            if not is_released_collection_game(store, aid, now_ts, col_kind, col_name):
                 continue
             missing_count += 1
             if aid in wishlist_set:
@@ -2931,18 +3265,20 @@ class Plugin:
                     unowned_ids = [a for a in cat_ids if a not in owned_set and a not in ignored_set]
                     # Only mark catalogLoaded if every unowned candidate already has store cache
                     if all(a in store_map for a in unowned_ids):
-                        hydrated.append(
-                            self._compute_collection_metrics(
-                                col,
-                                cat_ids,
-                                owned_set,
-                                wishlist_set,
-                                ignored_set,
-                                store_map,
-                                itad_ov_map,
-                                now_ts,
-                            )
+                        metrics = self._compute_collection_metrics(
+                            col,
+                            cat_ids,
+                            owned_set,
+                            wishlist_set,
+                            ignored_set,
+                            store_map,
+                            itad_ov_map,
+                            now_ts,
                         )
+                        # Drop single-game franchises (only 1 game total on Steam)
+                        if (metrics.get("totalKnownCount") or 0) < 2:
+                            continue
+                        hydrated.append(metrics)
                         continue
                 hydrated.append(col)
             collections = hydrated
@@ -3168,7 +3504,7 @@ class Plugin:
         released_unowned_ids = [
             aid
             for aid in unowned_candidates
-            if is_released_collection_game(store_map.get(aid), aid, now_ts)
+            if is_released_collection_game(store_map.get(aid), aid, now_ts, clean_kind, clean_name)
         ]
 
         itad_id_map: Dict[int, Optional[str]] = {}
