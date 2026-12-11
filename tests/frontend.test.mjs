@@ -26,6 +26,7 @@ import {
   getMetacriticColor,
   getRecentWishlistReleases,
   matchesReleaseDateFilter,
+  partitionCollectionGames,
   sortCollectionGames,
   steamId64ToAccountId,
   summarizeWishlist,
@@ -934,5 +935,30 @@ test("filterAndSortCollections and sortCollectionGames filter and order collecti
   assert.deepEqual(
     sortCollectionGames(games, "name_asc").map((g) => g.appId),
     [11, 10, 12]
+  );
+
+  // Partitioning collection games into Not Owned, In Steam Family, and Owned
+  const partitioned = partitionCollectionGames(
+    [
+      makeGame({ appId: 101, name: "Missing Game", familyCopies: 0 }),
+      makeGame({ appId: 102, name: "Family Game", familyCopies: 2 }),
+      makeGame({ appId: 103, name: "Dup Owned", familyCopies: 0 }),
+    ],
+    [
+      makeGame({ appId: 103, name: "Dup Owned" }),
+      makeGame({ appId: 104, name: "Owned Game" }),
+    ]
+  );
+  assert.deepEqual(
+    partitioned.notOwned.map((g) => g.appId),
+    [101]
+  );
+  assert.deepEqual(
+    partitioned.inFamily.map((g) => g.appId),
+    [102]
+  );
+  assert.deepEqual(
+    partitioned.owned.map((g) => g.appId),
+    [103, 104]
   );
 });

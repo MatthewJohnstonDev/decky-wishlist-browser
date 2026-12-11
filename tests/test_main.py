@@ -1034,11 +1034,13 @@ class PluginEndToEndTest(unittest.TestCase):
 
             detail = asyncio.run(
                 self.plugin.get_collection_games(
-                    "franchise", "Resident Evil", [883710], [2050650], [], "US", False
+                    "franchise", "Resident Evil", [883710], [2050650], [], "US", False, [883710]
                 )
             )
             self.assertEqual(detail["status"], "ok")
             self.assertEqual([g["appId"] for g in detail["items"]], [2050650, 952060])
+            self.assertEqual([g["appId"] for g in detail["ownedItems"]], [883710])
+            self.assertEqual(detail["ownedItems"][0]["name"], "Resident Evil 2")
 
 
 if __name__ == "__main__":

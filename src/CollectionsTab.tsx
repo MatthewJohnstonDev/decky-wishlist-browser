@@ -54,6 +54,7 @@ import {
   formatReviewCount,
   getMetacriticColor,
   getReviewColor,
+  partitionCollectionGames,
   sortCollectionGames,
 } from "./utils";
 
@@ -122,6 +123,7 @@ interface CollectionsTabProps {
   ) => void;
   onGameWishlisted: (game: WishlistGame) => void;
   onRequestRemoveFromWishlist: (game: WishlistGame) => void;
+  hideFilterBar?: boolean;
 }
 
 const CollectionMosaic: React.FC<{ images: string[]; name: string }> = ({ images, name }) => {
@@ -226,6 +228,7 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = ({
   onOpenDetails,
   onGameWishlisted,
   onRequestRemoveFromWishlist,
+  hideFilterBar = false,
 }) => {
   const [collections, setCollections] = useState<CollectionSummary[]>(
     () => uiStateCache.collectionsItems
@@ -345,9 +348,16 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = ({
     ) => {
       const gen = ++detailGenRef.current;
       const { owned, ignored } = readLibraryIds();
+      const summaryEntry = uiStateCache.collectionsItems.find((c) => c.id === target.id);
+      const collectionOwnedIds = summaryEntry?.ownedAppIds ?? [];
 
       const cached = !forceRefresh ? uiStateCache.collectionDetailCache[target.id] : undefined;
-      if (cached && cached.country === country && Date.now() - cached.fetchedAt * 1000 < OVERVIEW_CACHE_TTL_MS) {
+      if (
+        cached &&
+        Array.isArray(cached.ownedItems) &&
+        cached.country === country &&
+        Date.now() - cached.fetchedAt * 1000 < OVERVIEW_CACHE_TTL_MS
+      ) {
         setDetail(cached);
         setLoadingDetail(false);
         setDetailError(null);
@@ -361,7 +371,7 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = ({
 
       try {
         const resp = await call<
-          [CollectionKind, string, number[], number[], number[], string, boolean],
+          [CollectionKind, string, number[], number[], number[], string, boolean, number[]],
           CollectionDetailResponse
         >(
           "get_collection_games",
@@ -371,7 +381,8 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = ({
           wishlistAppIds,
           ignored,
           country,
-          forceRefresh
+          forceRefresh,
+          collectionOwnedIds
         );
         if (gen !== detailGenRef.current) return;
 
@@ -565,7 +576,7 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = ({
     };
   }, [loadingOverview, selectedCollection, visibleCollections, wishlistAppIds, country]);
 
-  // Attach family library copies to detail items
+  // Attach family library copies to detail items and partition into Not Owned / Steam Family / Owned
   const detailGamesWithFamily = useMemo(() => {
     const rawItems = detail?.items ?? [];
     return rawItems.map((g) => {
@@ -574,51 +585,83 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = ({
     });
   }, [detail?.items, familyLibrary.copiesByAppId]);
 
-  const sortedDetailGames = useMemo(() => {
+  const partitionedDetail = useMemo(
+    () => partitionCollectionGames(detailGamesWithFamily, detail?.ownedItems ?? []),
+    [detailGamesWithFamily, detail?.ownedItems]
+  );
+
+  const sortedNotOwnedGames = useMemo(() => {
     const base = hideWishlisted
-      ? detailGamesWithFamily.filter((g) => !wishlistIdSet.has(g.appId))
-      : detailGamesWithFamily;
+      ? partitionedDetail.notOwned.filter((g) => !wishlistIdSet.has(g.appId))
+      : partitionedDetail.notOwned;
     return sortCollectionGames(base, gameSortMode);
-  }, [detailGamesWithFamily, hideWishlisted, wishlistIdSet, gameSortMode]);
+  }, [partitionedDetail.notOwned, hideWishlisted, wishlistIdSet, gameSortMode]);
+
+  const sortedFamilyGames = useMemo(() => {
+    const base = hideWishlisted
+      ? partitionedDetail.inFamily.filter((g) => !wishlistIdSet.has(g.appId))
+      : partitionedDetail.inFamily;
+    return sortCollectionGames(base, gameSortMode);
+  }, [partitionedDetail.inFamily, hideWishlisted, wishlistIdSet, gameSortMode]);
+
+  const sortedOwnedGames = useMemo(() => {
+    const ownedSort: CollectionGameSortMode =
+      gameSortMode === "discount" || gameSortMode === "price_asc"
+        ? "release_date"
+        : gameSortMode;
+    return sortCollectionGames(partitionedDetail.owned, ownedSort);
+  }, [partitionedDetail.owned, gameSortMode]);
+
+  const allDetailCards = useMemo(
+    () => [...sortedNotOwnedGames, ...sortedFamilyGames, ...sortedOwnedGames],
+    [sortedNotOwnedGames, sortedFamilyGames, sortedOwnedGames]
+  );
 
   const wishlistedInDetailCount = useMemo(
     () => detailGamesWithFamily.filter((g) => wishlistIdSet.has(g.appId)).length,
     [detailGamesWithFamily, wishlistIdSet]
   );
 
-  // Merge HLTB & Metacritic updates into current detail view
-  const mergeDetailHltb = useCallback(
-    (updates: Record<string, HltbData>) => {
-      setDetail((prev) => {
-        if (!prev) return prev;
-        const nextItems = prev.items.map((g) => {
+  // Merge HLTB & Metacritic updates into current detail view (both unowned and owned items)
+  const mergeDetailHltb = useCallback((updates: Record<string, HltbData>) => {
+    setDetail((prev) => {
+      if (!prev) return prev;
+      const apply = (list: WishlistGame[]) =>
+        list.map((g) => {
           const hit = updates[String(g.appId)];
           return hit ? { ...g, hltb: hit } : g;
         });
-        const next = { ...prev, items: nextItems };
-        uiStateCache.collectionDetailCache[prev.collectionId] = next;
-        return next;
-      });
-    },
-    []
-  );
+      const next: CollectionDetailResponse = {
+        ...prev,
+        items: apply(prev.items),
+        ownedItems: prev.ownedItems ? apply(prev.ownedItems) : undefined,
+      };
+      uiStateCache.collectionDetailCache[prev.collectionId] = next;
+      return next;
+    });
+  }, []);
 
   const mergeDetailMetacritic = useCallback(
     (updates: Record<string, { score: number | null; url: string | null; loaded: boolean }>) => {
       setDetail((prev) => {
         if (!prev) return prev;
-        const nextItems = prev.items.map((g) => {
-          const hit = updates[String(g.appId)];
-          return hit
-            ? {
-                ...g,
-                metacriticScore: hit.score,
-                metacriticUrl: hit.url,
-                metacriticLoaded: hit.loaded,
-              }
-            : g;
-        });
-        const next = { ...prev, items: nextItems };
+        const apply = (list: WishlistGame[]) =>
+          list.map((g) => {
+            const hit = updates[String(g.appId)];
+            return hit
+              ? {
+                  ...g,
+                  metacriticScore: hit.score,
+                  metacriticUrl: hit.url,
+                  metacriticLoaded: hit.loaded,
+                }
+              : g;
+          });
+        const next: CollectionDetailResponse = {
+          ...prev,
+          items: apply(prev.items),
+          ownedItems: prev.ownedItems ? apply(prev.ownedItems) : undefined,
+        };
         uiStateCache.collectionDetailCache[prev.collectionId] = next;
         return next;
       });
@@ -626,7 +669,7 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = ({
     []
   );
 
-  // Polite background HLTB for detail games
+  // Polite background HLTB for detail games (unowned + family + owned)
   useEffect(() => {
     if (
       !selectedCollection ||
@@ -636,7 +679,7 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = ({
     ) {
       return;
     }
-    const candidates = sortedDetailGames
+    const candidates = allDetailCards
       .filter(
         (g) => g.appId > 0 && g.name && g.hltb === null && !hltbInflightRef.current.has(g.appId)
       )
@@ -667,18 +710,18 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = ({
   }, [
     selectedCollection,
     loadingDetail,
-    sortedDetailGames,
+    allDetailCards,
     settings.autoFetchHltb,
     settings.hltbDisplay,
     mergeDetailHltb,
   ]);
 
-  // Polite background Metacritic for detail games
+  // Polite background Metacritic for detail games (unowned + family + owned)
   useEffect(() => {
-    if (!selectedCollection || loadingDetail || sortedDetailGames.length === 0) {
+    if (!selectedCollection || loadingDetail || allDetailCards.length === 0) {
       return;
     }
-    const batchIds = sortedDetailGames
+    const batchIds = allDetailCards
       .filter((g) => g.appId > 0 && !g.metacriticLoaded && !mcInflightRef.current.has(g.appId))
       .slice(0, MC_BATCH_SIZE)
       .map((g) => g.appId);
@@ -705,7 +748,7 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [selectedCollection, loadingDetail, sortedDetailGames, mergeDetailMetacritic]);
+  }, [selectedCollection, loadingDetail, allDetailCards, mergeDetailMetacritic]);
 
   // Notify parent header summary
   useEffect(() => {
@@ -842,8 +885,576 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = ({
   // =========================================================================
   if (selectedCollection) {
     const activeSummary = collections.find((c) => c.id === selectedCollection.id) ?? null;
-    const displayOwnedCount = Math.max(activeSummary?.ownedCount ?? 0, detail?.ownedCount ?? 0);
-    const detailRows = chunkIntoRows(sortedDetailGames, cardsPerRow);
+    const displayOwnedCount = Math.max(
+      activeSummary?.ownedCount ?? 0,
+      sortedOwnedGames.length,
+      detail?.ownedCount ?? 0
+    );
+    const notOwnedRows = chunkIntoRows(sortedNotOwnedGames, cardsPerRow);
+    const familyRows = chunkIntoRows(sortedFamilyGames, cardsPerRow);
+    const ownedRows = chunkIntoRows(sortedOwnedGames, cardsPerRow);
+
+    const renderUnownedCard = (game: WishlistGame) => {
+      const isWishlisted = wishlistIdSet.has(game.appId);
+      const deals = computeDealMetrics(game);
+      const hltbText = formatHltbPill(game.hltb, hltbDisplay);
+      const releaseDateLabel = formatReleaseDateShort(game.releaseDate, game.releaseText);
+      const hasMc = game.metacriticScore !== null && game.metacriticScore !== undefined;
+      const steamPriceStr = game.isFree
+        ? "Free"
+        : formatPrice(game.priceCents, country, game.formattedPrice) || "Price unavailable";
+      const showItadPrice = Boolean(deals.bestPriceSource === "itad" && game.itad?.current);
+      const displayPriceStr =
+        showItadPrice && game.itad?.current
+          ? formatPrice(game.itad.current.priceCents, game.itad.current.currency)
+          : steamPriceStr;
+      const displayOriginalPriceStr =
+        showItadPrice && game.itad?.current
+          ? game.itad.current.regularCents !== null &&
+            game.itad.current.priceCents !== null &&
+            game.itad.current.regularCents > game.itad.current.priceCents
+            ? formatPrice(game.itad.current.regularCents, game.itad.current.currency)
+            : null
+          : game.discountPct > 0 && game.formattedOriginalPrice
+            ? game.formattedOriginalPrice
+            : null;
+      const isDiscounted = Boolean(
+        displayOriginalPriceStr ||
+          (showItadPrice ? (game.itad?.current?.cut ?? 0) > 0 : game.discountPct > 0)
+      );
+      const lowest = game.itad?.lowest;
+
+      const openCardDetails = () =>
+        onOpenDetails(
+          game,
+          {
+            onHltbLoaded: (aid, hltb) => mergeDetailHltb({ [String(aid)]: hltb }),
+            onMetacriticLoaded: (aid, mc) => mergeDetailMetacritic({ [String(aid)]: mc }),
+          },
+          isWishlisted
+        );
+
+      return (
+        <Focusable
+          key={game.appId}
+          className={`dwb-card ${DCC_IGNORE_CLASS}`}
+          focusClassName="dwb-focused"
+          onOKActionDescription="Deals & Details"
+          onSecondaryActionDescription={isWishlisted ? "Remove Wishlist" : "Wishlist"}
+          onSecondaryButton={() => void handleQuickWishlist(game)}
+          onOptionsActionDescription="Ignore"
+          onOptionsButton={() => handleQuickIgnore(game)}
+          onMenuActionDescription="Steam Store"
+          onMenuButton={() => openSteamStorePage(game.appId)}
+          onActivate={openCardDetails}
+          onClick={openCardDetails}
+          {...({ "data-dcc-ignore": "true" } as Record<string, unknown>)}
+        >
+          <div
+            className={`dwb-card-cover ${DCC_IGNORE_CLASS}`}
+            data-dcc-ignore="true"
+            style={{
+              position: "relative",
+              width: "100%",
+              aspectRatio: "460 / 215",
+              backgroundColor: "#101720",
+              overflow: "hidden",
+            }}
+          >
+            <img
+              src={game.headerImage}
+              alt={game.name}
+              loading="lazy"
+              style={{
+                width: "100%",
+                height: "100%",
+                objectFit: "cover",
+                display: "block",
+              }}
+            />
+
+            <div
+              style={{
+                position: "absolute",
+                top: "8px",
+                left: "8px",
+                right: "8px",
+                display: "flex",
+                alignItems: "flex-start",
+                gap: "5px",
+              }}
+            >
+              {isWishlisted && (
+                <span
+                  style={{
+                    backgroundColor: "rgba(21, 56, 88, 0.94)",
+                    color: "#8ed1fc",
+                    border: "1px solid rgba(102, 192, 244, 0.75)",
+                    fontSize: "10px",
+                    fontWeight: 800,
+                    padding: "2px 6px",
+                    borderRadius: "4px",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "4px",
+                    whiteSpace: "nowrap",
+                    flexShrink: 0,
+                  }}
+                >
+                  <FaHeart size={9} color="#66c0f4" />
+                  <span>Wishlisted</span>
+                </span>
+              )}
+
+              {(deals.isHistoricalLow || deals.isNearHistoricalLow) && (
+                <span
+                  style={{
+                    minWidth: 0,
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                    backgroundColor: deals.isHistoricalLow
+                      ? "#ffd75e"
+                      : "rgba(255, 215, 94, 0.9)",
+                    color: "#1a1400",
+                    fontSize: "10px",
+                    fontWeight: deals.isHistoricalLow ? 800 : 700,
+                    padding: "2px 6px",
+                    borderRadius: "4px",
+                  }}
+                >
+                  {deals.isHistoricalLow ? "★ ALL-TIME LOW" : "NEAR LOW"}
+                </span>
+              )}
+
+              {deals.bestDiscountPct > 0 && (
+                <span
+                  title={
+                    deals.bestDiscountSource === "itad"
+                      ? `Third-party deal (${deals.bestDiscountShopName})`
+                      : "Steam discount"
+                  }
+                  style={{
+                    flexShrink: 0,
+                    marginLeft: "auto",
+                    backgroundColor: "#4c6b22",
+                    color: "#beee11",
+                    border: "none",
+                    fontSize: "11px",
+                    fontWeight: 800,
+                    padding: "2px 6px",
+                    borderRadius: "4px",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "4px",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {deals.bestDiscountSource === "itad" ? (
+                    <ItadIcon size={10} color="currentColor" />
+                  ) : (
+                    <FaSteam size={10} style={{ flexShrink: 0 }} />
+                  )}
+                  <span>-{deals.bestDiscountPct}%</span>
+                </span>
+              )}
+            </div>
+
+            {(game.familyCopies ?? 0) > 0 && (
+              <span
+                style={{
+                  position: "absolute",
+                  bottom: "8px",
+                  left: "8px",
+                  backgroundColor: "rgba(18, 42, 66, 0.92)",
+                  color: "#8ed1fc",
+                  border: "1px solid rgba(102, 192, 244, 0.65)",
+                  fontSize: "10px",
+                  fontWeight: 700,
+                  padding: "2px 6px",
+                  borderRadius: "4px",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "4px",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                <FaUsers size={10} />
+                <span>{formatFamilyBadgeLabel(game.familyCopies ?? 0)}</span>
+              </span>
+            )}
+
+            <DeckCompatBadge
+              category={game.deckCategory}
+              controllerSupport={game.controllerSupport}
+            />
+          </div>
+
+          <div
+            style={{
+              padding: "10px 12px 12px",
+              display: "flex",
+              flexDirection: "column",
+              gap: "7px",
+              flex: 1,
+              minWidth: 0,
+              justifyContent: "space-between",
+            }}
+          >
+            <div
+              style={{
+                fontSize: "14px",
+                fontWeight: 700,
+                color: "#ffffff",
+                lineHeight: 1.25,
+                display: "-webkit-box",
+                WebkitLineClamp: 2,
+                WebkitBoxOrient: "vertical",
+                overflow: "hidden",
+              }}
+            >
+              {game.name}
+            </div>
+
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "baseline",
+                flexWrap: "wrap",
+                rowGap: "3px",
+                columnGap: "8px",
+                minWidth: 0,
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "5px",
+                  minWidth: 0,
+                }}
+              >
+                {showItadPrice ? (
+                  <ItadIcon size={12} />
+                ) : (
+                  <FaSteam size={12} color="#66c0f4" style={{ flexShrink: 0 }} />
+                )}
+                <span
+                  style={{
+                    fontSize: "15px",
+                    fontWeight: 800,
+                    color: isDiscounted ? "#beee11" : "#ffffff",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {displayPriceStr}
+                </span>
+                {displayOriginalPriceStr && (
+                  <span
+                    style={{
+                      fontSize: "11px",
+                      color: "#76808c",
+                      textDecoration: "line-through",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {displayOriginalPriceStr}
+                  </span>
+                )}
+              </div>
+
+              {lowest && lowest.priceCents !== null && (
+                <span
+                  style={{
+                    fontSize: "11px",
+                    color: "#8f98a0",
+                    whiteSpace: "nowrap",
+                    flexShrink: 0,
+                  }}
+                >
+                  Low: {formatPrice(lowest.priceCents, lowest.currency)}
+                </span>
+              )}
+            </div>
+
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                flexWrap: "wrap",
+                rowGap: "5px",
+                columnGap: "6px",
+                paddingTop: "6px",
+                borderTop: "1px solid rgba(255,255,255,0.06)",
+                fontSize: "11px",
+                minWidth: 0,
+              }}
+            >
+              <span
+                style={{
+                  color: getReviewColor(game.reviewPercent),
+                  fontWeight: 600,
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {game.reviewPercent !== null
+                  ? `${game.reviewPercent}% (${formatReviewCount(game.reviewCount)})`
+                  : "No reviews"}
+              </span>
+
+              {releaseDateLabel && (
+                <span
+                  style={{
+                    color: "#8f98a0",
+                    fontWeight: 500,
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {releaseDateLabel}
+                </span>
+              )}
+
+              {(hasMc || hltbText) && (
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: "5px",
+                    minWidth: 0,
+                  }}
+                >
+                  {hasMc && (
+                    <span
+                      style={{
+                        backgroundColor: "rgba(0, 0, 0, 0.35)",
+                        color: getMetacriticColor(game.metacriticScore!),
+                        border: `1px solid ${getMetacriticColor(game.metacriticScore!)}`,
+                        padding: "1px 5px",
+                        borderRadius: "4px",
+                        fontWeight: 700,
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      MC {game.metacriticScore}
+                    </span>
+                  )}
+                  {hltbText && (
+                    <span
+                      style={{
+                        backgroundColor: "rgba(102, 192, 244, 0.16)",
+                        color: "#9fd6f9",
+                        padding: "1px 6px",
+                        borderRadius: "4px",
+                        fontWeight: 600,
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      ⏱ {hltbText}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </Focusable>
+      );
+    };
+
+    const renderOwnedCard = (game: WishlistGame) => {
+      const hltbText = formatHltbPill(game.hltb, hltbDisplay);
+      const releaseDateLabel = formatReleaseDateShort(game.releaseDate, game.releaseText);
+      const hasMc = game.metacriticScore !== null && game.metacriticScore !== undefined;
+
+      const openCardDetails = () =>
+        onOpenDetails(
+          game,
+          {
+            onHltbLoaded: (aid, hltb) => mergeDetailHltb({ [String(aid)]: hltb }),
+            onMetacriticLoaded: (aid, mc) => mergeDetailMetacritic({ [String(aid)]: mc }),
+          },
+          false
+        );
+
+      return (
+        <Focusable
+          key={`owned-${game.appId}`}
+          className={`dwb-card ${DCC_IGNORE_CLASS}`}
+          focusClassName="dwb-focused"
+          onOKActionDescription="Details"
+          onSecondaryActionDescription="Open Steam Store"
+          onSecondaryButton={() => openSteamStorePage(game.appId)}
+          onActivate={openCardDetails}
+          onClick={openCardDetails}
+          style={{
+            borderColor: "rgba(139, 195, 74, 0.22)",
+            background: "rgba(22, 34, 44, 0.86)",
+          }}
+          {...({ "data-dcc-ignore": "true" } as Record<string, unknown>)}
+        >
+          <div
+            className={`dwb-card-cover ${DCC_IGNORE_CLASS}`}
+            data-dcc-ignore="true"
+            style={{
+              position: "relative",
+              width: "100%",
+              aspectRatio: "460 / 215",
+              backgroundColor: "#101720",
+              overflow: "hidden",
+            }}
+          >
+            <img
+              src={game.headerImage}
+              alt={game.name}
+              loading="lazy"
+              style={{
+                width: "100%",
+                height: "100%",
+                objectFit: "cover",
+                display: "block",
+              }}
+            />
+
+            <span
+              style={{
+                position: "absolute",
+                top: "8px",
+                left: "8px",
+                backgroundColor: "rgba(28, 66, 36, 0.92)",
+                color: "#a7f3a0",
+                border: "1px solid rgba(139, 195, 74, 0.6)",
+                fontSize: "10px",
+                fontWeight: 800,
+                padding: "2px 7px",
+                borderRadius: "4px",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "4px",
+                whiteSpace: "nowrap",
+              }}
+            >
+              <FaCheckCircle size={9} />
+              <span>Owned</span>
+            </span>
+
+            <DeckCompatBadge
+              category={game.deckCategory}
+              controllerSupport={game.controllerSupport}
+            />
+          </div>
+
+          <div
+            style={{
+              padding: "10px 12px 12px",
+              display: "flex",
+              flexDirection: "column",
+              gap: "7px",
+              flex: 1,
+              minWidth: 0,
+              justifyContent: "space-between",
+            }}
+          >
+            <div
+              style={{
+                fontSize: "14px",
+                fontWeight: 700,
+                color: "#ffffff",
+                lineHeight: 1.25,
+                display: "-webkit-box",
+                WebkitLineClamp: 2,
+                WebkitBoxOrient: "vertical",
+                overflow: "hidden",
+              }}
+            >
+              {game.name}
+            </div>
+
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                flexWrap: "wrap",
+                rowGap: "5px",
+                columnGap: "6px",
+                paddingTop: "6px",
+                borderTop: "1px solid rgba(255,255,255,0.06)",
+                fontSize: "11px",
+                minWidth: 0,
+              }}
+            >
+              <span
+                style={{
+                  color: getReviewColor(game.reviewPercent),
+                  fontWeight: 600,
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {game.reviewPercent !== null
+                  ? `${game.reviewPercent}% (${formatReviewCount(game.reviewCount)})`
+                  : "In Library"}
+              </span>
+
+              {releaseDateLabel && (
+                <span
+                  style={{
+                    color: "#8f98a0",
+                    fontWeight: 500,
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {releaseDateLabel}
+                </span>
+              )}
+
+              {(hasMc || hltbText) && (
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: "5px",
+                    minWidth: 0,
+                  }}
+                >
+                  {hasMc && (
+                    <span
+                      style={{
+                        backgroundColor: "rgba(0, 0, 0, 0.35)",
+                        color: getMetacriticColor(game.metacriticScore!),
+                        border: `1px solid ${getMetacriticColor(game.metacriticScore!)}`,
+                        padding: "1px 5px",
+                        borderRadius: "4px",
+                        fontWeight: 700,
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      MC {game.metacriticScore}
+                    </span>
+                  )}
+                  {hltbText && (
+                    <span
+                      style={{
+                        backgroundColor: "rgba(102, 192, 244, 0.16)",
+                        color: "#9fd6f9",
+                        padding: "1px 6px",
+                        borderRadius: "4px",
+                        fontWeight: 600,
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      ⏱ {hltbText}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </Focusable>
+      );
+    };
 
     return (
       <Focusable
@@ -851,7 +1462,7 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = ({
         navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
         onCancelButton={handleBackToHub}
         onCancelActionDescription="Back to Collections"
-        style={{ display: "flex", flexDirection: "column", gap: "14px" }}
+        style={{ display: "flex", flexDirection: "column", gap: "16px" }}
       >
         {/* Collection Detail Header Bar */}
         <Focusable
@@ -927,7 +1538,11 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = ({
                   borderRadius: "999px",
                 }}
               >
-                {displayOwnedCount} owned · {detailGamesWithFamily.length} missing
+                {partitionedDetail.notOwned.length} not owned
+                {partitionedDetail.inFamily.length > 0
+                  ? ` · ${partitionedDetail.inFamily.length} in family`
+                  : ""}
+                {` · ${displayOwnedCount} owned`}
                 {wishlistedInDetailCount > 0 ? ` · ${wishlistedInDetailCount} wishlisted` : ""}
               </span>
             )}
@@ -975,7 +1590,7 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = ({
           >
             <Spinner style={{ width: "34px", height: "34px" }} />
             <div style={{ fontSize: "14px" }}>
-              Finding unowned {selectedCollection.name} games...
+              Loading {selectedCollection.name} collection...
             </div>
           </div>
         ) : detailError ? (
@@ -994,440 +1609,172 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = ({
               Retry
             </DialogButton>
           </div>
-        ) : sortedDetailGames.length === 0 ? (
-          <div
-            style={{
-              backgroundColor: "rgba(255,255,255,0.04)",
-              border: "1px solid rgba(255,255,255,0.09)",
-              borderRadius: "10px",
-              padding: "32px 24px",
-              textAlign: "center",
-              color: "#c6d4df",
-            }}
-          >
-            {hideWishlisted && detailGamesWithFamily.length > 0 ? (
-              <>
-                <div style={{ fontSize: "15px", fontWeight: 700, marginBottom: "8px" }}>
-                  All {detailGamesWithFamily.length} missing games are already on your wishlist
-                </div>
-                <DialogButton onClick={() => setHideWishlisted(false)}>
-                  Show Wishlisted Games
-                </DialogButton>
-              </>
-            ) : (
-              <>
-                <div
+        ) : (
+          <>
+            {/* Section 1: Not Owned */}
+            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <span style={{ fontSize: "15px", fontWeight: 700, color: "#ffffff" }}>
+                  Not Owned
+                </span>
+                <span
                   style={{
-                    fontSize: "16px",
+                    fontSize: "11px",
                     fontWeight: 700,
-                    color: "#8bc34a",
-                    marginBottom: "6px",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "8px",
+                    color: "#66c0f4",
+                    backgroundColor: "rgba(102, 192, 244, 0.14)",
+                    padding: "2px 8px",
+                    borderRadius: "999px",
                   }}
                 >
-                  <FaCheckCircle size={16} /> Collection Complete!
-                </div>
-                <div style={{ fontSize: "13px", color: "#9eb4c8" }}>
-                  No other released Steam games were found for {selectedCollection.name} outside
-                  your library.
-                </div>
-              </>
-            )}
-          </div>
-        ) : (
-          detailRows.map((rowGames, rowIdx) => (
-            <Focusable
-              key={`col-game-row-${rowIdx}`}
-              flow-children="row"
-              navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-              style={{
-                display: "grid",
-                gridTemplateColumns: `repeat(${cardsPerRow}, minmax(0, 1fr))`,
-                gap: "14px",
-              }}
-            >
-              {rowGames.map((game) => {
-                const isWishlisted = wishlistIdSet.has(game.appId);
-                const deals = computeDealMetrics(game);
-                const hltbText = formatHltbPill(game.hltb, hltbDisplay);
-                const releaseDateLabel = formatReleaseDateShort(
-                  game.releaseDate,
-                  game.releaseText
-                );
-                const hasMc =
-                  game.metacriticScore !== null && game.metacriticScore !== undefined;
-                const steamPriceStr = game.isFree
-                  ? "Free"
-                  : formatPrice(game.priceCents, country, game.formattedPrice) ||
-                    "Price unavailable";
-                const showItadPrice = Boolean(
-                  deals.bestPriceSource === "itad" && game.itad?.current
-                );
-                const displayPriceStr =
-                  showItadPrice && game.itad?.current
-                    ? formatPrice(game.itad.current.priceCents, game.itad.current.currency)
-                    : steamPriceStr;
-                const displayOriginalPriceStr =
-                  showItadPrice && game.itad?.current
-                    ? game.itad.current.regularCents !== null &&
-                      game.itad.current.priceCents !== null &&
-                      game.itad.current.regularCents > game.itad.current.priceCents
-                      ? formatPrice(game.itad.current.regularCents, game.itad.current.currency)
-                      : null
-                    : game.discountPct > 0 && game.formattedOriginalPrice
-                      ? game.formattedOriginalPrice
-                      : null;
-                const isDiscounted = Boolean(
-                  displayOriginalPriceStr ||
-                    (showItadPrice ? (game.itad?.current?.cut ?? 0) > 0 : game.discountPct > 0)
-                );
-                const lowest = game.itad?.lowest;
+                  {sortedNotOwnedGames.length}
+                </span>
+              </div>
 
-                const openCardDetails = () =>
-                  onOpenDetails(
-                    game,
-                    {
-                      onHltbLoaded: (aid, hltb) => mergeDetailHltb({ [String(aid)]: hltb }),
-                      onMetacriticLoaded: (aid, mc) =>
-                        mergeDetailMetacritic({ [String(aid)]: mc }),
-                    },
-                    isWishlisted
-                  );
-
-                return (
+              {sortedNotOwnedGames.length === 0 ? (
+                <div
+                  style={{
+                    backgroundColor: "rgba(255,255,255,0.04)",
+                    border: "1px solid rgba(255,255,255,0.09)",
+                    borderRadius: "10px",
+                    padding: "18px 20px",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    flexWrap: "wrap",
+                    gap: "10px",
+                    color: "#c6d4df",
+                  }}
+                >
+                  {hideWishlisted && partitionedDetail.notOwned.length > 0 ? (
+                    <>
+                      <span style={{ fontSize: "13px" }}>
+                        All {partitionedDetail.notOwned.length} unowned games are already on your
+                        wishlist.
+                      </span>
+                      <DialogButton
+                        onClick={() => setHideWishlisted(false)}
+                        style={{ width: "auto", padding: "6px 14px", fontSize: "12px" }}
+                      >
+                        Show Wishlisted Games
+                      </DialogButton>
+                    </>
+                  ) : (
+                    <div
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "8px",
+                        fontSize: "13.5px",
+                        fontWeight: 600,
+                        color: "#a7f3a0",
+                      }}
+                    >
+                      <FaCheckCircle size={15} />
+                      <span>
+                        You already own
+                        {partitionedDetail.inFamily.length > 0 ? " or have Steam Family access to" : ""}{" "}
+                        every released Steam game found in {selectedCollection.name}!
+                      </span>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                notOwnedRows.map((rowGames, rowIdx) => (
                   <Focusable
-                    key={game.appId}
-                    className={`dwb-card ${DCC_IGNORE_CLASS}`}
-                    focusClassName="dwb-focused"
-                    onOKActionDescription="Deals & Details"
-                    onSecondaryActionDescription={
-                      isWishlisted ? "Remove Wishlist" : "Wishlist"
-                    }
-                    onSecondaryButton={() => void handleQuickWishlist(game)}
-                    onOptionsActionDescription="Ignore"
-                    onOptionsButton={() => handleQuickIgnore(game)}
-                    onMenuActionDescription="Steam Store"
-                    onMenuButton={() => openSteamStorePage(game.appId)}
-                    onActivate={openCardDetails}
-                    onClick={openCardDetails}
-                    {...({ "data-dcc-ignore": "true" } as Record<string, unknown>)}
+                    key={`col-notowned-row-${rowIdx}`}
+                    flow-children="row"
+                    navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: `repeat(${cardsPerRow}, minmax(0, 1fr))`,
+                      gap: "14px",
+                    }}
                   >
-                    <div
-                      className={`dwb-card-cover ${DCC_IGNORE_CLASS}`}
-                      data-dcc-ignore="true"
-                      style={{
-                        position: "relative",
-                        width: "100%",
-                        aspectRatio: "460 / 215",
-                        backgroundColor: "#101720",
-                        overflow: "hidden",
-                      }}
-                    >
-                      <img
-                        src={game.headerImage}
-                        alt={game.name}
-                        loading="lazy"
-                        style={{
-                          width: "100%",
-                          height: "100%",
-                          objectFit: "cover",
-                          display: "block",
-                        }}
-                      />
-
-                      <div
-                        style={{
-                          position: "absolute",
-                          top: "8px",
-                          left: "8px",
-                          right: "8px",
-                          display: "flex",
-                          alignItems: "flex-start",
-                          gap: "5px",
-                        }}
-                      >
-                        {isWishlisted && (
-                          <span
-                            style={{
-                              backgroundColor: "rgba(21, 56, 88, 0.94)",
-                              color: "#8ed1fc",
-                              border: "1px solid rgba(102, 192, 244, 0.75)",
-                              fontSize: "10px",
-                              fontWeight: 800,
-                              padding: "2px 6px",
-                              borderRadius: "4px",
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: "4px",
-                              whiteSpace: "nowrap",
-                              flexShrink: 0,
-                            }}
-                          >
-                            <FaHeart size={9} color="#66c0f4" />
-                            <span>Wishlisted</span>
-                          </span>
-                        )}
-
-                        {(deals.isHistoricalLow || deals.isNearHistoricalLow) && (
-                          <span
-                            style={{
-                              minWidth: 0,
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
-                              backgroundColor: deals.isHistoricalLow
-                                ? "#ffd75e"
-                                : "rgba(255, 215, 94, 0.9)",
-                              color: "#1a1400",
-                              fontSize: "10px",
-                              fontWeight: deals.isHistoricalLow ? 800 : 700,
-                              padding: "2px 6px",
-                              borderRadius: "4px",
-                            }}
-                          >
-                            {deals.isHistoricalLow ? "★ ALL-TIME LOW" : "NEAR LOW"}
-                          </span>
-                        )}
-
-                        {deals.bestDiscountPct > 0 && (
-                          <span
-                            title={
-                              deals.bestDiscountSource === "itad"
-                                ? `Third-party deal (${deals.bestDiscountShopName})`
-                                : "Steam discount"
-                            }
-                            style={{
-                              flexShrink: 0,
-                              marginLeft: "auto",
-                              backgroundColor: "#4c6b22",
-                              color: "#beee11",
-                              border: "none",
-                              fontSize: "11px",
-                              fontWeight: 800,
-                              padding: "2px 6px",
-                              borderRadius: "4px",
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: "4px",
-                              whiteSpace: "nowrap",
-                            }}
-                          >
-                            {deals.bestDiscountSource === "itad" ? (
-                              <ItadIcon size={10} color="currentColor" />
-                            ) : (
-                              <FaSteam size={10} style={{ flexShrink: 0 }} />
-                            )}
-                            <span>-{deals.bestDiscountPct}%</span>
-                          </span>
-                        )}
-                      </div>
-
-                      {(game.familyCopies ?? 0) > 0 && (
-                        <span
-                          style={{
-                            position: "absolute",
-                            bottom: "8px",
-                            left: "8px",
-                            backgroundColor: "rgba(18, 42, 66, 0.92)",
-                            color: "#8ed1fc",
-                            border: "1px solid rgba(102, 192, 244, 0.65)",
-                            fontSize: "10px",
-                            fontWeight: 700,
-                            padding: "2px 6px",
-                            borderRadius: "4px",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: "4px",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          <FaUsers size={10} />
-                          <span>{formatFamilyBadgeLabel(game.familyCopies ?? 0)}</span>
-                        </span>
-                      )}
-
-                      <DeckCompatBadge
-                        category={game.deckCategory}
-                        controllerSupport={game.controllerSupport}
-                      />
-                    </div>
-
-                    <div
-                      style={{
-                        padding: "10px 12px 12px",
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: "7px",
-                        flex: 1,
-                        minWidth: 0,
-                        justifyContent: "space-between",
-                      }}
-                    >
-                      <div
-                        style={{
-                          fontSize: "14px",
-                          fontWeight: 700,
-                          color: "#ffffff",
-                          lineHeight: 1.25,
-                          display: "-webkit-box",
-                          WebkitLineClamp: 2,
-                          WebkitBoxOrient: "vertical",
-                          overflow: "hidden",
-                        }}
-                      >
-                        {game.name}
-                      </div>
-
-                      <div
-                        style={{
-                          display: "flex",
-                          justifyContent: "space-between",
-                          alignItems: "baseline",
-                          flexWrap: "wrap",
-                          rowGap: "3px",
-                          columnGap: "8px",
-                          minWidth: 0,
-                        }}
-                      >
-                        <div
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: "5px",
-                            minWidth: 0,
-                          }}
-                        >
-                          {showItadPrice ? (
-                            <ItadIcon size={12} />
-                          ) : (
-                            <FaSteam size={12} color="#66c0f4" style={{ flexShrink: 0 }} />
-                          )}
-                          <span
-                            style={{
-                              fontSize: "15px",
-                              fontWeight: 800,
-                              color: isDiscounted ? "#beee11" : "#ffffff",
-                              whiteSpace: "nowrap",
-                            }}
-                          >
-                            {displayPriceStr}
-                          </span>
-                          {displayOriginalPriceStr && (
-                            <span
-                              style={{
-                                fontSize: "11px",
-                                color: "#76808c",
-                                textDecoration: "line-through",
-                                whiteSpace: "nowrap",
-                              }}
-                            >
-                              {displayOriginalPriceStr}
-                            </span>
-                          )}
-                        </div>
-
-                        {lowest && lowest.priceCents !== null && (
-                          <span
-                            style={{
-                              fontSize: "11px",
-                              color: "#8f98a0",
-                              whiteSpace: "nowrap",
-                              flexShrink: 0,
-                            }}
-                          >
-                            Low: {formatPrice(lowest.priceCents, lowest.currency)}
-                          </span>
-                        )}
-                      </div>
-
-                      <div
-                        style={{
-                          display: "flex",
-                          justifyContent: "space-between",
-                          alignItems: "center",
-                          flexWrap: "wrap",
-                          rowGap: "5px",
-                          columnGap: "6px",
-                          paddingTop: "6px",
-                          borderTop: "1px solid rgba(255,255,255,0.06)",
-                          fontSize: "11px",
-                          minWidth: 0,
-                        }}
-                      >
-                        <span
-                          style={{
-                            color: getReviewColor(game.reviewPercent),
-                            fontWeight: 600,
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {game.reviewPercent !== null
-                            ? `${game.reviewPercent}% (${formatReviewCount(game.reviewCount)})`
-                            : "No reviews"}
-                        </span>
-
-                        {releaseDateLabel && (
-                          <span
-                            style={{
-                              color: "#8f98a0",
-                              fontWeight: 500,
-                              whiteSpace: "nowrap",
-                            }}
-                          >
-                            {releaseDateLabel}
-                          </span>
-                        )}
-
-                        {(hasMc || hltbText) && (
-                          <div
-                            style={{
-                              display: "flex",
-                              alignItems: "center",
-                              flexWrap: "wrap",
-                              gap: "5px",
-                              minWidth: 0,
-                            }}
-                          >
-                            {hasMc && (
-                              <span
-                                style={{
-                                  backgroundColor: "rgba(0, 0, 0, 0.35)",
-                                  color: getMetacriticColor(game.metacriticScore!),
-                                  border: `1px solid ${getMetacriticColor(game.metacriticScore!)}`,
-                                  padding: "1px 5px",
-                                  borderRadius: "4px",
-                                  fontWeight: 700,
-                                  whiteSpace: "nowrap",
-                                }}
-                              >
-                                MC {game.metacriticScore}
-                              </span>
-                            )}
-                            {hltbText && (
-                              <span
-                                style={{
-                                  backgroundColor: "rgba(102, 192, 244, 0.16)",
-                                  color: "#9fd6f9",
-                                  padding: "1px 6px",
-                                  borderRadius: "4px",
-                                  fontWeight: 600,
-                                  whiteSpace: "nowrap",
-                                }}
-                              >
-                                ⏱ {hltbText}
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    </div>
+                    {rowGames.map(renderUnownedCard)}
                   </Focusable>
-                );
-              })}
-            </Focusable>
-          ))
+                ))
+              )}
+            </div>
+
+            {/* Section 2: In Steam Family (shown when collection has family-shared titles) */}
+            {sortedFamilyGames.length > 0 && (
+              <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                  <FaUsers size={13} color="#8ed1fc" />
+                  <span style={{ fontSize: "15px", fontWeight: 700, color: "#ffffff" }}>
+                    In Steam Family
+                  </span>
+                  <span
+                    style={{
+                      fontSize: "11px",
+                      fontWeight: 700,
+                      color: "#8ed1fc",
+                      backgroundColor: "rgba(102, 192, 244, 0.16)",
+                      padding: "2px 8px",
+                      borderRadius: "999px",
+                    }}
+                  >
+                    {sortedFamilyGames.length}
+                  </span>
+                </div>
+
+                {familyRows.map((rowGames, rowIdx) => (
+                  <Focusable
+                    key={`col-family-row-${rowIdx}`}
+                    flow-children="row"
+                    navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: `repeat(${cardsPerRow}, minmax(0, 1fr))`,
+                      gap: "14px",
+                    }}
+                  >
+                    {rowGames.map(renderUnownedCard)}
+                  </Focusable>
+                ))}
+              </div>
+            )}
+
+            {/* Section 3: Owned (personally owned games in this collection) */}
+            {sortedOwnedGames.length > 0 && (
+              <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                  <FaCheckCircle size={13} color="#8bc34a" />
+                  <span style={{ fontSize: "15px", fontWeight: 700, color: "#ffffff" }}>
+                    Owned
+                  </span>
+                  <span
+                    style={{
+                      fontSize: "11px",
+                      fontWeight: 700,
+                      color: "#a7f3a0",
+                      backgroundColor: "rgba(139, 195, 74, 0.16)",
+                      padding: "2px 8px",
+                      borderRadius: "999px",
+                    }}
+                  >
+                    {sortedOwnedGames.length}
+                  </span>
+                </div>
+
+                {ownedRows.map((rowGames, rowIdx) => (
+                  <Focusable
+                    key={`col-owned-row-${rowIdx}`}
+                    flow-children="row"
+                    navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: `repeat(${cardsPerRow}, minmax(0, 1fr))`,
+                      gap: "14px",
+                    }}
+                  >
+                    {rowGames.map(renderOwnedCard)}
+                  </Focusable>
+                ))}
+              </div>
+            )}
+          </>
         )}
       </Focusable>
     );
@@ -1445,59 +1792,61 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = ({
       style={{ display: "flex", flexDirection: "column", gap: "14px" }}
     >
       {/* Collection Type Filter Sub-Bar */}
-      <Focusable
-        flow-children="row"
-        navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          flexWrap: "wrap",
-          gap: "8px",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-          <Focusable
-            className={`dwb-chip ${kindFilter === "franchise" ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={() => onKindFilterChange("franchise")}
-            onClick={() => onKindFilterChange("franchise")}
-            style={{ padding: "6px 11px", fontSize: "12px" }}
-          >
-            <FaLayerGroup size={10} /> Franchises ({franchiseCount})
-          </Focusable>
-
-          <Focusable
-            className={`dwb-chip ${kindFilter === "developer" ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={() => onKindFilterChange("developer")}
-            onClick={() => onKindFilterChange("developer")}
-            style={{ padding: "6px 11px", fontSize: "12px" }}
-          >
-            <FaCode size={10} /> Developers ({developerCount})
-          </Focusable>
-
-          <Focusable
-            className={`dwb-chip ${kindFilter === "all" ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={() => onKindFilterChange("all")}
-            onClick={() => onKindFilterChange("all")}
-            style={{ padding: "6px 11px", fontSize: "12px" }}
-          >
-            All ({collections.length})
-          </Focusable>
-        </div>
-
+      {!hideFilterBar && (
         <Focusable
-          className={`dwb-chip ${onlyWithMissing ? "dwb-chip-active" : ""}`}
-          focusClassName="dwb-focused"
-          onActivate={() => onOnlyWithMissingChange(!onlyWithMissing)}
-          onClick={() => onOnlyWithMissingChange(!onlyWithMissing)}
-          style={{ padding: "6px 11px", fontSize: "12px" }}
+          flow-children="row"
+          navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "8px",
+          }}
         >
-          Hide Completed
+          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+            <Focusable
+              className={`dwb-chip ${kindFilter === "franchise" ? "dwb-chip-active" : ""}`}
+              focusClassName="dwb-focused"
+              onActivate={() => onKindFilterChange("franchise")}
+              onClick={() => onKindFilterChange("franchise")}
+              style={{ padding: "6px 11px", fontSize: "12px" }}
+            >
+              <FaLayerGroup size={10} /> Franchises ({franchiseCount})
+            </Focusable>
+
+            <Focusable
+              className={`dwb-chip ${kindFilter === "developer" ? "dwb-chip-active" : ""}`}
+              focusClassName="dwb-focused"
+              onActivate={() => onKindFilterChange("developer")}
+              onClick={() => onKindFilterChange("developer")}
+              style={{ padding: "6px 11px", fontSize: "12px" }}
+            >
+              <FaCode size={10} /> Developers ({developerCount})
+            </Focusable>
+
+            <Focusable
+              className={`dwb-chip ${kindFilter === "all" ? "dwb-chip-active" : ""}`}
+              focusClassName="dwb-focused"
+              onActivate={() => onKindFilterChange("all")}
+              onClick={() => onKindFilterChange("all")}
+              style={{ padding: "6px 11px", fontSize: "12px" }}
+            >
+              All ({collections.length})
+            </Focusable>
+          </div>
+
+          <Focusable
+            className={`dwb-chip ${onlyWithMissing ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={() => onOnlyWithMissingChange(!onlyWithMissing)}
+            onClick={() => onOnlyWithMissingChange(!onlyWithMissing)}
+            style={{ padding: "6px 11px", fontSize: "12px" }}
+          >
+            Hide Completed
+          </Focusable>
         </Focusable>
-      </Focusable>
+      )}
 
       {loadingOverview ? (
         <div

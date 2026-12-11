@@ -200,7 +200,11 @@ export interface DiagnosticsResponse {
   lastError: string | null;
 }
 
-export type BrowserTab = "wishlist" | "hot_deals" | "recent" | "calendar" | "collections";
+export type BrowserTab = "wishlist" | "hot_deals" | "calendar";
+
+export type DiscoverSubTab = "deals" | "collections";
+
+export type CalendarSubTab = "upcoming" | "recent";
 
 export type HotDealsSortMode = "hot" | "popular" | "waitlisted";
 
@@ -251,6 +255,7 @@ export interface CollectionDetailResponse {
   ownedAppIds: number[];
   totalGamesCount: number;
   items: WishlistGame[];
+  ownedItems?: WishlistGame[];
   country: string;
   itadConfigured: boolean;
   itadError: string | null;

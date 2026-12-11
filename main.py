@@ -3070,6 +3070,7 @@ class Plugin:
         ignored_app_ids: Optional[List[int]] = None,
         country: str = "US",
         force_refresh: bool = False,
+        collection_owned_app_ids: Optional[List[int]] = None,
     ) -> Dict[str, Any]:
         clean_kind = "developer" if str(kind or "").strip().lower() == "developer" else "franchise"
         clean_name = WHITESPACE_RE.sub(" ", str(name or "").strip())
@@ -3095,6 +3096,7 @@ class Plugin:
                 "ownedAppIds": [],
                 "totalGamesCount": 0,
                 "items": [],
+                "ownedItems": [],
                 "country": effective_country,
                 "itadConfigured": bool(itad_key),
                 "itadError": None,
@@ -3119,17 +3121,35 @@ class Plugin:
             force_refresh,
         )
 
-        owned_in_catalog = [aid for aid in catalog_app_ids if aid in owned_set]
+        owned_in_collection: List[int] = []
+        seen_owned_in_col: set[int] = set()
+        for aid in catalog_app_ids:
+            if aid in owned_set and aid not in seen_owned_in_col:
+                seen_owned_in_col.add(aid)
+                owned_in_collection.append(aid)
+        for raw in (collection_owned_app_ids or []):
+            aid = _to_int(raw)
+            if aid and aid > 0 and aid not in seen_owned_in_col:
+                seen_owned_in_col.add(aid)
+                owned_in_collection.append(aid)
+
         unowned_candidates = [
             aid for aid in catalog_app_ids if aid not in owned_set and aid not in ignored_set
         ]
 
+        all_store_ids: List[int] = []
+        seen_store_ids: set[int] = set()
+        for aid in [*unowned_candidates, *owned_in_collection]:
+            if aid not in seen_store_ids:
+                seen_store_ids.add(aid)
+                all_store_ids.append(aid)
+
         store_map = (
             {}
             if force_refresh
-            else await asyncio.to_thread(self._read_store_cache, unowned_candidates, effective_country)
+            else await asyncio.to_thread(self._read_store_cache, all_store_ids, effective_country)
         )
-        missing_store_ids = [aid for aid in unowned_candidates if aid not in store_map]
+        missing_store_ids = [aid for aid in all_store_ids if aid not in store_map]
         if missing_store_ids:
             fetched_store = await asyncio.to_thread(
                 self._fetch_store_browse_batch_sync,
@@ -3137,6 +3157,12 @@ class Plugin:
                 effective_country,
             )
             store_map.update(fetched_store)
+
+        owned_meta_map = (
+            await asyncio.to_thread(self._read_owned_meta_cache, owned_in_collection)
+            if owned_in_collection
+            else {}
+        )
 
         now_ts = time.time()
         released_unowned_ids = [
@@ -3166,8 +3192,9 @@ class Plugin:
             except Exception as exc:
                 itad_error = f"ITAD integration warning: {exc}"
 
-        hltb_cached = await asyncio.to_thread(self._read_hltb_cache_batch, released_unowned_ids)
-        mc_cached = await asyncio.to_thread(self._read_metacritic_cache_batch, released_unowned_ids)
+        all_enrich_ids = list(dict.fromkeys([*released_unowned_ids, *owned_in_collection]))
+        hltb_cached = await asyncio.to_thread(self._read_hltb_cache_batch, all_enrich_ids)
+        mc_cached = await asyncio.to_thread(self._read_metacritic_cache_batch, all_enrich_ids)
 
         items: List[Dict[str, Any]] = []
         for idx, aid in enumerate(released_unowned_ids):
@@ -3191,15 +3218,77 @@ class Plugin:
                 }
             )
 
+        owned_items: List[Dict[str, Any]] = []
+        for idx, aid in enumerate(owned_in_collection):
+            raw_store = store_map.get(aid)
+            meta_fb = owned_meta_map.get(aid)
+            if isinstance(raw_store, dict):
+                app_type = raw_store.get("appType")
+                if raw_store.get("isDlc") or (app_type is not None and app_type != 0):
+                    continue
+            store = raw_store if _store_has_real_name(raw_store, aid) else None
+            if store is None:
+                fb_name = str((meta_fb or {}).get("name") or "").strip()
+                if not fb_name or fb_name == f"App {aid}":
+                    continue
+                store = {
+                    "appId": aid,
+                    "country": effective_country,
+                    "name": fb_name,
+                    "shortDescription": "",
+                    "headerImage": str((meta_fb or {}).get("headerImage") or "")
+                    or build_steam_asset_url(None, aid),
+                    "developers": (meta_fb or {}).get("developers") or [],
+                    "publishers": [],
+                    "franchises": (meta_fb or {}).get("franchises") or [],
+                    "tags": [],
+                    "isFree": False,
+                    "priceCents": None,
+                    "originalPriceCents": None,
+                    "formattedPrice": "",
+                    "formattedOriginalPrice": None,
+                    "discountPct": 0,
+                    "discountEndDate": None,
+                    "deckCategory": 0,
+                    "controllerSupport": "unknown",
+                    "releaseDate": None,
+                    "isComingSoon": False,
+                    "isEarlyAccess": False,
+                    "releaseText": None,
+                    "reviewPercent": None,
+                    "reviewCount": 0,
+                    "reviewLabel": None,
+                    "reviewScore": None,
+                }
+            hltb_entry = None
+            if aid in hltb_cached:
+                hltb_entry, _ = hltb_cached[aid]
+            mc_entry = mc_cached.get(aid)
+            owned_items.append(
+                {
+                    **store,
+                    "wishlistOrder": idx,
+                    "priority": 0,
+                    "dateAdded": 0,
+                    "itadId": None,
+                    "itad": None,
+                    "hltb": hltb_entry,
+                    "metacriticScore": mc_entry["score"] if mc_entry else None,
+                    "metacriticUrl": mc_entry["url"] if mc_entry else None,
+                    "metacriticLoaded": bool(mc_entry and mc_entry.get("loaded")),
+                }
+            )
+
         return {
             "status": "ok",
             "collectionId": cid,
             "kind": clean_kind,
             "name": clean_name,
-            "ownedCount": len(owned_in_catalog),
-            "ownedAppIds": owned_in_catalog,
-            "totalGamesCount": len(owned_in_catalog) + len(items),
+            "ownedCount": len(owned_items),
+            "ownedAppIds": [g["appId"] for g in owned_items],
+            "totalGamesCount": len(owned_items) + len(items),
             "items": items,
+            "ownedItems": owned_items,
             "country": effective_country,
             "itadConfigured": bool(itad_key),
             "itadError": itad_error,

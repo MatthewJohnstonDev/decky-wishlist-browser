@@ -1045,6 +1045,38 @@ export function sortCollectionGames(
   return sorted;
 }
 
+export function partitionCollectionGames(
+  unownedGames: WishlistGame[],
+  ownedGames: WishlistGame[] = []
+): {
+  notOwned: WishlistGame[];
+  inFamily: WishlistGame[];
+  owned: WishlistGame[];
+} {
+  const notOwned: WishlistGame[] = [];
+  const inFamily: WishlistGame[] = [];
+  const ownedSeen = new Set<number>();
+  const owned: WishlistGame[] = [];
+
+  for (const game of ownedGames) {
+    if (!ownedSeen.has(game.appId)) {
+      ownedSeen.add(game.appId);
+      owned.push(game);
+    }
+  }
+
+  for (const game of unownedGames) {
+    if (ownedSeen.has(game.appId)) continue;
+    if ((game.familyCopies ?? 0) > 0) {
+      inFamily.push(game);
+    } else {
+      notOwned.push(game);
+    }
+  }
+
+  return { notOwned, inFamily, owned };
+}
+
 export function groupWishlistCalendar(
   games: WishlistGame[],
   nowEpochSec?: number

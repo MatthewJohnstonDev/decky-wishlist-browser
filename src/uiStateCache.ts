@@ -1,11 +1,13 @@
 import type {
   BrowserTab,
+  CalendarSubTab,
   CollectionDetailResponse,
   CollectionGameSortMode,
   CollectionKind,
   CollectionKindFilter,
   CollectionSortMode,
   CollectionSummary,
+  DiscoverSubTab,
   HotDealsSortMode,
   SortMode,
   SteamFamilyLibrary,
@@ -29,6 +31,8 @@ export const DEFAULT_FILTERS: WishlistFilters = {
 
 export interface UiStateCache {
   activeTab: BrowserTab;
+  discoverSubTab: DiscoverSubTab;
+  calendarSubTab: CalendarSubTab;
   settings: WishlistSettings | null;
   filters: WishlistFilters;
   sortMode: SortMode;
@@ -71,6 +75,8 @@ export interface UiStateCache {
 
 export const uiStateCache: UiStateCache = {
   activeTab: "wishlist",
+  discoverSubTab: "deals",
+  calendarSubTab: "upcoming",
   settings: null,
   filters: { ...DEFAULT_FILTERS },
   sortMode: "discount",
