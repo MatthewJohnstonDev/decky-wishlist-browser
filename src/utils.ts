@@ -5,6 +5,7 @@ import type {
   CollectionSortMode,
   CollectionSummary,
   DealMetrics,
+  ForYouSortMode,
   HltbData,
   HltbDisplayMode,
   LengthFilter,
@@ -512,8 +513,14 @@ export function filterHotDeals(
     const deals = computeDealMetrics(game);
 
     if (query) {
-      const haystack = `${game.name} ${game.developers.join(" ")} ${game.tags.join(" ")}`.toLowerCase();
+      const haystack = `${game.name} ${game.developers.join(" ")} ${game.tags.join(" ")} ${game.recommendationReason || ""}`.toLowerCase();
       if (!haystack.includes(query)) {
+        return false;
+      }
+    }
+
+    if (filters.onSaleOnly) {
+      if (deals.bestDiscountPct <= 0) {
         return false;
       }
     }
@@ -1184,10 +1191,58 @@ const RELEASE_DATE_TAG_LABELS: Record<ReleaseDateFilter, string> = {
   older: "Released: 1+ Year Old",
 };
 
+export function filterAndSortForYou(
+  games: WishlistGame[],
+  filters: WishlistFilters,
+  sortMode: ForYouSortMode,
+  nowEpochSec = Date.now() / 1000
+): WishlistGame[] {
+  const filtered = filterHotDeals(games, filters, nowEpochSec);
+  const sorted = [...filtered];
+  sorted.sort((a, b) => {
+    if (sortMode === "on_sale") {
+      const dA = computeDealMetrics(a).bestDiscountPct;
+      const dB = computeDealMetrics(b).bestDiscountPct;
+      const saleA = dA > 0 ? 1 : 0;
+      const saleB = dB > 0 ? 1 : 0;
+      if (saleB !== saleA) return saleB - saleA;
+      const sA = a.recommendationScore ?? 0;
+      const sB = b.recommendationScore ?? 0;
+      if (sB !== sA) return sB - sA;
+      return dB - dA;
+    }
+    if (sortMode === "discount") {
+      const dA = computeDealMetrics(a).bestDiscountPct;
+      const dB = computeDealMetrics(b).bestDiscountPct;
+      if (dB !== dA) return dB - dA;
+      return (b.recommendationScore ?? 0) - (a.recommendationScore ?? 0);
+    }
+    if (sortMode === "reviews") {
+      const rA = a.reviewPercent ?? -1;
+      const rB = b.reviewPercent ?? -1;
+      if (rB !== rA) return rB - rA;
+      if (b.reviewCount !== a.reviewCount) return b.reviewCount - a.reviewCount;
+      return (b.recommendationScore ?? 0) - (a.recommendationScore ?? 0);
+    }
+    if (sortMode === "price_asc") {
+      const pA = computeDealMetrics(a).bestPriceCents ?? Number.MAX_SAFE_INTEGER;
+      const pB = computeDealMetrics(b).bestPriceCents ?? Number.MAX_SAFE_INTEGER;
+      if (pA !== pB) return pA - pB;
+      return (b.recommendationScore ?? 0) - (a.recommendationScore ?? 0);
+    }
+    // Default: "best_match"
+    const sA = a.recommendationScore ?? 0;
+    const sB = b.recommendationScore ?? 0;
+    if (sB !== sA) return sB - sA;
+    return a.wishlistOrder - b.wishlistOrder;
+  });
+  return sorted;
+}
+
 export function getActiveFilterTags(
   filters: WishlistFilters,
   opts: {
-    mode: "wishlist" | "hot_deals";
+    mode: "wishlist" | "hot_deals" | "for_you";
     country?: string;
     includeFamilyGames?: boolean;
   }
@@ -1195,7 +1250,7 @@ export function getActiveFilterTags(
   const tags: ActiveFilterTag[] = [];
   const country = opts.country || "US";
 
-  if (opts.mode === "wishlist" && filters.onSaleOnly) {
+  if ((opts.mode === "wishlist" || opts.mode === "for_you") && filters.onSaleOnly) {
     tags.push({ key: "onSaleOnly", label: "On Sale" });
   }
   if (filters.historicalLowOnly) {
@@ -1236,7 +1291,7 @@ export function getActiveFilterTags(
 export function countActiveModalFilters(
   filters: WishlistFilters,
   opts: {
-    mode: "wishlist" | "hot_deals";
+    mode: "wishlist" | "hot_deals" | "for_you";
     includeFamilyGames?: boolean;
   }
 ): number {

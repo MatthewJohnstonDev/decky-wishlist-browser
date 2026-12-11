@@ -1,5 +1,5 @@
 import { findModule, findModuleExport, getFocusNavController, Navigation } from "@decky/ui";
-import type { SteamFamilyLibrary } from "./types";
+import type { OwnedGameSignal, SteamFamilyLibrary } from "./types";
 import {
   decodeSteamInterestStateProtobuf,
   encodeSteamAppIdProtobuf,
@@ -321,11 +321,11 @@ export function readClientExcludedAppIds(
 }
 
 /**
- * Collect Steam AppIDs personally owned by the current user (excluding Steam Family shared games,
- * non-Steam shortcuts, and non-game tools/runtimes where app_type metadata is available).
- * Ordered by playtime/recency descending so actively played games are prioritized.
+ * Collect personally owned Steam games with playtime & recency metadata
+ * (excluding Steam Family shared games, non-Steam shortcuts, and non-game tools/runtimes).
+ * Ordered by playtime/recency descending.
  */
-export function readClientOwnedAppIds(): number[] {
+export function readClientOwnedGamesWithPlaytime(): OwnedGameSignal[] {
   const currentAccountId = steamId64ToAccountId(detectCurrentSteamId());
   const ranked = new Map<number, { played: number; lastPlayed: number; minutes: number }>();
 
@@ -396,7 +396,15 @@ export function readClientOwnedAppIds(): number[] {
       if (b[1].minutes !== a[1].minutes) return b[1].minutes - a[1].minutes;
       return a[0] - b[0];
     })
-    .map(([aid]) => aid);
+    .map(([appId, info]) => ({
+      appId,
+      playtimeMinutes: info.minutes,
+      lastPlayed: info.lastPlayed,
+    }));
+}
+
+export function readClientOwnedAppIds(): number[] {
+  return readClientOwnedGamesWithPlaytime().map((g) => g.appId);
 }
 
 /**

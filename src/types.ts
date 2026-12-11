@@ -122,6 +122,9 @@ export interface WishlistGame {
   metacriticUrl: string | null;
   metacriticLoaded?: boolean;
   familyCopies?: number;
+  recommendationScore?: number;
+  recommendationReason?: string;
+  recommendationSource?: RecommendationSource;
 }
 
 export interface WishlistResponse {
@@ -202,11 +205,41 @@ export interface DiagnosticsResponse {
 
 export type BrowserTab = "wishlist" | "hot_deals" | "calendar";
 
-export type DiscoverSubTab = "deals" | "collections";
+export type DiscoverSubTab = "deals" | "for_you";
 
 export type CalendarSubTab = "upcoming" | "recent";
 
 export type HotDealsSortMode = "hot" | "popular" | "waitlisted";
+
+export type ForYouSortMode = "best_match" | "on_sale" | "discount" | "reviews" | "price_asc";
+
+export type RecommendationSource = "franchise" | "developer" | "similar" | "genre";
+
+export interface OwnedGameSignal {
+  appId: number;
+  playtimeMinutes: number;
+  lastPlayed: number;
+}
+
+export interface RecommendationsProfileSummary {
+  ownedCount: number;
+  playedCount: number;
+  anchorCount: number;
+  franchiseCount: number;
+  developerCount: number;
+}
+
+export interface RecommendationsResponse {
+  status: "ok" | "empty" | "error";
+  items: WishlistGame[];
+  profileSummary: RecommendationsProfileSummary;
+  excludedCount: number;
+  country: string;
+  itadConfigured: boolean;
+  itadError: string | null;
+  fetchedAt: number;
+  message: string | null;
+}
 
 export type CollectionKind = "franchise" | "developer";
 

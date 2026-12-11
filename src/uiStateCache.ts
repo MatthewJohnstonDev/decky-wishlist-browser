@@ -1,14 +1,10 @@
 import type {
   BrowserTab,
   CalendarSubTab,
-  CollectionDetailResponse,
-  CollectionGameSortMode,
-  CollectionKind,
-  CollectionKindFilter,
-  CollectionSortMode,
-  CollectionSummary,
   DiscoverSubTab,
+  ForYouSortMode,
   HotDealsSortMode,
+  RecommendationsProfileSummary,
   SortMode,
   SteamFamilyLibrary,
   WishlistFilters,
@@ -41,9 +37,10 @@ export interface UiStateCache {
   scrollTop: number;
   recentScrollTop: number;
   calendarScrollTop: number;
-  collectionsScrollTop: number;
   hotDealsScrollTop: number;
   hotDealsLastAppId: number | null;
+  forYouScrollTop: number;
+  forYouLastAppId: number | null;
   games: WishlistGame[];
   country: string;
   itadConfigured: boolean;
@@ -60,17 +57,14 @@ export interface UiStateCache {
   hotDealsRequestKey: string | null;
   hotDealsIncludeFamily: boolean;
   familyLibrary: SteamFamilyLibrary | null;
-  collectionsItems: CollectionSummary[];
-  collectionsOwnedCount: number;
-  collectionsFetchedAt: number;
-  collectionsRequestKey: string | null;
-  collectionsKindFilter: CollectionKindFilter;
-  collectionsSort: CollectionSortMode;
-  collectionsSearchQuery: string;
-  collectionsOnlyWithMissing: boolean;
-  selectedCollection: { id: string; kind: CollectionKind; name: string } | null;
-  collectionGameSort: CollectionGameSortMode;
-  collectionDetailCache: Record<string, CollectionDetailResponse>;
+  forYouSort: ForYouSortMode;
+  forYouFilters: WishlistFilters;
+  forYouIncludeFamily: boolean;
+  forYouItems: WishlistGame[];
+  forYouExcludedCount: number;
+  forYouProfile: RecommendationsProfileSummary | null;
+  forYouFetchedAt: number;
+  forYouRequestKey: string | null;
 }
 
 export const uiStateCache: UiStateCache = {
@@ -85,9 +79,10 @@ export const uiStateCache: UiStateCache = {
   scrollTop: 0,
   recentScrollTop: 0,
   calendarScrollTop: 0,
-  collectionsScrollTop: 0,
   hotDealsScrollTop: 0,
   hotDealsLastAppId: null,
+  forYouScrollTop: 0,
+  forYouLastAppId: null,
   games: [],
   country: "US",
   itadConfigured: false,
@@ -104,17 +99,14 @@ export const uiStateCache: UiStateCache = {
   hotDealsRequestKey: null,
   hotDealsIncludeFamily: false,
   familyLibrary: null,
-  collectionsItems: [],
-  collectionsOwnedCount: 0,
-  collectionsFetchedAt: 0,
-  collectionsRequestKey: null,
-  collectionsKindFilter: "franchise",
-  collectionsSort: "owned_desc",
-  collectionsSearchQuery: "",
-  collectionsOnlyWithMissing: false,
-  selectedCollection: null,
-  collectionGameSort: "discount",
-  collectionDetailCache: {},
+  forYouSort: "best_match",
+  forYouFilters: { ...DEFAULT_FILTERS },
+  forYouIncludeFamily: false,
+  forYouItems: [],
+  forYouExcludedCount: 0,
+  forYouProfile: null,
+  forYouFetchedAt: 0,
+  forYouRequestKey: null,
 };
 
 export function getWishlistRequestKey(

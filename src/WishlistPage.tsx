@@ -14,25 +14,20 @@ import {
   FaArrowLeft,
   FaCalendarAlt,
   FaClock,
-  FaCode,
   FaCompass,
   FaFilter,
   FaFire,
   FaHeart,
-  FaLayerGroup,
+  FaMagic,
   FaSearch,
   FaSteam,
   FaSync,
   FaTimes,
   FaUsers,
 } from "react-icons/fa";
-import {
-  COLLECTION_SORT_OPTIONS,
-  CollectionsTab,
-  type CollectionsTabSummary,
-} from "./CollectionsTab";
 import { DeckCompatBadge } from "./DeckCompatIcon";
 import { FiltersModal } from "./FiltersModal";
+import { FOR_YOU_SORT_OPTIONS, ForYouTab, type ForYouSummary } from "./ForYouTab";
 import { GameDetailModal } from "./GameDetailModal";
 import { HOT_DEALS_SORT_OPTIONS, HotDealsTab, type HotDealsSummary } from "./HotDealsTab";
 import { ItadIcon } from "./ItadIcon";
@@ -53,11 +48,8 @@ import {
 import type {
   BrowserTab,
   CalendarSubTab,
-  CollectionGameSortMode,
-  CollectionKind,
-  CollectionKindFilter,
-  CollectionSortMode,
   DiscoverSubTab,
+  ForYouSortMode,
   HltbData,
   HotDealsSortMode,
   SortMode,
@@ -298,36 +290,7 @@ export const WishlistPage: React.FC = () => {
   const [sortMode, setSortMode] = useState<SortMode>(() => uiStateCache.sortMode);
   const [visibleLimit, setVisibleLimit] = useState(() => uiStateCache.visibleLimit);
   const [hotDealsRefreshNonce, setHotDealsRefreshNonce] = useState(0);
-  const [collectionsRefreshNonce, setCollectionsRefreshNonce] = useState(0);
-  const [collectionsKindFilter, setCollectionsKindFilter] = useState<CollectionKindFilter>(
-    () => uiStateCache.collectionsKindFilter
-  );
-  const [collectionsSort, setCollectionsSort] = useState<CollectionSortMode>(
-    () => uiStateCache.collectionsSort
-  );
-  const [collectionsSearchQuery, setCollectionsSearchQuery] = useState<string>(
-    () => uiStateCache.collectionsSearchQuery
-  );
-  const [collectionsOnlyWithMissing, setCollectionsOnlyWithMissing] = useState<boolean>(
-    () => uiStateCache.collectionsOnlyWithMissing
-  );
-  const [selectedCollection, setSelectedCollection] = useState<{
-    id: string;
-    kind: CollectionKind;
-    name: string;
-  } | null>(() => uiStateCache.selectedCollection);
-  const [collectionGameSort, setCollectionGameSort] = useState<CollectionGameSortMode>(
-    () => uiStateCache.collectionGameSort
-  );
-  const [collectionsSummary, setCollectionsSummary] = useState<CollectionsTabSummary>(() => ({
-    totalCollections: uiStateCache.collectionsItems.length,
-    franchiseCount: uiStateCache.collectionsItems.filter((c) => c.kind === "franchise").length,
-    developerCount: uiStateCache.collectionsItems.filter((c) => c.kind === "developer").length,
-    ownedCount: uiStateCache.collectionsOwnedCount,
-    loading: uiStateCache.collectionsItems.length === 0,
-    selectedName: uiStateCache.selectedCollection?.name ?? null,
-    selectedMissingCount: 0,
-  }));
+  const [forYouRefreshNonce, setForYouRefreshNonce] = useState(0);
   const [familyLibrary, setFamilyLibrary] = useState<SteamFamilyLibrary>(
     () => uiStateCache.familyLibrary ?? readClientFamilyLibrary()
   );
@@ -354,17 +317,34 @@ export const WishlistPage: React.FC = () => {
   }));
   const hotDealsUnexcludedRef = useRef<WishlistGame[]>([]);
 
+  const [forYouSort, setForYouSort] = useState<ForYouSortMode>(() =>
+    FOR_YOU_SORT_OPTIONS.some((opt) => opt.data === uiStateCache.forYouSort)
+      ? uiStateCache.forYouSort
+      : "best_match"
+  );
+  const [forYouFilters, setForYouFilters] = useState<WishlistFilters>(() => ({
+    ...uiStateCache.forYouFilters,
+  }));
+  const [forYouIncludeFamily, setForYouIncludeFamily] = useState<boolean>(
+    () => uiStateCache.forYouIncludeFamily
+  );
+  const [forYouSummary, setForYouSummary] = useState<ForYouSummary>(() => ({
+    visibleCount: uiStateCache.forYouItems.length,
+    loadedCount: uiStateCache.forYouItems.length,
+    excludedCount: uiStateCache.forYouExcludedCount,
+    mcLoadedCount: 0,
+    loading: uiStateCache.forYouItems.length === 0,
+    profile: uiStateCache.forYouProfile,
+  }));
+  const forYouUnexcludedRef = useRef<WishlistGame[]>([]);
+
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const initialScrollTopRef = useRef(
     uiStateCache.activeTab === "calendar"
       ? uiStateCache.calendarSubTab === "recent"
         ? uiStateCache.recentScrollTop
         : uiStateCache.calendarScrollTop
-      : uiStateCache.activeTab === "hot_deals" && uiStateCache.discoverSubTab === "collections"
-        ? uiStateCache.selectedCollection
-          ? 0
-          : uiStateCache.collectionsScrollTop
-        : uiStateCache.scrollTop
+      : uiStateCache.scrollTop
   );
   const cardElementRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const cardNavRefs = useRef<Map<number, any>>(new Map());
@@ -517,28 +497,16 @@ export const WishlistPage: React.FC = () => {
   }, [hotDealsIncludeFamily]);
 
   useEffect(() => {
-    uiStateCache.collectionsKindFilter = collectionsKindFilter;
-  }, [collectionsKindFilter]);
+    uiStateCache.forYouSort = forYouSort;
+  }, [forYouSort]);
 
   useEffect(() => {
-    uiStateCache.collectionsSort = collectionsSort;
-  }, [collectionsSort]);
+    uiStateCache.forYouFilters = forYouFilters;
+  }, [forYouFilters]);
 
   useEffect(() => {
-    uiStateCache.collectionsSearchQuery = collectionsSearchQuery;
-  }, [collectionsSearchQuery]);
-
-  useEffect(() => {
-    uiStateCache.collectionsOnlyWithMissing = collectionsOnlyWithMissing;
-  }, [collectionsOnlyWithMissing]);
-
-  useEffect(() => {
-    uiStateCache.selectedCollection = selectedCollection;
-  }, [selectedCollection]);
-
-  useEffect(() => {
-    uiStateCache.collectionGameSort = collectionGameSort;
-  }, [collectionGameSort]);
+    uiStateCache.forYouIncludeFamily = forYouIncludeFamily;
+  }, [forYouIncludeFamily]);
 
   useEffect(() => {
     if (games.length > 0) {
@@ -547,7 +515,7 @@ export const WishlistPage: React.FC = () => {
   }, [games]);
 
   useEffect(() => {
-    if (activeTab === "hot_deals" && discoverSubTab === "deals") return;
+    if (activeTab === "hot_deals") return;
     if (loading || initialScrollTopRef.current <= 0) return;
     const savedTop = initialScrollTopRef.current;
     const frame = window.requestAnimationFrame(() => {
@@ -557,7 +525,7 @@ export const WishlistPage: React.FC = () => {
       }
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [loading, activeTab, discoverSubTab]);
+  }, [loading, activeTab]);
 
   // Reset pagination only when filters or sort change after mount
   const prevFilterSortKeyRef = useRef(JSON.stringify({ filters, sortMode }));
@@ -915,12 +883,12 @@ export const WishlistPage: React.FC = () => {
   ]);
 
   const handleOpenSearch = () => {
-    if (activeTab === "hot_deals" && discoverSubTab === "collections") {
+    if (activeTab === "hot_deals" && discoverSubTab === "for_you") {
       showModal(
         <SearchModal
-          initialQuery={collectionsSearchQuery}
-          title="Search Collections"
-          onApply={(q) => setCollectionsSearchQuery(q)}
+          initialQuery={forYouFilters.searchQuery}
+          title="Search For You"
+          onApply={(q) => setForYouFilters((prev) => ({ ...prev, searchQuery: q }))}
         />
       );
       return;
@@ -944,6 +912,32 @@ export const WishlistPage: React.FC = () => {
   };
 
   const handleOpenFilters = () => {
+    if (activeTab === "hot_deals" && discoverSubTab === "for_you") {
+      showModal(
+        <FiltersModal
+          mode="for_you"
+          initialFilters={forYouFilters}
+          country={country}
+          itadConfigured={itadConfigured}
+          showFamilyOption={familyLibrary.inFamily || forYouIncludeFamily}
+          initialIncludeFamilyGames={forYouIncludeFamily}
+          gamesForCount={forYouUnexcludedRef.current}
+          nowEpochSec={nowEpochSec}
+          onApply={(nextFilters, nextIncludeFamily) => {
+            if (
+              typeof nextIncludeFamily === "boolean" &&
+              nextIncludeFamily !== forYouIncludeFamily
+            ) {
+              uiStateCache.forYouScrollTop = 0;
+              uiStateCache.forYouLastAppId = null;
+              setForYouIncludeFamily(nextIncludeFamily);
+            }
+            setForYouFilters(nextFilters);
+          }}
+        />
+      );
+      return;
+    }
     if (activeTab === "hot_deals") {
       showModal(
         <FiltersModal
@@ -1118,6 +1112,26 @@ export const WishlistPage: React.FC = () => {
   const hasActiveHotDealsFilters =
     hotDealsActiveModalCount > 0 || hotDealsFilters.searchQuery.trim().length > 0;
 
+  const forYouActiveModalCount = useMemo(
+    () =>
+      countActiveModalFilters(forYouFilters, {
+        mode: "for_you",
+        includeFamilyGames: forYouIncludeFamily,
+      }),
+    [forYouFilters, forYouIncludeFamily]
+  );
+  const forYouActiveTags = useMemo(
+    () =>
+      getActiveFilterTags(forYouFilters, {
+        mode: "for_you",
+        country,
+        includeFamilyGames: forYouIncludeFamily,
+      }),
+    [forYouFilters, country, forYouIncludeFamily]
+  );
+  const hasActiveForYouFilters =
+    forYouActiveModalCount > 0 || forYouFilters.searchQuery.trim().length > 0;
+
   const resetFilters = () => {
     uiStateCache.scrollTop = 0;
     setFilters(createResetFilters());
@@ -1130,7 +1144,24 @@ export const WishlistPage: React.FC = () => {
     setHotDealsFilters(createResetFilters());
   }, []);
 
+  const resetForYouFilters = useCallback(() => {
+    uiStateCache.forYouScrollTop = 0;
+    uiStateCache.forYouLastAppId = null;
+    setForYouIncludeFamily(false);
+    setForYouFilters(createResetFilters());
+  }, []);
+
   const handleRemoveFilterTag = (key: ActiveFilterKey) => {
+    if (activeTab === "hot_deals" && discoverSubTab === "for_you") {
+      if (key === "includeFamilyGames") {
+        uiStateCache.forYouScrollTop = 0;
+        uiStateCache.forYouLastAppId = null;
+        setForYouIncludeFamily(false);
+      } else {
+        setForYouFilters((prev) => clearSingleFilter(prev, key));
+      }
+      return;
+    }
     if (activeTab === "hot_deals") {
       if (key === "includeFamilyGames") {
         uiStateCache.hotDealsScrollTop = 0;
@@ -1144,14 +1175,27 @@ export const WishlistPage: React.FC = () => {
     setFilters((prev) => clearSingleFilter(prev, key));
   };
 
-  const currentSearchQuery =
-    activeTab === "hot_deals" ? hotDealsFilters.searchQuery.trim() : filters.searchQuery.trim();
-  const currentModalFilterCount =
-    activeTab === "hot_deals" ? hotDealsActiveModalCount : wishlistActiveModalCount;
-  const currentActiveTags =
-    activeTab === "hot_deals" ? hotDealsActiveTags : wishlistActiveTags;
-  const currentHasAnyFilters =
-    activeTab === "hot_deals" ? hasActiveHotDealsFilters : hasActiveFilters;
+  const isForYouActive = activeTab === "hot_deals" && discoverSubTab === "for_you";
+  const currentSearchQuery = isForYouActive
+    ? forYouFilters.searchQuery.trim()
+    : activeTab === "hot_deals"
+      ? hotDealsFilters.searchQuery.trim()
+      : filters.searchQuery.trim();
+  const currentModalFilterCount = isForYouActive
+    ? forYouActiveModalCount
+    : activeTab === "hot_deals"
+      ? hotDealsActiveModalCount
+      : wishlistActiveModalCount;
+  const currentActiveTags = isForYouActive
+    ? forYouActiveTags
+    : activeTab === "hot_deals"
+      ? hotDealsActiveTags
+      : wishlistActiveTags;
+  const currentHasAnyFilters = isForYouActive
+    ? hasActiveForYouFilters
+    : activeTab === "hot_deals"
+      ? hasActiveHotDealsFilters
+      : hasActiveFilters;
 
   return (
     <div
@@ -1187,10 +1231,8 @@ export const WishlistPage: React.FC = () => {
         onScroll={(e) => {
           const top = (e.currentTarget as HTMLDivElement).scrollTop;
           if (activeTab === "hot_deals") {
-            if (discoverSubTab === "collections") {
-              if (!selectedCollection) {
-                uiStateCache.collectionsScrollTop = top;
-              }
+            if (discoverSubTab === "for_you") {
+              uiStateCache.forYouScrollTop = top;
             } else {
               uiStateCache.hotDealsScrollTop = top;
             }
@@ -1257,8 +1299,8 @@ export const WishlistPage: React.FC = () => {
             </span>
           </div>
 
-          {activeTab === "hot_deals" && discoverSubTab === "collections" ? (
-            !collectionsSummary.loading && (
+          {isForYouActive ? (
+            !forYouSummary.loading && (
               <span
                 style={{
                   fontSize: "12px",
@@ -1268,9 +1310,17 @@ export const WishlistPage: React.FC = () => {
                   borderRadius: "999px",
                 }}
               >
-                {collectionsSummary.selectedName
-                  ? `${collectionsSummary.selectedName} · ${collectionsSummary.selectedMissingCount} missing · ${country}`
-                  : `${collectionsSummary.franchiseCount} franchises · ${collectionsSummary.developerCount} developers · ${collectionsSummary.ownedCount} owned · ${country}`}
+                {hasActiveForYouFilters
+                  ? `${forYouSummary.visibleCount} of ${forYouSummary.loadedCount} picks`
+                  : `${forYouSummary.loadedCount} picks`}
+                {forYouSummary.profile?.ownedCount
+                  ? ` · based on ${forYouSummary.profile.ownedCount} owned games`
+                  : ""}
+                {` · ${country}`}
+                {forYouFilters.minMetacritic > 0 &&
+                forYouSummary.mcLoadedCount < forYouSummary.loadedCount
+                  ? ` · Scanning MC ${forYouSummary.mcLoadedCount}/${forYouSummary.loadedCount}`
+                  : ""}
               </span>
             )
           ) : activeTab === "hot_deals" ? (
@@ -1325,8 +1375,8 @@ export const WishlistPage: React.FC = () => {
         <DialogButton
           onClick={() => {
             if (activeTab === "hot_deals") {
-              if (discoverSubTab === "collections") {
-                setCollectionsRefreshNonce((n) => n + 1);
+              if (discoverSubTab === "for_you") {
+                setForYouRefreshNonce((n) => n + 1);
               } else {
                 setHotDealsRefreshNonce((n) => n + 1);
               }
@@ -1392,8 +1442,7 @@ export const WishlistPage: React.FC = () => {
           </Focusable>
         </div>
 
-        {(activeTab === "wishlist" ||
-          (activeTab === "hot_deals" && discoverSubTab === "deals")) && (
+        {(activeTab === "wishlist" || activeTab === "hot_deals") && (
           <div className="dwb-tab-group">
             <Focusable
               className={`dwb-chip ${currentSearchQuery ? "dwb-chip-active" : ""}`}
@@ -1428,7 +1477,18 @@ export const WishlistPage: React.FC = () => {
             </Focusable>
 
             <div className="dwb-sort-dropdown">
-              {activeTab === "hot_deals" ? (
+              {isForYouActive ? (
+                <Dropdown
+                  key="for-you-sort"
+                  rgOptions={FOR_YOU_SORT_OPTIONS}
+                  selectedOption={forYouSort}
+                  onChange={(opt) => {
+                    if (opt?.data) {
+                      setForYouSort(opt.data as ForYouSortMode);
+                    }
+                  }}
+                />
+              ) : activeTab === "hot_deals" ? (
                 <Dropdown
                   key="hot-deals-sort"
                   rgOptions={HOT_DEALS_SORT_OPTIONS}
@@ -1457,67 +1517,16 @@ export const WishlistPage: React.FC = () => {
             </div>
           </div>
         )}
-
-        {activeTab === "hot_deals" &&
-          discoverSubTab === "collections" &&
-          selectedCollection === null && (
-            <div className="dwb-tab-group">
-              <Focusable
-                className={`dwb-chip ${collectionsSearchQuery.trim() ? "dwb-chip-active" : ""}`}
-                focusClassName="dwb-focused"
-                onActivate={handleOpenSearch}
-                onClick={handleOpenSearch}
-                style={{ maxWidth: "120px" }}
-              >
-                <FaSearch size={11} style={{ flexShrink: 0 }} />
-                <span
-                  style={{
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {collectionsSearchQuery.trim() ? `"${collectionsSearchQuery.trim()}"` : "Search"}
-                </span>
-              </Focusable>
-
-              {collectionsSearchQuery.trim() && (
-                <Focusable
-                  className="dwb-chip"
-                  focusClassName="dwb-focused"
-                  onActivate={() => setCollectionsSearchQuery("")}
-                  onClick={() => setCollectionsSearchQuery("")}
-                  title="Clear search"
-                >
-                  <FaTimes size={10} />
-                </Focusable>
-              )}
-
-              <div className="dwb-sort-dropdown">
-                <Dropdown
-                  key="collections-sort"
-                  rgOptions={COLLECTION_SORT_OPTIONS}
-                  selectedOption={collectionsSort}
-                  onChange={(opt) => {
-                    if (opt?.data) {
-                      setCollectionsSort(opt.data as CollectionSortMode);
-                    }
-                  }}
-                />
-              </div>
-            </div>
-          )}
       </Focusable>
 
-      {/* Sub-Tab Strip for Discover (Deals / Collections) and Release Calendar (Upcoming / Recent) */}
+      {/* Sub-Tab Strip for Discover (Deals / For You) and Release Calendar (Upcoming / Recent) */}
       {activeTab === "hot_deals" && (
         <Focusable
           className="dwb-subtab-bar"
           flow-children="row"
           navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
           style={{
-            marginBottom:
-              discoverSubTab === "deals" && hasActiveHotDealsFilters ? "10px" : "14px",
+            marginBottom: currentHasAnyFilters ? "10px" : "14px",
           }}
         >
           <div className="dwb-tab-group">
@@ -1531,54 +1540,14 @@ export const WishlistPage: React.FC = () => {
             </Focusable>
 
             <Focusable
-              className={`dwb-chip ${discoverSubTab === "collections" ? "dwb-chip-active" : ""}`}
+              className={`dwb-chip ${discoverSubTab === "for_you" ? "dwb-chip-active" : ""}`}
               focusClassName="dwb-focused"
-              onActivate={() => setDiscoverSubTab("collections")}
-              onClick={() => setDiscoverSubTab("collections")}
+              onActivate={() => setDiscoverSubTab("for_you")}
+              onClick={() => setDiscoverSubTab("for_you")}
             >
-              <FaLayerGroup size={10} /> Collections
+              <FaMagic size={10} /> For You
             </Focusable>
           </div>
-
-          {discoverSubTab === "collections" && selectedCollection === null && (
-            <div className="dwb-tab-group">
-              <Focusable
-                className={`dwb-chip ${collectionsKindFilter === "franchise" ? "dwb-chip-active" : ""}`}
-                focusClassName="dwb-focused"
-                onActivate={() => setCollectionsKindFilter("franchise")}
-                onClick={() => setCollectionsKindFilter("franchise")}
-              >
-                <FaLayerGroup size={10} /> Franchises ({collectionsSummary.franchiseCount})
-              </Focusable>
-
-              <Focusable
-                className={`dwb-chip ${collectionsKindFilter === "developer" ? "dwb-chip-active" : ""}`}
-                focusClassName="dwb-focused"
-                onActivate={() => setCollectionsKindFilter("developer")}
-                onClick={() => setCollectionsKindFilter("developer")}
-              >
-                <FaCode size={10} /> Developers ({collectionsSummary.developerCount})
-              </Focusable>
-
-              <Focusable
-                className={`dwb-chip ${collectionsKindFilter === "all" ? "dwb-chip-active" : ""}`}
-                focusClassName="dwb-focused"
-                onActivate={() => setCollectionsKindFilter("all")}
-                onClick={() => setCollectionsKindFilter("all")}
-              >
-                All ({collectionsSummary.totalCollections})
-              </Focusable>
-
-              <Focusable
-                className={`dwb-chip ${collectionsOnlyWithMissing ? "dwb-chip-active" : ""}`}
-                focusClassName="dwb-focused"
-                onActivate={() => setCollectionsOnlyWithMissing((v) => !v)}
-                onClick={() => setCollectionsOnlyWithMissing((v) => !v)}
-              >
-                Hide Completed
-              </Focusable>
-            </div>
-          )}
         </Focusable>
       )}
 
@@ -1612,9 +1581,7 @@ export const WishlistPage: React.FC = () => {
       )}
 
       {/* Slim Active Filters Strip (only visible when at least one filter or search is active) */}
-      {(activeTab === "wishlist" ||
-        (activeTab === "hot_deals" && discoverSubTab === "deals")) &&
-        currentHasAnyFilters && (
+      {(activeTab === "wishlist" || activeTab === "hot_deals") && currentHasAnyFilters && (
         <Focusable
           flow-children="row"
           navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
@@ -1641,14 +1608,18 @@ export const WishlistPage: React.FC = () => {
                 className="dwb-active-tag"
                 focusClassName="dwb-focused"
                 onActivate={() =>
-                  activeTab === "hot_deals"
-                    ? setHotDealsFilters((prev) => ({ ...prev, searchQuery: "" }))
-                    : setFilters((prev) => ({ ...prev, searchQuery: "" }))
+                  isForYouActive
+                    ? setForYouFilters((prev) => ({ ...prev, searchQuery: "" }))
+                    : activeTab === "hot_deals"
+                      ? setHotDealsFilters((prev) => ({ ...prev, searchQuery: "" }))
+                      : setFilters((prev) => ({ ...prev, searchQuery: "" }))
                 }
                 onClick={() =>
-                  activeTab === "hot_deals"
-                    ? setHotDealsFilters((prev) => ({ ...prev, searchQuery: "" }))
-                    : setFilters((prev) => ({ ...prev, searchQuery: "" }))
+                  isForYouActive
+                    ? setForYouFilters((prev) => ({ ...prev, searchQuery: "" }))
+                    : activeTab === "hot_deals"
+                      ? setHotDealsFilters((prev) => ({ ...prev, searchQuery: "" }))
+                      : setFilters((prev) => ({ ...prev, searchQuery: "" }))
                 }
               >
                 <span>&ldquo;{currentSearchQuery}&rdquo;</span>
@@ -1672,14 +1643,32 @@ export const WishlistPage: React.FC = () => {
             <Focusable
               className="dwb-active-tag dwb-active-tag-clear"
               focusClassName="dwb-focused"
-              onActivate={activeTab === "hot_deals" ? resetHotDealsFilters : resetFilters}
-              onClick={activeTab === "hot_deals" ? resetHotDealsFilters : resetFilters}
+              onActivate={
+                isForYouActive
+                  ? resetForYouFilters
+                  : activeTab === "hot_deals"
+                    ? resetHotDealsFilters
+                    : resetFilters
+              }
+              onClick={
+                isForYouActive
+                  ? resetForYouFilters
+                  : activeTab === "hot_deals"
+                    ? resetHotDealsFilters
+                    : resetFilters
+              }
             >
               Clear All
             </Focusable>
           </div>
 
-          {activeTab === "hot_deals" ? (
+          {isForYouActive ? (
+            !forYouSummary.loading && (
+              <span style={{ fontSize: "11.5px", color: "#9eb4c8", whiteSpace: "nowrap" }}>
+                Showing {forYouSummary.visibleCount} of {forYouSummary.loadedCount}
+              </span>
+            )
+          ) : activeTab === "hot_deals" ? (
             !hotDealsSummary.loading &&
             !hotDealsSummary.needsItadKey && (
               <span style={{ fontSize: "11.5px", color: "#9eb4c8", whiteSpace: "nowrap" }}>
@@ -1697,31 +1686,25 @@ export const WishlistPage: React.FC = () => {
       )}
 
       {activeTab === "hot_deals" ? (
-        discoverSubTab === "collections" ? (
-          <CollectionsTab
+        discoverSubTab === "for_you" ? (
+          <ForYouTab
             wishlistAppIds={wishlistAppIds}
             familyLibrary={familyLibrary}
             country={country}
             settings={settings}
             hltbDisplay={settings.hltbDisplay}
             cardsPerRow={settings.cardsPerRow}
-            refreshNonce={collectionsRefreshNonce}
-            kindFilter={collectionsKindFilter}
-            onKindFilterChange={setCollectionsKindFilter}
-            sortMode={collectionsSort}
-            searchQuery={collectionsSearchQuery}
-            onlyWithMissing={collectionsOnlyWithMissing}
-            onOnlyWithMissingChange={setCollectionsOnlyWithMissing}
-            selectedCollection={selectedCollection}
-            onSelectCollection={setSelectedCollection}
-            gameSortMode={collectionGameSort}
-            onGameSortModeChange={setCollectionGameSort}
-            onSummaryChange={setCollectionsSummary}
+            refreshNonce={forYouRefreshNonce}
+            sortMode={forYouSort}
+            filters={forYouFilters}
+            includeFamilyGames={forYouIncludeFamily}
+            hasActiveFilters={hasActiveForYouFilters}
+            onResetFilters={resetForYouFilters}
+            unexcludedItemsRef={forYouUnexcludedRef}
+            onSummaryChange={setForYouSummary}
             scrollContainerRef={scrollContainerRef}
             onOpenDetails={handleOpenDetails}
             onGameWishlisted={handleGameWishlistedFromHotDeals}
-            onRequestRemoveFromWishlist={handleRequestRemoveFromWishlist}
-            hideFilterBar
           />
         ) : (
           <HotDealsTab

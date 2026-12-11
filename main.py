@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import difflib
 import html
 import http.server
 import json
+import math
 import re
 import secrets
 import socket
@@ -31,8 +33,52 @@ METACRITIC_CACHE_TTL_SECONDS = 14 * 24 * 3600  # 14 days
 METACRITIC_MISS_TTL_SECONDS = 7 * 24 * 3600    # 7 days
 OWNED_META_TTL_SECONDS = 30 * 24 * 3600        # 30 days
 COLLECTION_CATALOG_TTL_SECONDS = 6 * 3600      # 6 hours
+MORE_LIKE_CACHE_TTL_SECONDS = 24 * 3600        # 24 hours
 MAX_OWNED_SCAN_PER_CALL = 800
 OWNED_SCAN_BATCH_SIZE = 80
+RECOMMENDATIONS_MAX_CANDIDATES = 140
+RECOMMENDATIONS_MAX_RESULTS = 80
+GENERIC_STEAM_TAG_IDS = frozenset(
+    {
+        4182,  # Singleplayer
+        3859,  # Multiplayer
+        492,   # Indie
+        19,    # Action
+        21,    # Adventure
+        597,   # Casual
+        599,   # Simulation
+        9,     # Strategy
+        122,   # RPG
+        4191,  # 3D
+        3871,  # 2D
+        4166,  # Atmospheric
+        1742,  # Story Rich
+        7481,  # Controller
+        1756,  # Great Soundtrack
+        493,   # Early Access
+        113,   # Free to Play
+        4106,  # Action-Adventure
+        3834,  # Exploration
+        4305,  # Colorful
+        4726,  # Cute
+        1684,  # Fantasy
+        3942,  # Sci-fi
+        4136,  # Funny
+        1719,  # Comedy
+        4175,  # Realistic
+        4085,  # Anime
+        7208,  # Female Protagonist
+        3964,  # Pixel Graphics
+        4004,  # Retro
+        3839,  # First-Person
+        1697,  # Third Person
+        4026,  # Difficult
+        6730,  # PvE
+        1775,  # PvP
+        1685,  # Co-op
+        3843,  # Online Co-Op
+    }
+)
 HLTB_CONFIG_TTL_SECONDS = 3600             # 1 hour
 HLTB_TOKEN_TTL_SECONDS = 600               # 10 minutes
 RATE_LIMIT_COOLDOWN_SECONDS = 120          # 2 minutes
@@ -645,10 +691,15 @@ def parse_store_browse_item(item: Dict[str, Any], country: str) -> Dict[str, Any
     ][:3]
 
     tags: List[str] = []
-    for tag in (item.get("tags") or [])[:5]:
-        if isinstance(tag, dict) and tag.get("name"):
-            tags.append(str(tag["name"]).strip())
-        elif isinstance(tag, str) and tag.strip():
+    tag_ids: List[int] = []
+    for tag in (item.get("tags") or [])[:10]:
+        if isinstance(tag, dict):
+            if tag.get("name") and len(tags) < 5:
+                tags.append(str(tag["name"]).strip())
+            tid = _to_int(tag.get("tagid"))
+            if tid and tid > 0 and tid not in tag_ids:
+                tag_ids.append(tid)
+        elif isinstance(tag, str) and tag.strip() and len(tags) < 5:
             tags.append(tag.strip())
 
     is_free = bool(item.get("is_free", False))
@@ -755,6 +806,7 @@ def parse_store_browse_item(item: Dict[str, Any], country: str) -> Dict[str, Any
         "publishers": publishers,
         "franchises": franchises,
         "tags": tags,
+        "tagIds": tag_ids,
         "isFree": is_free,
         "priceCents": price_cents,
         "originalPriceCents": original_cents,
@@ -1335,6 +1387,279 @@ def build_collections_from_owned_meta(
     return collections
 
 
+def compute_owned_game_weight(
+    playtime_minutes: int,
+    last_played: int = 0,
+    now_ts: Optional[float] = None,
+) -> float:
+    """Compute a taste-profile weight for an owned game based on playtime and recency."""
+    now = time.time() if now_ts is None else float(now_ts)
+    mins = max(0, _to_int(playtime_minutes, 0) or 0)
+    hours = mins / 60.0
+    if hours <= 0:
+        weight = 0.2
+    else:
+        weight = 0.5 + math.log1p(hours) * 1.6
+
+    lp = _to_int(last_played, 0) or 0
+    if lp > 0 and now >= lp:
+        age_days = (now - lp) / 86400.0
+        if age_days <= 30:
+            weight += 1.5
+        elif age_days <= 180:
+            weight += 0.75
+
+    return round(weight, 3)
+
+
+def build_taste_profile(
+    owned_signals: List[Dict[str, Any]],
+    meta_map: Dict[int, Dict[str, Any]],
+    now_ts: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Derive playtime-weighted anchor games, franchises, developers, and specific tag weights."""
+    now = time.time() if now_ts is None else float(now_ts)
+
+    all_known_companies: List[str] = []
+    seen_companies: set[str] = set()
+    for meta in meta_map.values():
+        if not isinstance(meta, dict):
+            continue
+        for field in ("publishers", "developers"):
+            for comp in (meta.get(field) or []):
+                c_str = str(comp or "").strip()
+                if c_str and c_str.lower() not in seen_companies:
+                    seen_companies.add(c_str.lower())
+                    all_known_companies.append(c_str)
+
+    weighted_games: List[Dict[str, Any]] = []
+    franchise_buckets: Dict[str, Dict[str, Any]] = {}
+    developer_buckets: Dict[str, Dict[str, Any]] = {}
+    tag_weights_raw: Dict[int, float] = {}
+    played_count = 0
+
+    for sig in owned_signals:
+        aid = _to_int(sig.get("appId"))
+        if not aid or aid <= 0:
+            continue
+        meta = meta_map.get(aid)
+        if not isinstance(meta, dict):
+            continue
+        app_type = meta.get("appType")
+        if meta.get("isDlc") or (app_type is not None and app_type != 0):
+            continue
+        name = str(meta.get("name") or "").strip()
+        if not name or name == f"App {aid}":
+            continue
+
+        mins = max(0, _to_int(sig.get("playtimeMinutes"), 0) or 0)
+        lp = max(0, _to_int(sig.get("lastPlayed"), 0) or 0)
+        if mins > 0:
+            played_count += 1
+        w = compute_owned_game_weight(mins, lp, now)
+
+        weighted_games.append(
+            {
+                "appId": aid,
+                "name": name,
+                "playtimeMinutes": mins,
+                "lastPlayed": lp,
+                "weight": w,
+            }
+        )
+
+        app_publishers = meta.get("publishers") or []
+        app_developers = meta.get("developers") or []
+
+        # Franchises (excluding publisher/studio umbrella tags)
+        seen_f: set[str] = set()
+        for raw_f in (meta.get("franchises") or []):
+            clean_f = WHITESPACE_RE.sub(" ", str(raw_f or "").strip())
+            if not clean_f:
+                continue
+            if is_publisher_or_studio_franchise(clean_f, app_publishers, app_developers):
+                continue
+            if is_publisher_or_studio_franchise(clean_f, all_known_companies, app_developers):
+                continue
+            key = clean_f.lower()
+            if key in seen_f:
+                continue
+            seen_f.add(key)
+            fb = franchise_buckets.get(key)
+            if fb is None:
+                fb = {"name": clean_f, "weight": 0.0, "ownedCount": 0}
+                franchise_buckets[key] = fb
+            fb["weight"] += w
+            fb["ownedCount"] += 1
+
+        # Developers
+        seen_d: set[str] = set()
+        for raw_d in app_developers:
+            clean_d = WHITESPACE_RE.sub(" ", str(raw_d or "").strip())
+            if not clean_d:
+                continue
+            key = clean_d.lower()
+            if key in seen_d:
+                continue
+            seen_d.add(key)
+            db = developer_buckets.get(key)
+            if db is None:
+                db = {"name": clean_d, "weight": 0.0, "ownedCount": 0, "playtimeMinutes": 0}
+                developer_buckets[key] = db
+            db["weight"] += w
+            db["ownedCount"] += 1
+            db["playtimeMinutes"] += mins
+
+        # Specific Steam Tag IDs (only weight games with playtime, or lightly if library has no playtime)
+        tag_ids = meta.get("tagIds") or []
+        if isinstance(tag_ids, list) and tag_ids:
+            tag_game_w = w if mins >= 30 else 0.12
+            for rank_idx, raw_tid in enumerate(tag_ids[:10]):
+                tid = _to_int(raw_tid)
+                if not tid or tid <= 0 or tid in GENERIC_STEAM_TAG_IDS:
+                    continue
+                pos_decay = max(0.35, 1.0 - rank_idx * 0.07)
+                tag_weights_raw[tid] = tag_weights_raw.get(tid, 0.0) + tag_game_w * pos_decay
+
+    weighted_games.sort(key=lambda g: (-g["weight"], -g["playtimeMinutes"], g["appId"]))
+    played_anchors = [g for g in weighted_games if g["playtimeMinutes"] >= 60][:8]
+    anchor_games = played_anchors if played_anchors else weighted_games[:5]
+
+    top_franchises = sorted(
+        franchise_buckets.values(),
+        key=lambda f: (-f["weight"], -f["ownedCount"], f["name"].lower()),
+    )[:8]
+
+    top_developers = sorted(
+        [
+            d
+            for d in developer_buckets.values()
+            if d["ownedCount"] >= 2 or d["playtimeMinutes"] >= 600
+        ],
+        key=lambda d: (-d["weight"], -d["ownedCount"], d["name"].lower()),
+    )[:6]
+
+    max_tag_w = max(tag_weights_raw.values()) if tag_weights_raw else 1.0
+    tag_weights = {
+        tid: round(val / max_tag_w, 4) for tid, val in tag_weights_raw.items() if val > 0
+    }
+    top_tag_ids = [
+        tid
+        for tid, _ in sorted(tag_weights.items(), key=lambda kv: (-kv[1], kv[0]))[:6]
+    ]
+
+    top_tag_queries: List[List[int]] = []
+    if len(top_tag_ids) >= 2:
+        top_tag_queries.append([top_tag_ids[0], top_tag_ids[1]])
+    if len(top_tag_ids) >= 3:
+        top_tag_queries.append([top_tag_ids[0], top_tag_ids[2]])
+    if len(top_tag_ids) >= 1:
+        top_tag_queries.append([top_tag_ids[0]])
+
+    return {
+        "anchorGames": anchor_games,
+        "topFranchises": top_franchises,
+        "topDevelopers": top_developers,
+        "tagWeights": tag_weights,
+        "topTagQueries": top_tag_queries,
+        "playedCount": played_count,
+    }
+
+
+def score_recommendation_candidate(
+    store: Dict[str, Any],
+    provenance: Dict[str, Any],
+    tag_weights: Dict[int, float],
+) -> Tuple[float, str, str]:
+    """Compute a transparent multi-signal recommendation score and human-readable reason."""
+    score = 0.0
+    distinct_sources = 0
+
+    franchises: List[Tuple[str, float]] = provenance.get("franchises") or []
+    developers: List[Tuple[str, float]] = provenance.get("developers") or []
+    similar_anchors: List[Tuple[str, float, int]] = provenance.get("similar") or []
+    tag_hits: int = int(provenance.get("tagHits") or 0)
+
+    if franchises:
+        distinct_sources += 1
+        best_f_w = max(w for _, w in franchises)
+        score += 28.0 + min(18.0, best_f_w * 2.4)
+
+    if developers:
+        distinct_sources += 1
+        best_d_w = max(w for _, w in developers)
+        score += 20.0 + min(15.0, best_d_w * 1.8)
+
+    if similar_anchors:
+        distinct_sources += 1
+        sim_total = 0.0
+        for _, anchor_w, rank_idx in similar_anchors:
+            rank_pts = max(5.0, 18.0 - rank_idx * 0.45)
+            mult = min(1.8, 0.75 + anchor_w / 7.0)
+            sim_total += rank_pts * mult
+        score += min(56.0, sim_total)
+        if len(similar_anchors) >= 2:
+            score += min(16.0, (len(similar_anchors) - 1) * 7.5)
+
+    if tag_hits > 0:
+        distinct_sources += 1
+        score += min(14.0, 7.0 + tag_hits * 3.5)
+
+    # Multi-source synergy bonus (e.g., missing from franchise AND similar to a favorite game)
+    if distinct_sources >= 2:
+        score += (distinct_sources - 1) * 14.0
+
+    # Tag affinity bonus from candidate's Steam tags
+    cand_tag_ids = store.get("tagIds") or []
+    if isinstance(cand_tag_ids, list) and cand_tag_ids and tag_weights:
+        tag_sum = 0.0
+        for idx, raw_tid in enumerate(cand_tag_ids[:10]):
+            tid = _to_int(raw_tid)
+            if tid and tid in tag_weights:
+                tag_sum += tag_weights[tid] * max(0.4, 1.0 - idx * 0.06)
+        score += min(18.0, tag_sum * 5.5)
+
+    # Steam review quality & confidence
+    review_pct = _to_int(store.get("reviewPercent"))
+    review_cnt = max(0, _to_int(store.get("reviewCount"), 0) or 0)
+    if review_pct is not None and review_cnt > 0:
+        score += ((review_pct - 72.0) / 28.0) * 12.0
+    if review_cnt > 0:
+        score += min(6.0, math.log10(max(10, review_cnt)))
+
+    # Steam Deck compatibility nudge
+    deck_cat = _to_int(store.get("deckCategory"), 0) or 0
+    if deck_cat == 3:
+        score += 5.0
+    elif deck_cat == 2:
+        score += 2.5
+    elif deck_cat == 1:
+        score -= 6.0
+
+    # Build a crisp, honest human-readable reason label
+    if franchises:
+        top_f = max(franchises, key=lambda x: x[1])[0]
+        reason = f"Missing from {top_f}"
+        primary_source = "franchise"
+    elif len(similar_anchors) >= 2:
+        ordered = sorted(similar_anchors, key=lambda x: (-x[1], x[2]))
+        reason = f"Like {ordered[0][0]} & {ordered[1][0]}"
+        primary_source = "similar"
+    elif developers:
+        top_d = max(developers, key=lambda x: x[1])[0]
+        reason = f"More from {top_d}"
+        primary_source = "developer"
+    elif similar_anchors:
+        ordered = sorted(similar_anchors, key=lambda x: (-x[1], x[2]))
+        reason = f"Similar to {ordered[0][0]}"
+        primary_source = "similar"
+    else:
+        reason = "Matches your top genres"
+        primary_source = "genre"
+
+    return round(score, 2), reason, primary_source
+
+
 def _build_ssl_context() -> ssl.SSLContext:
     try:
         import certifi  # type: ignore
@@ -1482,6 +1807,7 @@ class Plugin:
                     franchises TEXT NOT NULL,
                     developers TEXT NOT NULL,
                     publishers TEXT NOT NULL DEFAULT '',
+                    tag_ids TEXT NOT NULL DEFAULT '',
                     fetched_at REAL NOT NULL
                 )
                 """
@@ -1489,6 +1815,12 @@ class Plugin:
             try:
                 conn.execute(
                     "ALTER TABLE owned_app_meta ADD COLUMN publishers TEXT NOT NULL DEFAULT ''"
+                )
+            except sqlite3.OperationalError:
+                pass
+            try:
+                conn.execute(
+                    "ALTER TABLE owned_app_meta ADD COLUMN tag_ids TEXT NOT NULL DEFAULT ''"
                 )
             except sqlite3.OperationalError:
                 pass
@@ -1500,6 +1832,17 @@ class Plugin:
                     app_ids TEXT NOT NULL,
                     fetched_at REAL NOT NULL,
                     PRIMARY KEY (collection_id, country)
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS more_like_cache (
+                    app_id INTEGER NOT NULL,
+                    country TEXT NOT NULL,
+                    similar_ids TEXT NOT NULL,
+                    fetched_at REAL NOT NULL,
+                    PRIMARY KEY (app_id, country)
                 )
                 """
             )
@@ -1879,18 +2222,19 @@ class Plugin:
                 chunk = app_ids[idx : idx + 400]
                 placeholders = ",".join("?" for _ in chunk)
                 rows = self._db_conn.execute(
-                    f"SELECT app_id, name, app_type, is_dlc, header_image, franchises, developers, publishers, fetched_at "
+                    f"SELECT app_id, name, app_type, is_dlc, header_image, franchises, developers, publishers, tag_ids, fetched_at "
                     f"FROM owned_app_meta WHERE app_id IN ({placeholders})",
                     chunk,
                 ).fetchall()
-                for app_id, name, app_type, is_dlc, header_img, franchises_str, developers_str, publishers_str, fetched_at in rows:
-                    if not publishers_str:
+                for app_id, name, app_type, is_dlc, header_img, franchises_str, developers_str, publishers_str, tag_ids_str, fetched_at in rows:
+                    if not publishers_str or not tag_ids_str:
                         continue
                     if (now - float(fetched_at)) <= OWNED_META_TTL_SECONDS:
                         try:
                             franchises = json.loads(franchises_str)
                             developers = json.loads(developers_str)
                             publishers = json.loads(publishers_str)
+                            tag_ids = json.loads(tag_ids_str)
                             found[int(app_id)] = {
                                 "appId": int(app_id),
                                 "name": str(name or ""),
@@ -1900,6 +2244,7 @@ class Plugin:
                                 "franchises": franchises if isinstance(franchises, list) else [],
                                 "developers": developers if isinstance(developers, list) else [],
                                 "publishers": publishers if isinstance(publishers, list) else [],
+                                "tagIds": [int(t) for t in tag_ids if _to_int(t)] if isinstance(tag_ids, list) else [],
                             }
                         except Exception:
                             pass
@@ -1914,8 +2259,8 @@ class Plugin:
                 return
             self._db_conn.executemany(
                 """
-                INSERT INTO owned_app_meta(app_id, name, app_type, is_dlc, header_image, franchises, developers, publishers, fetched_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO owned_app_meta(app_id, name, app_type, is_dlc, header_image, franchises, developers, publishers, tag_ids, fetched_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(app_id) DO UPDATE SET
                     name = excluded.name,
                     app_type = excluded.app_type,
@@ -1924,6 +2269,7 @@ class Plugin:
                     franchises = excluded.franchises,
                     developers = excluded.developers,
                     publishers = excluded.publishers,
+                    tag_ids = excluded.tag_ids,
                     fetched_at = excluded.fetched_at
                 """,
                 [
@@ -1936,6 +2282,7 @@ class Plugin:
                         json.dumps(item.get("franchises") or []),
                         json.dumps(item.get("developers") or []),
                         json.dumps(item.get("publishers") or []),
+                        json.dumps(item.get("tagIds") or []),
                         now,
                     )
                     for item in items
@@ -2009,6 +2356,7 @@ class Plugin:
                 "data_request": {
                     "include_assets": True,
                     "include_basic_info": True,
+                    "include_tag_count": 10,
                 },
             }
             encoded = urllib.parse.quote(json.dumps(input_payload, separators=(",", ":")))
@@ -2034,6 +2382,7 @@ class Plugin:
                             "franchises": parsed.get("franchises") or [],
                             "developers": parsed.get("developers") or [],
                             "publishers": parsed.get("publishers") or [],
+                            "tagIds": parsed.get("tagIds") or [],
                         }
                         results[aid] = entry
                         parsed_chunk.append(entry)
@@ -2049,6 +2398,7 @@ class Plugin:
                             "franchises": [],
                             "developers": [],
                             "publishers": [],
+                            "tagIds": [],
                         }
                         results[aid] = stub
                         parsed_chunk.append(stub)
@@ -2095,6 +2445,95 @@ class Plugin:
 
         self._write_collection_catalog_cache(cid, country, all_ids)
         return all_ids
+
+    def _read_more_like_cache(self, app_id: int, country: str) -> Optional[List[int]]:
+        now = time.time()
+        with self._db_lock:
+            if self._db_conn is None:
+                return None
+            row = self._db_conn.execute(
+                "SELECT similar_ids, fetched_at FROM more_like_cache WHERE app_id = ? AND country = ?",
+                (app_id, country),
+            ).fetchone()
+            if row is not None and (now - float(row[1])) <= MORE_LIKE_CACHE_TTL_SECONDS:
+                try:
+                    parsed = json.loads(row[0])
+                    if isinstance(parsed, list):
+                        return [int(a) for a in parsed if _to_int(a)]
+                except Exception:
+                    pass
+        return None
+
+    def _write_more_like_cache(self, app_id: int, country: str, similar_ids: List[int]) -> None:
+        now = time.time()
+        with self._db_lock:
+            if self._db_conn is None:
+                return
+            self._db_conn.execute(
+                """
+                INSERT INTO more_like_cache(app_id, country, similar_ids, fetched_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(app_id, country) DO UPDATE SET
+                    similar_ids = excluded.similar_ids,
+                    fetched_at = excluded.fetched_at
+                """,
+                (app_id, country, json.dumps(similar_ids), now),
+            )
+            self._db_conn.commit()
+
+    def _fetch_more_like_app_ids_sync(
+        self, app_id: int, country: str, force_refresh: bool = False
+    ) -> List[int]:
+        if app_id <= 0:
+            return []
+        if not force_refresh:
+            cached = self._read_more_like_cache(app_id, country)
+            if cached is not None:
+                return cached
+
+        url = f"https://store.steampowered.com/recommended/morelike/app/{app_id}/?cc={urllib.parse.quote(country)}"
+        similar_ids: List[int] = []
+        try:
+            page_html = self._http_get_text(
+                url,
+                headers={"Cookie": "birthtime=568022401; mature_content=1"},
+            )
+            similar_ids = [aid for aid in parse_steam_search_app_ids(page_html) if aid != app_id][:24]
+        except Exception as exc:
+            decky.logger.info(f"More Like This fetch failed for app {app_id}: {exc}")
+
+        self._write_more_like_cache(app_id, country, similar_ids)
+        return similar_ids
+
+    def _fetch_tag_search_app_ids_sync(
+        self, tag_ids: List[int], country: str, force_refresh: bool = False
+    ) -> List[int]:
+        clean_tags = [int(t) for t in tag_ids if _to_int(t) and int(t) > 0]
+        if not clean_tags:
+            return []
+        csv_tags = ",".join(str(t) for t in clean_tags)
+        cid = f"tag:{csv_tags}"
+        if not force_refresh:
+            cached = self._read_collection_catalog_cache([cid], country)
+            if cid in cached:
+                return cached[cid]
+
+        url = (
+            "https://store.steampowered.com/search/results/"
+            f"?query=&start=0&count=30&category1=998"
+            f"&tags={urllib.parse.quote(csv_tags)}&sort_by=Reviews_DESC"
+            f"&cc={urllib.parse.quote(country)}&infinite=1"
+        )
+        found_ids: List[int] = []
+        try:
+            resp = self._http_get_json(url)
+            if isinstance(resp, dict):
+                found_ids = parse_steam_search_app_ids(str(resp.get("results_html") or ""))[:30]
+        except Exception as exc:
+            decky.logger.info(f"Tag search fetch failed for {cid}: {exc}")
+
+        self._write_collection_catalog_cache(cid, country, found_ids)
+        return found_ids
 
     def _compute_collection_metrics(
         self,
@@ -2182,7 +2621,7 @@ class Plugin:
                     "include_platforms": True,
                     "include_reviews": True,
                     "include_basic_info": True,
-                    "include_tag_count": 5,
+                    "include_tag_count": 10,
                 },
             }
             encoded = urllib.parse.quote(json.dumps(input_payload, separators=(",", ":")))
@@ -3632,6 +4071,299 @@ class Plugin:
             "message": None,
         }
 
+    async def get_recommendations(
+        self,
+        owned_games: Optional[List[Dict[str, Any]]] = None,
+        excluded_app_ids: Optional[List[int]] = None,
+        country: str = "US",
+        force_refresh: bool = False,
+    ) -> Dict[str, Any]:
+        with self._settings_lock:
+            settings = dict(self._settings)
+
+        effective_country = normalize_country(settings["country"], fallback=country or "US")
+        itad_key = settings["itadApiKey"]
+        itad_shops = sorted(
+            {int(s) for s in (settings.get("itadShops") or []) if isinstance(s, int) and s > 0}
+        )
+        drm_filter = str(settings.get("itadDrmFilter") or "all")
+
+        # Parse owned_games signals (accepts dicts {appId, playtimeMinutes, lastPlayed} or raw ints)
+        clean_signals: List[Dict[str, Any]] = []
+        owned_set: set[int] = set()
+        if isinstance(owned_games, list):
+            for entry in owned_games:
+                if isinstance(entry, dict):
+                    aid = _to_int(entry.get("appId") or entry.get("appid"))
+                    mins = max(0, _to_int(entry.get("playtimeMinutes"), 0) or 0)
+                    lp = max(0, _to_int(entry.get("lastPlayed"), 0) or 0)
+                else:
+                    aid = _to_int(entry)
+                    mins = 0
+                    lp = 0
+                if aid and 0 < aid < 2147483648 and aid not in owned_set:
+                    owned_set.add(aid)
+                    clean_signals.append(
+                        {"appId": aid, "playtimeMinutes": mins, "lastPlayed": lp}
+                    )
+
+        if not clean_signals:
+            return {
+                "status": "empty",
+                "items": [],
+                "profileSummary": {
+                    "ownedCount": 0,
+                    "playedCount": 0,
+                    "anchorCount": 0,
+                    "franchiseCount": 0,
+                    "developerCount": 0,
+                },
+                "excludedCount": 0,
+                "country": effective_country,
+                "itadConfigured": bool(itad_key),
+                "itadError": None,
+                "fetchedAt": time.time(),
+                "message": "No owned Steam games were detected in your local Steam client.",
+            }
+
+        excluded_set: set[int] = set(owned_set)
+        if isinstance(excluded_app_ids, list):
+            for raw_id in excluded_app_ids:
+                aid = _to_int(raw_id)
+                if aid and aid > 0:
+                    excluded_set.add(aid)
+        local_ignored = await asyncio.to_thread(self._read_ignored_app_ids_sync)
+        excluded_set.update(local_ignored)
+
+        # 1. Load/scan owned game metadata (franchises, developers, publishers, tagIds)
+        clean_owned_ids = [s["appId"] for s in clean_signals]
+        meta_map = (
+            {}
+            if force_refresh
+            else await asyncio.to_thread(self._read_owned_meta_cache, clean_owned_ids)
+        )
+        missing_meta_ids = [aid for aid in clean_owned_ids if aid not in meta_map]
+        if missing_meta_ids:
+            fetched_meta = await asyncio.to_thread(
+                self._fetch_owned_meta_batch_sync,
+                missing_meta_ids,
+                effective_country,
+            )
+            meta_map.update(fetched_meta)
+
+        now_ts = time.time()
+        profile = build_taste_profile(clean_signals, meta_map, now_ts)
+
+        # 2. Gather candidate AppIDs concurrently from Franchises, Developers, More Like This, and Top Tags
+        def _gather_candidates_sync() -> Tuple[Dict[int, Dict[str, Any]], int]:
+            provenance_by_id: Dict[int, Dict[str, Any]] = {}
+            hidden_count = 0
+
+            def _ensure_prov(aid: int) -> Dict[str, Any]:
+                prov = provenance_by_id.get(aid)
+                if prov is None:
+                    prov = {
+                        "franchises": [],
+                        "developers": [],
+                        "similar": [],
+                        "tagHits": 0,
+                        "rawWeight": 0.0,
+                    }
+                    provenance_by_id[aid] = prov
+                return prov
+
+            tasks: List[Tuple[str, Any, Any]] = []
+            for f in profile["topFranchises"]:
+                tasks.append(("franchise", f, lambda n=f["name"]: self._fetch_collection_app_ids_sync("franchise", n, effective_country, force_refresh)))
+            for d in profile["topDevelopers"]:
+                tasks.append(("developer", d, lambda n=d["name"]: self._fetch_collection_app_ids_sync("developer", n, effective_country, force_refresh)))
+            for a in profile["anchorGames"]:
+                tasks.append(("similar", a, lambda aid=a["appId"]: self._fetch_more_like_app_ids_sync(aid, effective_country, force_refresh)))
+            for tq in profile["topTagQueries"]:
+                tasks.append(("tag", tq, lambda tids=tq: self._fetch_tag_search_app_ids_sync(tids, effective_country, force_refresh)))
+
+            fetched_results: List[Tuple[str, Any, List[int]]] = []
+            if tasks:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+                    future_map = {
+                        pool.submit(fn): (kind, meta) for kind, meta, fn in tasks
+                    }
+                    for fut in concurrent.futures.as_completed(future_map):
+                        kind, meta = future_map[fut]
+                        try:
+                            ids = fut.result() or []
+                        except Exception:
+                            ids = []
+                        fetched_results.append((kind, meta, ids))
+
+            excluded_seen: set[int] = set()
+            for kind, meta, app_ids in fetched_results:
+                for rank_idx, aid in enumerate(app_ids):
+                    if aid in excluded_set:
+                        if aid not in owned_set and aid not in excluded_seen:
+                            excluded_seen.add(aid)
+                            hidden_count += 1
+                        continue
+                    prov = _ensure_prov(aid)
+                    if kind == "franchise":
+                        prov["franchises"].append((meta["name"], float(meta["weight"])))
+                        prov["rawWeight"] += 30.0 + min(18.0, float(meta["weight"]) * 2.0)
+                    elif kind == "developer":
+                        prov["developers"].append((meta["name"], float(meta["weight"])))
+                        prov["rawWeight"] += 22.0 + min(14.0, float(meta["weight"]) * 1.5)
+                    elif kind == "similar":
+                        prov["similar"].append((meta["name"], float(meta["weight"]), rank_idx))
+                        prov["rawWeight"] += max(6.0, 20.0 - rank_idx * 0.5)
+                    elif kind == "tag":
+                        prov["tagHits"] += 1
+                        prov["rawWeight"] += max(4.0, 10.0 - rank_idx * 0.2)
+
+            return provenance_by_id, hidden_count
+
+        provenance_by_id, excluded_count = await asyncio.to_thread(_gather_candidates_sync)
+
+        if not provenance_by_id:
+            return {
+                "status": "ok",
+                "items": [],
+                "profileSummary": {
+                    "ownedCount": len(clean_signals),
+                    "playedCount": profile["playedCount"],
+                    "anchorCount": len(profile["anchorGames"]),
+                    "franchiseCount": len(profile["topFranchises"]),
+                    "developerCount": len(profile["topDevelopers"]),
+                },
+                "excludedCount": excluded_count,
+                "country": effective_country,
+                "itadConfigured": bool(itad_key),
+                "itadError": None,
+                "fetchedAt": time.time(),
+                "message": None,
+            }
+
+        # 3. Take top candidates by raw provenance weight and fetch full Steam StoreBrowse metadata
+        ranked_cand_ids = [
+            aid
+            for aid, _ in sorted(
+                provenance_by_id.items(),
+                key=lambda kv: (-float(kv[1]["rawWeight"]), kv[0]),
+            )[:RECOMMENDATIONS_MAX_CANDIDATES]
+        ]
+
+        store_map = (
+            {}
+            if force_refresh
+            else await asyncio.to_thread(self._read_store_cache, ranked_cand_ids, effective_country)
+        )
+        missing_store_ids = [aid for aid in ranked_cand_ids if aid not in store_map]
+        if missing_store_ids:
+            fetched_store = await asyncio.to_thread(
+                self._fetch_store_browse_batch_sync,
+                missing_store_ids,
+                effective_country,
+            )
+            store_map.update(fetched_store)
+
+        # 4. Filter low-signal items and score remaining candidates
+        scored_entries: List[Tuple[float, int, Dict[str, Any], str, str]] = []
+        for aid in ranked_cand_ids:
+            store = store_map.get(aid)
+            prov = provenance_by_id[aid]
+
+            # If a candidate came ONLY from franchise or developer search, verify membership
+            verified_franchises: List[Tuple[str, float]] = []
+            for fname, fw in prov["franchises"]:
+                if is_released_collection_game(store, aid, now_ts, "franchise", fname):
+                    verified_franchises.append((fname, fw))
+            verified_developers: List[Tuple[str, float]] = []
+            for dname, dw in prov["developers"]:
+                if is_released_collection_game(store, aid, now_ts, "developer", dname):
+                    verified_developers.append((dname, dw))
+
+            has_other_source = bool(prov["similar"]) or int(prov["tagHits"]) > 0
+            if not verified_franchises and not verified_developers:
+                if not has_other_source or not is_released_collection_game(store, aid, now_ts):
+                    continue
+
+            clean_prov = {
+                **prov,
+                "franchises": verified_franchises,
+                "developers": verified_developers,
+            }
+            score, reason, source = score_recommendation_candidate(
+                store, clean_prov, profile["tagWeights"]
+            )
+            scored_entries.append((score, aid, store, reason, source))
+
+        scored_entries.sort(key=lambda entry: (-entry[0], -(entry[2].get("reviewCount") or 0), entry[1]))
+        top_entries = scored_entries[:RECOMMENDATIONS_MAX_RESULTS]
+        final_ids = [entry[1] for entry in top_entries]
+
+        # 5. Enrich top recommendations with ITAD prices/lows + cached HLTB & Metacritic
+        itad_id_map: Dict[int, Optional[str]] = {}
+        itad_overview_map: Dict[int, Dict[str, Any]] = {}
+        itad_error: Optional[str] = None
+        if final_ids:
+            try:
+                itad_id_map = await asyncio.to_thread(self._lookup_itad_ids_sync, final_ids)
+                if itad_key and itad_id_map:
+                    itad_overview_map, itad_error = await asyncio.to_thread(
+                        self._fetch_itad_overview_sync,
+                        itad_id_map,
+                        effective_country,
+                        itad_key,
+                        force_refresh,
+                        itad_shops,
+                        drm_filter,
+                    )
+            except Exception as exc:
+                itad_error = f"ITAD integration warning: {exc}"
+
+        hltb_cached = await asyncio.to_thread(self._read_hltb_cache_batch, final_ids)
+        mc_cached = await asyncio.to_thread(self._read_metacritic_cache_batch, final_ids)
+
+        items: List[Dict[str, Any]] = []
+        for idx, (score, aid, store, reason, source) in enumerate(top_entries):
+            hltb_entry: Optional[Dict[str, Any]] = None
+            if aid in hltb_cached:
+                hltb_entry, _ = hltb_cached[aid]
+            mc_entry = mc_cached.get(aid)
+            items.append(
+                {
+                    **store,
+                    "wishlistOrder": idx,
+                    "priority": 0,
+                    "dateAdded": 0,
+                    "itadId": itad_id_map.get(aid),
+                    "itad": itad_overview_map.get(aid),
+                    "hltb": hltb_entry,
+                    "metacriticScore": mc_entry["score"] if mc_entry else None,
+                    "metacriticUrl": mc_entry["url"] if mc_entry else None,
+                    "metacriticLoaded": bool(mc_entry and mc_entry.get("loaded")),
+                    "recommendationScore": score,
+                    "recommendationReason": reason,
+                    "recommendationSource": source,
+                }
+            )
+
+        return {
+            "status": "ok",
+            "items": items,
+            "profileSummary": {
+                "ownedCount": len(clean_signals),
+                "playedCount": profile["playedCount"],
+                "anchorCount": len(profile["anchorGames"]),
+                "franchiseCount": len(profile["topFranchises"]),
+                "developerCount": len(profile["topDevelopers"]),
+            },
+            "excludedCount": excluded_count,
+            "country": effective_country,
+            "itadConfigured": bool(itad_key),
+            "itadError": itad_error,
+            "fetchedAt": time.time(),
+            "message": None,
+        }
+
     def _read_ignored_app_ids_sync(self) -> set[int]:
         out: set[int] = set()
         with self._db_lock:
@@ -3755,9 +4487,10 @@ class Plugin:
                     self._db_conn.execute("DELETE FROM metacritic_cache")
                     self._db_conn.execute("DELETE FROM owned_app_meta")
                     self._db_conn.execute("DELETE FROM collection_catalog_cache")
+                    self._db_conn.execute("DELETE FROM more_like_cache")
                     self._db_conn.commit()
             self._itad_hot_deals_cache.clear()
-            return {"ok": True, "message": "Cleared wishlist, collections, ITAD, HLTB, and Metacritic caches."}
+            return {"ok": True, "message": "Cleared wishlist, recommendations, ITAD, HLTB, and Metacritic caches."}
         except Exception as exc:
             decky.logger.error(f"Failed to clear cache: {exc}")
             return {"ok": False, "message": str(exc)}

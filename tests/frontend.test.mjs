@@ -11,6 +11,7 @@ import {
   decodeSteamInterestStateProtobuf,
   encodeSteamAppIdProtobuf,
   filterAndSortCollections,
+  filterAndSortForYou,
   filterAndSortWishlist,
   filterHotDeals,
   formatFamilyBadgeLabel,
@@ -974,5 +975,95 @@ test("filterAndSortCollections and sortCollectionGames filter and order collecti
   assert.deepEqual(
     partitioned.owned.map((g) => g.appId),
     [103, 104]
+  );
+});
+
+test("filterAndSortForYou and for_you filter tags support On Sale, Show Family, and recommendation sorts", () => {
+  const recs = [
+    makeGame({
+      appId: 201,
+      name: "Top Pick Full Price",
+      priceCents: 2999,
+      discountPct: 0,
+      reviewPercent: 95,
+      reviewCount: 40000,
+      recommendationScore: 98,
+      recommendationReason: "Missing from Resident Evil",
+      recommendationSource: "franchise",
+    }),
+    makeGame({
+      appId: 202,
+      name: "Great Pick On Sale",
+      priceCents: 999,
+      discountPct: 60,
+      reviewPercent: 92,
+      reviewCount: 25000,
+      recommendationScore: 84,
+      recommendationReason: "Like Hades & Dead Cells",
+      recommendationSource: "similar",
+    }),
+    makeGame({
+      appId: 203,
+      name: "Highest Rated Indie",
+      priceCents: 1499,
+      discountPct: 20,
+      reviewPercent: 98,
+      reviewCount: 15000,
+      recommendationScore: 76,
+      recommendationReason: "Matches your top genres",
+      recommendationSource: "genre",
+    }),
+  ];
+
+  const base = {
+    onSaleOnly: false,
+    historicalLowOnly: false,
+    deckVerifiedOnly: false,
+    maxPrice: 0,
+    minMetacritic: 0,
+    minReviewPercent: 0,
+    lengthFilter: "any",
+    releaseDateFilter: "any",
+    familyFilter: "all",
+    searchQuery: "",
+  };
+
+  assert.deepEqual(
+    filterAndSortForYou(recs, base, "best_match").map((g) => g.appId),
+    [201, 202, 203]
+  );
+  assert.deepEqual(
+    filterAndSortForYou(recs, base, "on_sale").map((g) => g.appId),
+    [202, 203, 201]
+  );
+  assert.deepEqual(
+    filterAndSortForYou(recs, base, "discount").map((g) => g.appId),
+    [202, 203, 201]
+  );
+  assert.deepEqual(
+    filterAndSortForYou(recs, base, "reviews").map((g) => g.appId),
+    [203, 201, 202]
+  );
+  assert.deepEqual(
+    filterAndSortForYou(recs, base, "price_asc").map((g) => g.appId),
+    [202, 203, 201]
+  );
+  assert.deepEqual(
+    filterAndSortForYou(recs, { ...base, onSaleOnly: true }, "best_match").map((g) => g.appId),
+    [202, 203]
+  );
+  // Search matches recommendationReason too
+  assert.deepEqual(
+    filterAndSortForYou(recs, { ...base, searchQuery: "hades" }, "best_match").map((g) => g.appId),
+    [202]
+  );
+
+  const tags = getActiveFilterTags(
+    { ...base, onSaleOnly: true, deckVerifiedOnly: true },
+    { mode: "for_you", country: "US", includeFamilyGames: true }
+  );
+  assert.deepEqual(
+    tags.map((t) => t.key),
+    ["onSaleOnly", "deckVerifiedOnly", "includeFamilyGames"]
   );
 });

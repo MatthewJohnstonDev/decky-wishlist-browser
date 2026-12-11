@@ -1169,6 +1169,138 @@ class PluginEndToEndTest(unittest.TestCase):
             self.assertEqual([g["appId"] for g in detail["ownedItems"]], [883710])
             self.assertEqual(detail["ownedItems"][0]["name"], "Resident Evil 2")
 
+    def test_get_recommendations_multi_signal_engine(self):
+        now_ts = 1796900000.0
+        # Playtime & recency weighting
+        self.assertGreater(
+            main.compute_owned_game_weight(3000, int(now_ts - 5 * 86400), now_ts),
+            main.compute_owned_game_weight(0, 0, now_ts),
+        )
+
+        def fake_get_json(url, headers=None):
+            if "IStoreBrowseService/GetItems" in url:
+                return {
+                    "response": {
+                        "store_items": [
+                            {
+                                "appid": 1145360,
+                                "name": "Hades",
+                                "type": 0,
+                                "visible": True,
+                                "basic_info": {
+                                    "developers": [{"name": "Supergiant Games"}],
+                                    "publishers": [{"name": "Supergiant Games"}],
+                                    "franchises": [{"name": "Hades"}, {"name": "Supergiant Games"}],
+                                },
+                                "tags": [{"tagid": 42804}, {"tagid": 3959}, {"tagid": 4182}],
+                                "best_purchase_option": {"final_price_in_cents": 2499, "discount_pct": 0},
+                                "reviews": {"summary_filtered": {"review_count": 250000, "percent_positive": 98}},
+                                "release": {"steam_release_date": 1600300800, "is_coming_soon": False},
+                                "platforms": {"steam_deck_compat_category": 3},
+                            },
+                            {
+                                "appid": 1145350,
+                                "name": "Hades II",
+                                "type": 0,
+                                "visible": True,
+                                "basic_info": {
+                                    "developers": [{"name": "Supergiant Games"}],
+                                    "publishers": [{"name": "Supergiant Games"}],
+                                    "franchises": [{"name": "Hades"}],
+                                },
+                                "tags": [{"tagid": 42804}, {"tagid": 3959}],
+                                "best_purchase_option": {"final_price_in_cents": 2999, "discount_pct": 0},
+                                "reviews": {"summary_filtered": {"review_count": 60000, "percent_positive": 95}},
+                                "release": {"steam_release_date": 1758000000, "is_coming_soon": False},
+                                "platforms": {"steam_deck_compat_category": 3},
+                            },
+                            {
+                                "appid": 588650,
+                                "name": "Dead Cells",
+                                "type": 0,
+                                "visible": True,
+                                "basic_info": {
+                                    "developers": [{"name": "Motion Twin"}],
+                                    "publishers": [{"name": "Motion Twin"}],
+                                },
+                                "tags": [{"tagid": 42804}, {"tagid": 1628}],
+                                "best_purchase_option": {
+                                    "final_price_in_cents": 1249,
+                                    "original_price_in_cents": 2499,
+                                    "discount_pct": 50,
+                                },
+                                "reviews": {"summary_filtered": {"review_count": 130000, "percent_positive": 97}},
+                                "release": {"steam_release_date": 1533600000, "is_coming_soon": False},
+                                "platforms": {"steam_deck_compat_category": 3},
+                            },
+                            {
+                                "appid": 632360,
+                                "name": "Risk of Rain 2",
+                                "type": 0,
+                                "visible": True,
+                                "basic_info": {
+                                    "developers": [{"name": "Hopoo Games"}],
+                                    "publishers": [{"name": "Gearbox Publishing"}],
+                                },
+                                "tags": [{"tagid": 42804}],
+                                "best_purchase_option": {"final_price_in_cents": 2499, "discount_pct": 0},
+                                "reviews": {"summary_filtered": {"review_count": 200000, "percent_positive": 96}},
+                                "release": {"steam_release_date": 1597104000, "is_coming_soon": False},
+                                "platforms": {"steam_deck_compat_category": 2},
+                            },
+                        ]
+                    }
+                }
+            if "store.steampowered.com/search/results" in url:
+                if "franchise=Hades" in url:
+                    return {
+                        "total_count": 2,
+                        "results_html": (
+                            '<a href="https://store.steampowered.com/app/1145360/Hades/" data-ds-appid="1145360"></a>'
+                            '<a href="https://store.steampowered.com/app/1145350/Hades_II/" data-ds-appid="1145350"></a>'
+                        ),
+                    }
+                return {
+                    "total_count": 2,
+                    "results_html": (
+                        '<a href="https://store.steampowered.com/app/588650/Dead_Cells/" data-ds-appid="588650"></a>'
+                        '<a href="https://store.steampowered.com/app/632360/Risk_of_Rain_2/" data-ds-appid="632360"></a>'
+                    ),
+                }
+            raise AssertionError(f"Unexpected GET JSON URL: {url}")
+
+        def fake_get_text(url, headers=None):
+            if "/recommended/morelike/app/1145360/" in url:
+                return (
+                    '<a href="https://store.steampowered.com/app/1145350/Hades_II/" data-ds-appid="1145350"></a>'
+                    '<a href="https://store.steampowered.com/app/588650/Dead_Cells/" data-ds-appid="588650"></a>'
+                    '<a href="https://store.steampowered.com/app/632360/Risk_of_Rain_2/" data-ds-appid="632360"></a>'
+                )
+            return ""
+
+        with (
+            mock.patch.object(self.plugin, "_http_get_json", side_effect=fake_get_json),
+            mock.patch.object(self.plugin, "_http_get_text", side_effect=fake_get_text),
+            mock.patch.object(self.plugin, "_http_post_json", return_value={}),
+        ):
+            # Exclude 632360 (e.g. wishlisted or in Steam Family)
+            res = asyncio.run(
+                self.plugin.get_recommendations(
+                    [{"appId": 1145360, "playtimeMinutes": 4200, "lastPlayed": int(now_ts - 86400)}],
+                    [632360],
+                    "US",
+                    False,
+                )
+            )
+            self.assertEqual(res["status"], "ok")
+            ids = [g["appId"] for g in res["items"]]
+            # Hades II matches franchise + developer + More Like This -> ranks #1; 632360 is excluded
+            self.assertEqual(ids, [1145350, 588650])
+            self.assertEqual(res["items"][0]["recommendationReason"], "Missing from Hades")
+            self.assertEqual(res["items"][0]["recommendationSource"], "franchise")
+            self.assertEqual(res["items"][1]["recommendationReason"], "Similar to Hades")
+            self.assertGreater(res["items"][0]["recommendationScore"], res["items"][1]["recommendationScore"])
+
 
 if __name__ == "__main__":
     unittest.main()
