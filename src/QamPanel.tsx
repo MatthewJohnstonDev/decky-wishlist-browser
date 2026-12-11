@@ -17,11 +17,13 @@ import {
   detectCurrentSteamId,
   fetchSteamFamilyLibrary,
   readClientWishlistAppIds,
+  unignoreAppInSteamClient,
 } from "./steamClient";
 import {
   WISHLIST_ROUTE,
   type DiagnosticsResponse,
   type HltbDisplayMode,
+  type IgnoredAppEntry,
   type ItadDrmFilter,
   type ItadShop,
   type SortMode,
@@ -114,13 +116,16 @@ const STEAM_KEY_RETAILER_IDS = [61, 6, 37, 36, 27, 24, 42];
 const INITIAL_SUBSET_SHOP_IDS = [61, 6, 37, 36, 35, 27];
 
 export const QamPanel: React.FC = () => {
-  const [view, setView] = useState<"main" | "settings" | "itad_shops">("main");
+  const [view, setView] = useState<"main" | "settings" | "itad_shops" | "ignored_apps">("main");
   const [settings, setSettings] = useState<WishlistSettings>(DEFAULT_SETTINGS);
   const [diag, setDiag] = useState<DiagnosticsResponse | null>(null);
   const [itadDraft, setItadDraft] = useState("");
   const [steamIdDraft, setSteamIdDraft] = useState("");
   const [shops, setShops] = useState<ItadShop[]>(FALLBACK_SHOPS);
   const [shopsLoading, setShopsLoading] = useState(false);
+  const [ignoredApps, setIgnoredApps] = useState<IgnoredAppEntry[]>([]);
+  const [ignoredLoading, setIgnoredLoading] = useState(false);
+  const [restoringAppId, setRestoringAppId] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
 
   const detectedSteamId = detectCurrentSteamId();
@@ -373,6 +378,100 @@ export const QamPanel: React.FC = () => {
     updateSettings({ itadShops: next });
   };
 
+  const handleOpenIgnoredApps = async () => {
+    setView("ignored_apps");
+    setIgnoredLoading(true);
+    try {
+      const effectiveCountry =
+        settings.country === "AUTO" ? await detectCountryCode() : settings.country;
+      const list = await call<[string], IgnoredAppEntry[]>(
+        "get_ignored_apps_details",
+        effectiveCountry
+      );
+      setIgnoredApps(Array.isArray(list) ? list : []);
+    } catch (err) {
+      toaster.toast({
+        title: "Wishlist Browser",
+        body: `Failed to load ignored apps: ${String(err)}`,
+      });
+    } finally {
+      setIgnoredLoading(false);
+    }
+  };
+
+  const invalidateDiscoverCache = () => {
+    uiStateCache.hotDealsItems = [];
+    uiStateCache.hotDealsFetchedAt = 0;
+    uiStateCache.hotDealsRequestKey = null;
+  };
+
+  const handleRestoreIgnoredApp = async (entry: IgnoredAppEntry) => {
+    setRestoringAppId(entry.appId);
+    try {
+      await call<[number], { ok: boolean; appId: number }>("unignore_app", entry.appId);
+      const steamRes = await unignoreAppInSteamClient(entry.appId).catch(() => ({
+        synced: false,
+        method: "err",
+      }));
+      setIgnoredApps((prev) => prev.filter((item) => item.appId !== entry.appId));
+      invalidateDiscoverCache();
+      toaster.toast({
+        title: "Wishlist Browser",
+        body: steamRes.synced
+          ? `Restored ${entry.name} (synced with Steam).`
+          : `Restored ${entry.name} in Wishlist Browser.`,
+      });
+      await refreshDiagnostics();
+    } catch (err) {
+      toaster.toast({
+        title: "Wishlist Browser",
+        body: `Failed to restore ${entry.name}: ${String(err)}`,
+      });
+    } finally {
+      setRestoringAppId(null);
+    }
+  };
+
+  const handleRestoreAllIgnoredApps = async () => {
+    if (ignoredApps.length === 0) return;
+    setBusy(true);
+    const snapshot = [...ignoredApps];
+    try {
+      for (const entry of snapshot) {
+        await call<[number], { ok: boolean; appId: number }>("unignore_app", entry.appId);
+        await unignoreAppInSteamClient(entry.appId).catch(() => {});
+      }
+      setIgnoredApps([]);
+      invalidateDiscoverCache();
+      toaster.toast({
+        title: "Wishlist Browser",
+        body: `Restored ${snapshot.length} ignored ${snapshot.length === 1 ? "game" : "games"}.`,
+      });
+      await refreshDiagnostics();
+    } catch (err) {
+      toaster.toast({
+        title: "Wishlist Browser",
+        body: `Failed to restore all ignored apps: ${String(err)}`,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const formatIgnoredMeta = (entry: IgnoredAppEntry): string => {
+    const reasonLabel =
+      entry.reason === "owned_elsewhere" ? "Owned Elsewhere" : "Not Interested";
+    const datePart =
+      entry.ignoredAt > 0
+        ? ` · ${new Date(entry.ignoredAt * 1000).toLocaleDateString(undefined, {
+            month: "short",
+            day: "numeric",
+            year: "numeric",
+          })}`
+        : "";
+    return `${reasonLabel} · App ${entry.appId}${datePart}`;
+  };
+
   const handleClearCache = async () => {
     setBusy(true);
     try {
@@ -411,6 +510,65 @@ export const QamPanel: React.FC = () => {
     settings.itadShops.length === 0
       ? "All Storefronts"
       : `${settings.itadShops.length} Storefront${settings.itadShops.length === 1 ? "" : "s"}`;
+
+  const ignoredAppsCount = diag?.ignoredAppsCount ?? 0;
+
+  if (view === "ignored_apps") {
+    return (
+      <div>
+        <PanelSection title="Ignored Apps">
+          <PanelSectionRow>
+            <ButtonItem layout="below" onClick={() => setView("settings")}>
+              ← Back to Settings
+            </ButtonItem>
+          </PanelSectionRow>
+
+          {ignoredApps.length > 1 && (
+            <PanelSectionRow>
+              <ButtonItem
+                layout="below"
+                disabled={busy || restoringAppId !== null}
+                onClick={handleRestoreAllIgnoredApps}
+              >
+                {busy ? "Restoring..." : `Restore All (${ignoredApps.length})`}
+              </ButtonItem>
+            </PanelSectionRow>
+          )}
+        </PanelSection>
+
+        <PanelSection
+          title={
+            ignoredLoading
+              ? "Loading Ignored Apps..."
+              : `Hidden from Discover (${ignoredApps.length})`
+          }
+        >
+          {!ignoredLoading && ignoredApps.length === 0 ? (
+            <PanelSectionRow>
+              <Field
+                label="No Ignored Apps"
+                childrenLayout="below"
+                description="Games you hide in Discover are saved here so you can restore them anytime."
+              />
+            </PanelSectionRow>
+          ) : (
+            ignoredApps.map((entry) => (
+              <PanelSectionRow key={entry.appId}>
+                <ButtonItem
+                  layout="below"
+                  disabled={busy || restoringAppId === entry.appId}
+                  description={formatIgnoredMeta(entry)}
+                  onClick={() => handleRestoreIgnoredApp(entry)}
+                >
+                  {restoringAppId === entry.appId ? "Restoring..." : `Restore: ${entry.name}`}
+                </ButtonItem>
+              </PanelSectionRow>
+            ))
+          )}
+        </PanelSection>
+      </div>
+    );
+  }
 
   if (view === "itad_shops") {
     const allEnabled = settings.itadShops.length === 0;
@@ -625,6 +783,17 @@ export const QamPanel: React.FC = () => {
 
         {/* Section: Maintenance */}
         <PanelSection title="Maintenance">
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              disabled={busy}
+              description="Inspect and restore games hidden from Discover."
+              onClick={handleOpenIgnoredApps}
+            >
+              {ignoredAppsCount > 0 ? `Ignored Apps (${ignoredAppsCount})` : "Ignored Apps"}
+            </ButtonItem>
+          </PanelSectionRow>
+
           <PanelSectionRow>
             <ButtonItem layout="below" disabled={busy} onClick={handleClearCache}>
               Clear Cached Store, ITAD & HLTB Data

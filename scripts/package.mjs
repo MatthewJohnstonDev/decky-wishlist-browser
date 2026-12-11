@@ -16,12 +16,41 @@ const REQUIRED_FILES = [
   "README.md",
   "LICENSE",
 ];
+const REQUIRED_DIRS = ["py_modules"];
+
+function collectPythonFiles(rootDir, relBase = "") {
+  const out = [];
+  for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+    if (entry.name === "__pycache__" || entry.name.endsWith(".pyc")) continue;
+    const full = path.join(rootDir, entry.name);
+    const rel = relBase ? path.join(relBase, entry.name) : entry.name;
+    if (entry.isDirectory()) {
+      out.push(...collectPythonFiles(full, rel));
+    } else if (entry.isFile() && entry.name.endsWith(".py")) {
+      out.push(rel);
+    }
+  }
+  return out;
+}
 
 for (const relPath of REQUIRED_FILES) {
   const fullPath = path.join(projectRoot, relPath);
   if (!fs.existsSync(fullPath)) {
     throw new Error(`Missing required build artifact: ${relPath}. Run "npm run build" first.`);
   }
+}
+
+const extraModuleFiles = [];
+for (const dirName of REQUIRED_DIRS) {
+  const fullDir = path.join(projectRoot, dirName);
+  if (!fs.existsSync(fullDir) || !fs.statSync(fullDir).isDirectory()) {
+    throw new Error(`Missing required directory: ${dirName}.`);
+  }
+  const pyFiles = collectPythonFiles(fullDir, dirName);
+  if (pyFiles.length === 0) {
+    throw new Error(`No Python modules found in ${dirName}.`);
+  }
+  extraModuleFiles.push(...pyFiles);
 }
 
 const buildDir = path.join(projectRoot, "build");
@@ -35,7 +64,7 @@ if (fs.existsSync(zipPath)) {
   fs.rmSync(zipPath, { force: true });
 }
 
-for (const relPath of REQUIRED_FILES) {
+for (const relPath of [...REQUIRED_FILES, ...extraModuleFiles]) {
   const src = path.join(projectRoot, relPath);
   const dest = path.join(pluginStageDir, relPath);
   fs.mkdirSync(path.dirname(dest), { recursive: true });

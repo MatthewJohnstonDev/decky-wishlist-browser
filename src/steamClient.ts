@@ -1311,6 +1311,22 @@ function markAppIgnoredLocally(appId: number, steamReason: number): void {
   }
 }
 
+function markAppUnignoredLocally(appId: number): void {
+  interestStateCache.delete(appId);
+  cachedSteamIgnoredSet.delete(appId);
+  try {
+    const dyn = resolveDynamicStore();
+    if (dyn) {
+      dyn.m_setIgnoredApps?.delete?.(appId);
+      if (dyn.m_mapIgnoredApps instanceof Map) {
+        dyn.m_mapIgnoredApps.delete(appId);
+      }
+    }
+  } catch {
+    // Ignore read-only collections
+  }
+}
+
 function markAppWishlistedLocally(appId: number): void {
   interestStateCache.set(appId, {
     owned: false,
@@ -1737,6 +1753,112 @@ export async function ignoreAppInSteamClient(
   const debug = trace.join("|");
   console.warn("[WishlistBrowser] ignoreAppInSteamClient failed", appId, debug);
   return { synced: false, method: "none", debug };
+}
+
+/**
+ * Best-effort unignore of an app in Steam via CDynamicStore.UpdateAppIgnore(appId, false, ...)
+ * or Steam's store web session endpoint, clearing local ignore caches.
+ */
+export async function unignoreAppInSteamClient(
+  appId: number
+): Promise<{ synced: boolean; method: string; debug?: string }> {
+  if (!Number.isInteger(appId) || appId <= 0) {
+    return { synced: false, method: "invalid", debug: "invalid_appid" };
+  }
+
+  markAppUnignoredLocally(appId);
+  const trace: string[] = [];
+
+  try {
+    const dyn = resolveDynamicStore();
+    if (dyn) {
+      const candidates: Array<{ name: string; fn?: (...args: any[]) => any; args: any[] }> = [
+        { name: "UpdateAppIgnore", fn: dyn.UpdateAppIgnore, args: [appId, false, "1_5_9__", 0] },
+        { name: "SetAppIgnored", fn: dyn.SetAppIgnored, args: [appId, false, 0] },
+      ];
+      for (const cand of candidates) {
+        if (typeof cand.fn === "function") {
+          try {
+            const res = await cand.fn.apply(dyn, cand.args);
+            if (!isExplicitSteamIgnoreFailure(res)) {
+              if (isSteamActionSuccess(res)) {
+                markAppUnignoredLocally(appId);
+                return { synced: true, method: `dyn_${cand.name}` };
+              }
+              const verified = await fetchSteamUserGameInterestState(appId, { bypassCache: true });
+              if (verified && !verified.ignored) {
+                markAppUnignoredLocally(appId);
+                return { synced: true, method: `dyn_${cand.name}_verified` };
+              }
+              trace.push(`dyn:${cand.name}=unverified`);
+            } else {
+              trace.push(`dyn:${cand.name}=fail_${res?.success ?? typeof res}`);
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            trace.push(`dyn:${cand.name}=err:${msg.slice(0, 24)}`);
+          }
+        }
+      }
+    } else {
+      trace.push("dyn=none");
+    }
+  } catch {
+    trace.push("dyn=throw");
+  }
+
+  try {
+    const sessionId = await resolveSteamWebSessionId();
+    if (sessionId && typeof fetch === "function") {
+      const form = new FormData();
+      form.append("sessionid", sessionId);
+      form.append("appid", String(appId));
+      form.append("remove", "1");
+      form.append("snr", "1_5_9__");
+      form.append("ignore_reason", "0");
+
+      const url = "https://store.steampowered.com/recommended/ignorerecommendation";
+      try {
+        const resp = await fetch(url, {
+          method: "POST",
+          credentials: "include",
+          body: form,
+        });
+        if (resp.ok) {
+          const verified = await fetchSteamUserGameInterestState(appId, { bypassCache: true });
+          if (!verified || !verified.ignored) {
+            markAppUnignoredLocally(appId);
+            return { synced: true, method: "web_session" };
+          }
+        }
+      } catch {
+        const params = new URLSearchParams({
+          sessionid: sessionId,
+          appid: String(appId),
+          remove: "1",
+          snr: "1_5_9__",
+          ignore_reason: "0",
+        });
+        await fetch(`${url}/`, {
+          method: "POST",
+          mode: "no-cors",
+          credentials: "include",
+          body: params,
+        });
+      }
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    trace.push(`web=err:${msg.slice(0, 24)}`);
+  }
+
+  const verified = await fetchSteamUserGameInterestState(appId, { bypassCache: true });
+  if (verified && !verified.ignored) {
+    markAppUnignoredLocally(appId);
+    return { synced: true, method: "verified_interest" };
+  }
+
+  return { synced: false, method: "none", debug: trace.join("|") };
 }
 
 const FOCUS_SOURCE_BROWSER = 3; // EFocusSource.BROWSER: focus without triggering Steam auto-scroll

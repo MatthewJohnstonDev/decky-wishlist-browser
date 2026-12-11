@@ -1,28 +1,40 @@
 # Wishlist Browser (Decky Loader Plugin)
 
-Browse your Steam Wishlist in a native, controller-friendly Gaming Mode view with Steam Deck compatibility badges, review scores, **HowLongToBeat (HLTB)** completion times, and **IsThereAnyDeal (ITAD)** historical lows & multi-store price comparisons.
+Browse your Steam Wishlist, discover new PC game deals, and track upcoming releases in a native, controller-friendly Gaming Mode view — complete with SteamOS-style **Steam Deck compatibility & controller badges**, **Steam Family** library awareness, review scores, **HowLongToBeat (HLTB)** completion times, and **IsThereAnyDeal (ITAD)** historical lows & multi-store price comparisons.
 
 ## Features
-- **Quick Access Menu Launch**: Open your full-screen browser directly from **Quick Access Menu → Decky → Wishlist Browser → Open Wishlist Browser**, with configuration tucked under **Settings**.
-- **Two Built-In Tabs**:
-  - **Wishlist**: Filter, sort, and compare deals across released games on your Steam Wishlist (your active tab, filters, sort order, and scroll position persist when viewing store pages and pressing Back).
-  - **Release Calendar**: Dedicated chronological timeline for your **Upcoming Month-by-Month**, **Coming Soon / TBA**, and **Recently Released (Last 30 Days)** wishlist games, plus a one-click **Open Steam Personal Calendar** shortcut.
-- **Controller-First Card Actions**: Press **A** on any game for **Deals & Details**, or press **X** directly on a card to jump straight to its **Steam Store** page.
+- **Quick Access Menu Launch**: Open the full-screen browser from **Quick Access Menu → Decky → Wishlist Browser → Open Wishlist Browser**. Opening the QAM also silently pre-warms your Wishlist and Steam Family library in the background so the page opens nearly instantly.
+- **Three Built-In Tabs**:
+  - **Wishlist**: Filter, sort, and compare deals across released games on your Steam Wishlist. Your active tab, filters, sort order, and scroll position persist when viewing store pages and pressing Back.
+  - **Discover**: Browse trending PC deals powered by IsThereAnyDeal (**Hottest Deals**, **Most Popular**, **Most Wishlisted**) with automatic exclusion of games you already own, wishlist, or ignore on Steam. Hide unwanted titles with a reason (**Not Interested** or **Owned Elsewhere**, synced with Steam) or add finds straight to your Steam Wishlist — and inspect/restore locally hidden games anytime from **QAM → Settings → Maintenance → Ignored Apps**.
+  - **Release Calendar**: Switch between **Upcoming** (month-by-month timeline + Coming Soon / TBA) and **Recently Released** (last 30 days) for your wishlisted games, plus a one-click **Open Steam Personal Calendar** shortcut.
+- **Steam Family Library Awareness**:
+  - Automatically detects games shared by your **Steam Family** group and displays **In Family** / **In Family (N)** badges on cards and detail views.
+  - Filter your Wishlist by **All**, **Hide In Family**, or **Only In Family**, and toggle whether Steam Family games appear in **Discover**.
+- **Controller-First Card Actions**:
+  - Press **A** on any game for **Deals & Details** (live multi-store offers, HLTB breakdown, Metacritic link, and visual Price-Range Bar).
+  - Press **X** directly on a card to jump straight to its **Steam Store** page.
+  - Press **Y** on a Wishlist card to **Remove from Wishlist** (with confirmation), or on a Discover card to **Add to Wishlist** / **Hide**.
 - **Filter & Sort with a Controller**:
-  - Filters: **On Sale**, **★ Historical Low**, **Deck Verified+**, **Price** (`≤ $5`–`≤ $50`), **Metacritic (`70+`–`90+`)**, **Steam Reviews (`70%+`–`95%+`)**, **HLTB Length** (`<10h`, `10–25h`, `25h+`), and on-screen keyboard **Search**.
-  - Sorts: **Wishlist Priority**, **Biggest Discount**, **Price (Low → High)**, **Best vs Historical Low**, **Highest Rated**, **Highest Metacritic**, **Shortest to Beat (HLTB)**, **Recently Added**, and **Release Date**.
+  - Filters: **On Sale**, **★ Historical Low**, **Deck Verified+**, **Steam Family**, **Price** (`≤ $5`–`≤ $50`), **Metacritic** (`70+`–`90+`), **Steam Reviews** (`70%+`–`95%+`), **HLTB Length** (`<10h`, `10–25h`, `25h+`), **Release Date** (`Last 30d`, `90d`, `1y`, `Older`), and on-screen keyboard **Search** — with removable active-filter pills.
+  - Sorts: **Biggest Discount**, **Biggest Savings (Amount Off)**, **Wishlist Priority**, **Price (Low → High)**, **Best vs Historical Low**, **Highest Rated**, **Highest Metacritic**, **Shortest to Beat (HLTB)**, **Release Date (Newest / Oldest)**, and **Recently Added**.
 - **HowLongToBeat Integration**: Automatically fetches and caches Main Story, Main + Extras, and Completionist playtimes in SQLite.
-- **IsThereAnyDeal Integration**: With an optional free ITAD API key, displays all-time historical lows, a **visual Price-Range Bar** (**All-Time Low → Now → Regular**), bundle counts, and live store-by-store offers in the Game Detail modal — with configurable **ITAD Storefronts** and **Key / DRM Platform** filtering (`Steam Keys Only`, `Steam & GOG / DRM-Free`, or `All`) inside the QAM **Settings** sub-menu.
-- **Zero-Typing ITAD Key Setup**: Enter your ITAD API key via on-screen keyboard, scan a **QR code from your phone/PC** on the same Wi-Fi, or **import from a `.txt` file** on your Steam Deck.
+- **IsThereAnyDeal Integration**: With an optional free ITAD API key, unlocks the **Discover** tab plus all-time historical lows, a **visual Price-Range Bar** (**All-Time Low → Now → Regular**), bundle counts, and live store-by-store offers — with configurable **ITAD Storefronts** and **Key / DRM Platform** filtering (`Steam Keys Only`, `Steam & GOG / DRM-Free`, or `All`) inside QAM **Settings**.
+- **Zero-Typing ITAD Key Setup**: Enter your ITAD API key via on-screen keyboard, scan a **QR code from your phone/PC** on the same Wi-Fi (backed by a temporary auto-expiring LAN setup server), or **import from a `.txt` file** on your Steam Deck.
+- **v1.12 Performance Architecture**:
+  - **Persistent HTTP/HTTPS Keep-Alive Pooling** with transparent `gzip`/`deflate` decompression and automatic stale-socket retry.
+  - **Parallel Chunked Fetchers** across Steam StoreBrowse, ITAD lookups/overviews, HLTB, and Metacritic batches, overlapping Store + ITAD lookups with the wishlist fetch.
+  - **Two-Tier Cache (SQLite + Bounded L1 RAM)** preloaded on plugin startup, plus in-flight request coalescing and QAM background pre-warming.
+  - **Memoized Card Rendering** (`React.memo` `GameCard` + precomputed deal metrics) for smooth 60 FPS D-pad scrolling across large wishlists.
 
 ## Installation
-1. Download the plugin archive (`decky-wishlist-browser-v*.zip`) from the **[Releases](https://github.com/MatthewJohnstonDev/decky-wishlist-browser/releases)** page (under **Assets**, not "Source code (zip)").
+1. Download the plugin archive (`decky-wishlist-browser.zip`) from the **[Releases](https://github.com/MatthewJohnstonDev/decky-wishlist-browser/releases)** page (under **Assets**, not "Source code (zip)").
 2. Copy the ZIP to your SteamOS device (e.g. via Decky File Server into `/home/deck/Downloads`).
 3. On your Steam Deck / SteamOS device: **Decky Menu → Settings → Developer → Install Plugin from ZIP**.
 
 ## Optional: Setting Up IsThereAnyDeal (Recommended)
 1. Visit [isthereanydeal.com/dev/app/](https://isthereanydeal.com/dev/app/) and create a free app/API key.
-2. Open **Quick Access Menu → Decky → Wishlist Browser → HLTB & IsThereAnyDeal**.
+2. Open **Quick Access Menu → Decky → Wishlist Browser → Settings → HLTB & IsThereAnyDeal**.
 3. Choose one of three easy ways to add your key:
    - **Phone / PC (QR)**: Select **Setup ITAD Key from Phone / PC (QR)** and scan the QR code on the same Wi-Fi to paste the key from your phone or PC.
    - **`.txt` File Import**: Save the key into `/home/deck/Downloads/itad-key.txt` and select **Import ITAD Key from .txt File**.

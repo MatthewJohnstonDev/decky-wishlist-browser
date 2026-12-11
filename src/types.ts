@@ -194,10 +194,18 @@ export interface DiagnosticsResponse {
   itadOverviewCount: number;
   hltbCachedCount: number;
   metacriticCachedCount?: number;
+  ignoredAppsCount?: number;
   dbSizeBytes: number;
   itadConfigured: boolean;
   country: string;
   lastError: string | null;
+}
+
+export interface IgnoredAppEntry {
+  appId: number;
+  name: string;
+  reason: "not_interested" | "owned_elsewhere";
+  ignoredAt: number;
 }
 
 export type BrowserTab = "wishlist" | "hot_deals" | "calendar";

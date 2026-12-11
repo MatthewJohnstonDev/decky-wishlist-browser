@@ -1,0 +1,702 @@
+from __future__ import annotations
+
+import concurrent.futures
+import html
+import json
+import re
+import threading
+import time
+import urllib.error
+import urllib.parse
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import decky
+
+from py_modules.cache import CacheStore, WISHLIST_MEM_TTL_SECONDS
+
+RATE_LIMIT_COOLDOWN_SECONDS = 120
+STORE_BROWSE_WORKERS = 6
+MC_BATCH_WORKERS = 5
+
+ALLOWED_HLTB_MODES = ("off", "main", "main_extra", "completionist", "all")
+ALLOWED_ITAD_DRM_FILTERS = ("all", "steam", "steam_gog")
+ALLOWED_SORTS = (
+    "priority",
+    "discount",
+    "savings",
+    "price_asc",
+    "deal_score",
+    "reviews",
+    "metacritic",
+    "hltb_asc",
+    "date_added",
+    "release_date",
+    "release_date_asc",
+)
+
+DEFAULT_SETTINGS: Dict[str, Any] = {
+    "itadApiKey": "",
+    "country": "AUTO",
+    "steamIdOverride": "",
+    "hltbDisplay": "main",
+    "autoFetchHltb": True,
+    "cardsPerRow": 3,
+    "defaultSort": "discount",
+    "itadShops": [],
+    "itadDrmFilter": "all",
+}
+
+BLOCK_TAG_RE = re.compile(r"<(?:br\s*/?|/?(?:p|div|li|ul|ol|h[1-6]|tr)[^>]*)>", re.IGNORECASE)
+TAG_RE = re.compile(r"<[^>]+>")
+WHITESPACE_RE = re.compile(r"\s+")
+COUNTRY_RE = re.compile(r"^[A-Z]{2}$")
+STEAMID64_RE = re.compile(r"^\d{17}$")
+
+
+def to_int(value: Any, default: Optional[int] = None) -> Optional[int]:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def to_float(value: Any, default: Optional[float] = None) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def clean_html_text(raw: Optional[str]) -> str:
+    """Decode HTML entities, strip tags, and normalize whitespace."""
+    if not raw:
+        return ""
+    unescaped = html.unescape(str(raw))
+    with_breaks = BLOCK_TAG_RE.sub(" ", unescaped)
+    stripped = TAG_RE.sub("", with_breaks)
+    return WHITESPACE_RE.sub(" ", stripped).strip()
+
+
+def normalize_country(country: Optional[str], fallback: str = "US") -> str:
+    """Normalize a Steam/ITAD 2-letter country code, resolving AUTO via fallback."""
+    fb = (fallback or "US").strip().upper()
+    if not COUNTRY_RE.match(fb):
+        fb = "US"
+    candidate = (country or "").strip().upper()
+    if not candidate or candidate == "AUTO":
+        return fb
+    if COUNTRY_RE.match(candidate):
+        return candidate
+    return fb
+
+
+def validate_settings(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Sanitize and clamp persisted settings against DEFAULT_SETTINGS."""
+    merged = dict(DEFAULT_SETTINGS)
+    if isinstance(raw, dict):
+        merged.update(raw)
+
+    itad_key = str(merged.get("itadApiKey") or "").strip()
+    country_raw = str(merged.get("country") or "AUTO").strip().upper()
+    country = "AUTO" if country_raw == "AUTO" else (
+        country_raw if COUNTRY_RE.match(country_raw) else "AUTO"
+    )
+
+    steam_override_raw = str(merged.get("steamIdOverride") or "").strip()
+    steam_override = steam_override_raw if STEAMID64_RE.match(steam_override_raw) else ""
+
+    hltb_display = str(merged.get("hltbDisplay") or "main")
+    if hltb_display not in ALLOWED_HLTB_MODES:
+        hltb_display = "main"
+
+    cards_per_row = to_int(merged.get("cardsPerRow"), 3) or 3
+    cards_per_row = max(2, min(4, cards_per_row))
+
+    default_sort = str(merged.get("defaultSort") or "discount")
+    if default_sort not in ALLOWED_SORTS:
+        default_sort = "discount"
+
+    raw_shops = merged.get("itadShops")
+    clean_shop_set = set()
+    if isinstance(raw_shops, list):
+        for entry in raw_shops:
+            sid = to_int(entry)
+            if sid is not None and 1 <= sid <= 9999:
+                clean_shop_set.add(sid)
+    clean_shops = sorted(clean_shop_set)[:100]
+
+    drm_filter = str(merged.get("itadDrmFilter") or "all").strip().lower()
+    if drm_filter not in ALLOWED_ITAD_DRM_FILTERS:
+        drm_filter = "all"
+
+    return {
+        "itadApiKey": itad_key,
+        "country": country,
+        "steamIdOverride": steam_override,
+        "hltbDisplay": hltb_display,
+        "autoFetchHltb": bool(merged.get("autoFetchHltb", True)),
+        "cardsPerRow": cards_per_row,
+        "defaultSort": default_sort,
+        "itadShops": clean_shops,
+        "itadDrmFilter": drm_filter,
+    }
+
+
+def parse_wishlist_response(data: Any) -> List[Dict[str, Any]]:
+    """Parse Steam's IWishlistService/GetWishlist/v1 JSON response."""
+    if not isinstance(data, dict):
+        return []
+    resp = data.get("response")
+    if not isinstance(resp, dict):
+        return []
+    raw_items = resp.get("items")
+    if not isinstance(raw_items, list):
+        return []
+
+    parsed: List[Dict[str, Any]] = []
+    seen: set[int] = set()
+    for entry in raw_items:
+        if not isinstance(entry, dict):
+            continue
+        app_id = to_int(entry.get("appid"))
+        if app_id is None or app_id <= 0 or app_id in seen:
+            continue
+        seen.add(app_id)
+        parsed.append(
+            {
+                "appId": app_id,
+                "priority": to_int(entry.get("priority"), 0) or 0,
+                "dateAdded": to_int(entry.get("date_added"), 0) or 0,
+            }
+        )
+    return parsed
+
+
+def build_steam_asset_url(assets: Any, app_id: int) -> str:
+    """Resolve the best store header artwork URL from Steam StoreBrowse assets."""
+    fallback = (
+        f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{app_id}/header.jpg"
+    )
+    if not isinstance(assets, dict):
+        return fallback
+
+    fmt = str(assets.get("asset_url_format") or "").strip()
+    filename = (
+        assets.get("header")
+        or assets.get("main_capsule")
+        or assets.get("library_capsule_2x")
+        or assets.get("library_capsule")
+    )
+    if fmt and filename:
+        rel_path = fmt.replace("${FILENAME}", str(filename)).lstrip("/")
+        return f"https://shared.fastly.steamstatic.com/store_item_assets/{rel_path}"
+    return fallback
+
+
+def parse_store_browse_item(item: Dict[str, Any], country: str) -> Dict[str, Any]:
+    """Normalize a single IStoreBrowseService/GetItems/v1 item into frontend-ready fields."""
+    app_id = to_int(item.get("appid") or item.get("id"), 0) or 0
+    raw_name = str(item.get("name") or "").strip()
+    has_real_name = bool(raw_name)
+    name = raw_name or f"App {app_id}"
+    is_visible = item.get("visible", True) is not False
+    basic = item.get("basic_info") if isinstance(item.get("basic_info"), dict) else {}
+    short_desc = clean_html_text(basic.get("short_description"))
+
+    developers = [
+        str(d.get("name")).strip()
+        for d in (basic.get("developers") or [])
+        if isinstance(d, dict) and d.get("name")
+    ][:3]
+    publishers = [
+        str(p.get("name")).strip()
+        for p in (basic.get("publishers") or [])
+        if isinstance(p, dict) and p.get("name")
+    ][:2]
+
+    tags: List[str] = []
+    for tag in (item.get("tags") or [])[:5]:
+        if isinstance(tag, dict) and tag.get("name"):
+            tags.append(str(tag["name"]).strip())
+        elif isinstance(tag, str) and tag.strip():
+            tags.append(tag.strip())
+
+    is_free = bool(item.get("is_free", False))
+    bpo = (
+        item.get("best_purchase_option")
+        if isinstance(item.get("best_purchase_option"), dict)
+        else None
+    )
+
+    price_cents: Optional[int] = None
+    original_cents: Optional[int] = None
+    formatted_price = ""
+    formatted_original: Optional[str] = None
+    discount_pct = 0
+    discount_end: Optional[int] = None
+
+    if bpo is not None:
+        price_cents = to_int(bpo.get("final_price_in_cents"))
+        original_cents = to_int(bpo.get("original_price_in_cents"))
+        formatted_price = str(bpo.get("formatted_final_price") or "").strip()
+        formatted_original = str(bpo.get("formatted_original_price") or "").strip() or None
+        discount_pct = max(0, min(100, to_int(bpo.get("discount_pct"), 0) or 0))
+        if original_cents is None and price_cents is not None:
+            original_cents = price_cents
+
+        active_discounts = bpo.get("active_discounts")
+        if isinstance(active_discounts, list) and active_discounts:
+            first_disc = active_discounts[0]
+            if isinstance(first_disc, dict):
+                discount_end = to_int(first_disc.get("discount_end_date"))
+        if price_cents == 0 and not formatted_price:
+            formatted_price = "Free"
+            is_free = True
+    elif is_free:
+        price_cents = 0
+        original_cents = 0
+        formatted_price = "Free"
+
+    release = item.get("release") if isinstance(item.get("release"), dict) else {}
+    release_date = to_int(release.get("steam_release_date") or release.get("original_release_date"))
+    is_coming_soon = bool(release.get("is_coming_soon", False))
+    is_early_access = bool(release.get("is_early_access", False))
+    release_text = str(
+        release.get("custom_release_date_message") or ""
+    ).strip() or None
+    if is_coming_soon and not formatted_price and price_cents is None:
+        formatted_price = "Coming Soon"
+
+    platforms = item.get("platforms") if isinstance(item.get("platforms"), dict) else {}
+    deck_category = to_int(platforms.get("steam_deck_compat_category"), 0) or 0
+
+    categories = item.get("categories")
+    if isinstance(categories, dict):
+        cat_ids: set[int] = set()
+        for cat_key in ("controller_categoryids", "feature_categoryids"):
+            raw_ids = categories.get(cat_key)
+            if isinstance(raw_ids, list):
+                for raw_cid in raw_ids:
+                    cid = to_int(raw_cid)
+                    if cid is not None:
+                        cat_ids.add(cid)
+        if cat_ids.intersection({28, 55, 57, 59}):
+            controller_support = "full"
+        elif cat_ids.intersection({18, 56, 58, 60}):
+            controller_support = "partial"
+        else:
+            controller_support = "none"
+    else:
+        controller_support = "unknown"
+
+    reviews_obj = item.get("reviews") if isinstance(item.get("reviews"), dict) else {}
+    summary: Dict[str, Any] = {}
+    for key in ("summary_filtered", "summary_language_specific", "summary_unfiltered"):
+        cand = reviews_obj.get(key)
+        if isinstance(cand, dict):
+            cand_count = max(0, to_int(cand.get("review_count"), 0) or 0)
+            if cand_count > 0 or not summary:
+                summary = cand
+            if cand_count > 0:
+                break
+
+    review_count = max(0, to_int(summary.get("review_count"), 0) or 0)
+    review_percent = to_int(summary.get("percent_positive"))
+    if review_count <= 0:
+        review_percent = None
+    review_score = to_int(summary.get("review_score"))
+    review_label = str(summary.get("review_score_label") or "").strip() or None
+    app_type = to_int(item.get("type"))
+    related_items = item.get("related_items") if isinstance(item.get("related_items"), dict) else {}
+    has_parent_app = bool(to_int(related_items.get("parent_appid")))
+    is_dlc = bool(app_type == 4 or has_parent_app)
+
+    return {
+        "appId": app_id,
+        "country": country,
+        "name": name,
+        "hasRealName": has_real_name,
+        "isVisible": is_visible,
+        "appType": app_type,
+        "isDlc": is_dlc,
+        "shortDescription": short_desc,
+        "headerImage": build_steam_asset_url(item.get("assets"), app_id),
+        "developers": developers,
+        "publishers": publishers,
+        "tags": tags,
+        "isFree": is_free,
+        "priceCents": price_cents,
+        "originalPriceCents": original_cents,
+        "formattedPrice": formatted_price,
+        "formattedOriginalPrice": formatted_original,
+        "discountPct": discount_pct,
+        "discountEndDate": discount_end,
+        "deckCategory": deck_category,
+        "controllerSupport": controller_support,
+        "releaseDate": release_date,
+        "isComingSoon": is_coming_soon,
+        "isEarlyAccess": is_early_access,
+        "releaseText": release_text,
+        "reviewPercent": review_percent,
+        "reviewCount": review_count,
+        "reviewLabel": review_label,
+        "reviewScore": review_score,
+    }
+
+
+def build_fallback_store_item(
+    app_id: int,
+    country: str,
+    *,
+    name: Optional[str] = None,
+    header_image: Optional[str] = None,
+    price_cents: Optional[int] = None,
+    original_price_cents: Optional[int] = None,
+    discount_pct: int = 0,
+) -> Dict[str, Any]:
+    """Build a minimal StoreBrowse-shaped dict when Steam returns no metadata for an app."""
+    return {
+        "appId": app_id,
+        "country": country,
+        "name": name or f"App {app_id}",
+        "shortDescription": "",
+        "headerImage": header_image or build_steam_asset_url(None, app_id),
+        "developers": [],
+        "publishers": [],
+        "tags": [],
+        "isFree": False,
+        "priceCents": price_cents,
+        "originalPriceCents": original_price_cents,
+        "formattedPrice": "",
+        "formattedOriginalPrice": None,
+        "discountPct": discount_pct,
+        "discountEndDate": None,
+        "deckCategory": 0,
+        "controllerSupport": "unknown",
+        "releaseDate": None,
+        "isComingSoon": False,
+        "isEarlyAccess": False,
+        "releaseText": None,
+        "reviewPercent": None,
+        "reviewCount": 0,
+        "reviewLabel": None,
+        "reviewScore": None,
+    }
+
+
+def store_has_real_name(store: Optional[Dict[str, Any]], app_id: int) -> bool:
+    if not isinstance(store, dict):
+        return False
+    if store.get("hasRealName") is False:
+        return False
+    name = str(store.get("name") or "").strip()
+    return bool(name) and name != f"App {app_id}"
+
+
+def select_best_steam_candidate(
+    candidate_ids: List[int],
+    store_map: Dict[int, Dict[str, Any]],
+) -> Optional[Tuple[int, Optional[Dict[str, Any]]]]:
+    """
+    Choose the best visible base-game Steam AppID among ITAD candidates (e.g. preferring
+    worldwide App 49520 'Borderlands 2' over regional App 217490 'Borderlands 2 RU').
+    Returns None if every candidate with Steam metadata is DLC or a non-game app type.
+    """
+    scored: List[Tuple[Tuple[int, int, int, int, int], int, Optional[Dict[str, Any]]]] = []
+    saw_non_game_only = False
+
+    for aid in candidate_ids:
+        store = store_map.get(aid)
+        if isinstance(store, dict):
+            app_type = store.get("appType")
+            if store.get("isDlc") or (app_type is not None and app_type != 0):
+                saw_non_game_only = True
+                continue
+            is_visible = 1 if store.get("isVisible", True) is not False else 0
+            has_real_name = 1 if store_has_real_name(store, aid) else 0
+            has_price = 1 if (store.get("priceCents") is not None or store.get("isFree")) else 0
+            reviews = max(0, to_int(store.get("reviewCount"), 0) or 0)
+            scored.append(((is_visible, has_real_name, has_price, reviews, -aid), aid, store))
+        else:
+            scored.append(((0, 0, 0, 0, -aid), aid, None))
+
+    if not scored:
+        return None if saw_non_game_only else None
+
+    scored.sort(key=lambda entry: entry[0], reverse=True)
+    _, best_aid, best_store = scored[0]
+    return best_aid, best_store
+
+
+def parse_metacritic_response(app_id: int, data: Any) -> Dict[str, Any]:
+    """Extract Metacritic score and URL from Steam appdetails filters=metacritic payload."""
+    if not isinstance(data, dict):
+        return {"score": None, "url": None, "loaded": True}
+    entry = data.get(str(app_id))
+    if not isinstance(entry, dict) or not entry.get("success"):
+        return {"score": None, "url": None, "loaded": True}
+    app_data = entry.get("data")
+    if not isinstance(app_data, dict):
+        return {"score": None, "url": None, "loaded": True}
+    mc = app_data.get("metacritic")
+    if not isinstance(mc, dict):
+        return {"score": None, "url": None, "loaded": True}
+    score = to_int(mc.get("score"))
+    if score is not None and (score < 0 or score > 100):
+        score = None
+    url = str(mc.get("url") or "").strip() or None
+    return {"score": score, "url": url, "loaded": True}
+
+
+# ------------------------------------------------------------------
+# Steam Network Fetchers
+# ------------------------------------------------------------------
+
+
+def fetch_steam_wishlist_sync(
+    steam_id: str,
+    *,
+    cache: CacheStore,
+    http_get_json: Callable[[str], Any],
+    force_refresh: bool = False,
+) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    if not STEAMID64_RE.match(steam_id):
+        return [], "Invalid or missing SteamID64"
+    now = time.time()
+    if not force_refresh:
+        with cache._mem_lock:
+            cached = cache.wishlist_mem.get(steam_id)
+            if cached is not None and (now - cached[1]) <= WISHLIST_MEM_TTL_SECONDS:
+                return list(cached[0]), None
+    url = (
+        "https://api.steampowered.com/IWishlistService/GetWishlist/v1/"
+        f"?steamid={urllib.parse.quote(steam_id)}"
+    )
+    try:
+        data = http_get_json(url)
+        parsed = parse_wishlist_response(data)
+        if parsed:
+            with cache._mem_lock:
+                cache.wishlist_mem[steam_id] = (list(parsed), time.time())
+        return parsed, None
+    except urllib.error.HTTPError as exc:
+        return [], f"Steam wishlist HTTP {exc.code}"
+    except Exception as exc:
+        return [], f"Steam wishlist fetch failed: {exc}"
+
+
+def fetch_store_browse_chunk_sync(
+    chunk: List[int],
+    country: str,
+    *,
+    http_get_json: Callable[[str], Any],
+) -> List[Dict[str, Any]]:
+    input_payload = {
+        "ids": [{"appid": int(aid)} for aid in chunk],
+        "context": {
+            "language": "english",
+            "country_code": country,
+        },
+        "data_request": {
+            "include_assets": True,
+            "include_release": True,
+            "include_platforms": True,
+            "include_reviews": True,
+            "include_basic_info": True,
+            "include_tag_count": 5,
+        },
+    }
+    encoded = urllib.parse.quote(json.dumps(input_payload, separators=(",", ":")))
+    url = f"https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json={encoded}"
+    try:
+        resp = http_get_json(url)
+        raw_items = (resp.get("response") or {}).get("store_items") or []
+        parsed_chunk: List[Dict[str, Any]] = []
+        for raw_item in raw_items:
+            if not isinstance(raw_item, dict):
+                continue
+            parsed = parse_store_browse_item(raw_item, country)
+            if parsed["appId"] > 0:
+                parsed_chunk.append(parsed)
+        return parsed_chunk
+    except Exception as exc:
+        decky.logger.warning(f"IStoreBrowseService batch failed: {exc}")
+        return []
+
+
+def fetch_store_browse_batch_sync(
+    app_ids: List[int],
+    country: str,
+    *,
+    cache: CacheStore,
+    io_pool: concurrent.futures.ThreadPoolExecutor,
+    http_get_json: Callable[[str], Any],
+) -> Dict[int, Dict[str, Any]]:
+    if not app_ids:
+        return {}
+    chunks = [app_ids[idx : idx + 50] for idx in range(0, len(app_ids), 50)]
+    all_parsed: List[Dict[str, Any]] = []
+
+    if len(chunks) == 1:
+        all_parsed = fetch_store_browse_chunk_sync(
+            chunks[0], country, http_get_json=http_get_json
+        )
+    else:
+        futures = [
+            io_pool.submit(
+                fetch_store_browse_chunk_sync,
+                chunk,
+                country,
+                http_get_json=http_get_json,
+            )
+            for chunk in chunks
+        ]
+        for fut in futures:
+            try:
+                all_parsed.extend(fut.result())
+            except Exception as exc:
+                decky.logger.warning(f"IStoreBrowseService worker failed: {exc}")
+
+    if all_parsed:
+        cache.write_store(all_parsed, country)
+
+    return {item["appId"]: item for item in all_parsed}
+
+
+def resolve_store_for_ids_sync(
+    app_ids: List[int],
+    country: str,
+    force_refresh: bool,
+    *,
+    cache: CacheStore,
+    io_pool: concurrent.futures.ThreadPoolExecutor,
+    http_get_json: Callable[[str], Any],
+) -> Dict[int, Dict[str, Any]]:
+    if not app_ids:
+        return {}
+    store_map = {} if force_refresh else cache.read_store(app_ids, country)
+    missing_store_ids = [aid for aid in app_ids if aid not in store_map]
+    if missing_store_ids:
+        fetched_store = fetch_store_browse_batch_sync(
+            missing_store_ids,
+            country,
+            cache=cache,
+            io_pool=io_pool,
+            http_get_json=http_get_json,
+        )
+        store_map.update(fetched_store)
+    return store_map
+
+
+def fetch_metacritic_sync(
+    app_id: int,
+    *,
+    cache: CacheStore,
+    http_get_json: Callable[[str], Any],
+    rate_limit_state: List[float],
+    write_cache: bool = True,
+) -> Tuple[Dict[str, Any], bool]:
+    if app_id <= 0 or time.time() < rate_limit_state[0]:
+        return {"score": None, "url": None, "loaded": False}, False
+    url = (
+        f"https://store.steampowered.com/api/appdetails"
+        f"?appids={app_id}&filters=metacritic"
+    )
+    try:
+        data = http_get_json(url)
+        parsed = parse_metacritic_response(app_id, data)
+        if write_cache:
+            cache.write_metacritic_batch([(app_id, parsed["score"], parsed["url"])])
+        return parsed, True
+    except urllib.error.HTTPError as exc:
+        if exc.code == 429:
+            rate_limit_state[0] = time.time() + RATE_LIMIT_COOLDOWN_SECONDS
+            return {"score": None, "url": None, "loaded": False}, False
+        if exc.code in (400, 404):
+            if write_cache:
+                cache.write_metacritic_batch([(app_id, None, None)])
+            return {"score": None, "url": None, "loaded": True}, True
+        return {"score": None, "url": None, "loaded": False}, False
+    except Exception as exc:
+        decky.logger.info(f"Metacritic lookup failed for app {app_id}: {exc}")
+        return {"score": None, "url": None, "loaded": False}, False
+
+
+def fetch_metacritic_batch_sync(
+    app_ids: List[int],
+    *,
+    cache: CacheStore,
+    io_pool: concurrent.futures.ThreadPoolExecutor,
+    http_get_json: Callable[[str], Any],
+    rate_limit_state: List[float],
+) -> Dict[str, Dict[str, Any]]:
+    clean_ids: List[int] = []
+    seen: set[int] = set()
+    for raw_id in app_ids[:20]:
+        aid = to_int(raw_id)
+        if aid and aid > 0 and aid not in seen:
+            seen.add(aid)
+            clean_ids.append(aid)
+    if not clean_ids:
+        return {}
+
+    cached = cache.read_metacritic_batch(clean_ids)
+    out: Dict[str, Dict[str, Any]] = {}
+    to_fetch: List[int] = []
+
+    for aid in clean_ids:
+        if aid in cached:
+            out[str(aid)] = cached[aid]
+        else:
+            to_fetch.append(aid)
+
+    if not to_fetch:
+        return out
+
+    to_write: List[Tuple[int, Optional[int], Optional[str]]] = []
+    if len(to_fetch) == 1:
+        parsed, should_write = fetch_metacritic_sync(
+            to_fetch[0],
+            cache=cache,
+            http_get_json=http_get_json,
+            rate_limit_state=rate_limit_state,
+            write_cache=False,
+        )
+        out[str(to_fetch[0])] = parsed
+        if should_write:
+            to_write.append((to_fetch[0], parsed["score"], parsed["url"]))
+    else:
+        sem = threading.Semaphore(MC_BATCH_WORKERS)
+
+        def _bounded_mc(aid: int) -> Tuple[int, Dict[str, Any], bool]:
+            with sem:
+                parsed, should_write = fetch_metacritic_sync(
+                    aid,
+                    cache=cache,
+                    http_get_json=http_get_json,
+                    rate_limit_state=rate_limit_state,
+                    write_cache=False,
+                )
+                return aid, parsed, should_write
+
+        futures = [io_pool.submit(_bounded_mc, aid) for aid in to_fetch]
+        for fut in futures:
+            aid, parsed, should_write = fut.result()
+            out[str(aid)] = parsed
+            if should_write:
+                to_write.append((aid, parsed["score"], parsed["url"]))
+
+    if to_write:
+        cache.write_metacritic_batch(to_write)
+
+    return out
+
+
+# Backward-compatible aliases
+_to_int = to_int
+_to_float = to_float
+_store_has_real_name = store_has_real_name

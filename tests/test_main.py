@@ -1061,6 +1061,88 @@ class PluginEndToEndTest(unittest.TestCase):
         finally:
             asyncio.run(plugin2._unload())
 
+    def test_key_setup_server_strong_token_and_auto_shutdown_timer(self):
+        import time as _time
+        import urllib.parse
+        import urllib.request
+
+        try:
+            started = asyncio.run(
+                self.plugin.start_key_setup_server(bind_host="127.0.0.1", ttl_seconds=0.25)
+            )
+            self.assertTrue(started["ok"])
+            self.assertTrue(started["running"])
+            parsed = urllib.parse.urlparse(started["url"])
+            token = parsed.path.lstrip("/")
+            # secrets.token_urlsafe(16) produces 22 URL-safe base64 characters (~128 bits entropy)
+            self.assertGreaterEqual(len(token), 20)
+
+            # Wrong token path is rejected with 404
+            bad_url = f"http://{parsed.netloc}/wrong-token"
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(bad_url, timeout=5)
+            self.assertEqual(ctx.exception.code, 404)
+            ctx.exception.close()
+
+            # Wait past TTL without polling; threading.Timer must auto-shutdown the server
+            _time.sleep(0.45)
+            self.assertIsNone(self.plugin._key_server._server)
+            status = asyncio.run(self.plugin.get_key_setup_status())
+            self.assertFalse(status["running"])
+        finally:
+            asyncio.run(self.plugin.stop_key_setup_server())
+
+    def test_bounded_lru_l1_eviction_and_ignored_apps_details_and_vacuum(self):
+        # BoundedLRUDict evicts least-recently-used key when maxsize is exceeded
+        lru = main.BoundedLRUDict(3)
+        lru["a"] = 1
+        lru["b"] = 2
+        lru["c"] = 3
+        self.assertEqual(lru.get("a"), 1)  # refresh 'a', making 'b' LRU
+        lru["d"] = 4
+        self.assertEqual(list(lru.keys()), ["c", "a", "d"])
+
+        # Cache one game locally, leave another uncached to test StoreBrowse fallback
+        self.plugin._write_store_cache(
+            [
+                {
+                    "appId": 413150,
+                    "country": "US",
+                    "name": "Stardew Valley",
+                    "controllerSupport": "full",
+                }
+            ],
+            "US",
+        )
+        asyncio.run(self.plugin.ignore_app(413150, "owned_elsewhere"))
+        asyncio.run(self.plugin.ignore_app(1145360, "not_interested"))
+
+        diag = asyncio.run(self.plugin.get_diagnostics())
+        self.assertEqual(diag["ignoredAppsCount"], 2)
+
+        def fake_get(url, headers=None):
+            if "IStoreBrowseService/GetItems" in url:
+                return {
+                    "response": {
+                        "store_items": [{"appid": 1145360, "name": "Hades"}]
+                    }
+                }
+            raise AssertionError(f"Unexpected GET: {url}")
+
+        with mock.patch.object(self.plugin, "_http_get_json", side_effect=fake_get):
+            details = asyncio.run(self.plugin.get_ignored_apps_details("US"))
+        self.assertEqual(len(details), 2)
+        by_id = {d["appId"]: d for d in details}
+        self.assertEqual(by_id[413150]["name"], "Stardew Valley")
+        self.assertEqual(by_id[413150]["reason"], "owned_elsewhere")
+        self.assertEqual(by_id[1145360]["name"], "Hades")
+        self.assertEqual(by_id[1145360]["reason"], "not_interested")
+
+        # clear_cache runs VACUUM cleanly and preserves ignored_apps
+        cleared = asyncio.run(self.plugin.clear_cache())
+        self.assertTrue(cleared["ok"])
+        self.assertEqual(asyncio.run(self.plugin.get_ignored_apps()), [413150, 1145360])
+
 
 if __name__ == "__main__":
     unittest.main()
