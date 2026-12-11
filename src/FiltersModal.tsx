@@ -119,7 +119,7 @@ const FILTERS_MODAL_CSS = `
 `;
 
 export interface FiltersModalProps {
-  mode: "wishlist" | "hot_deals" | "for_you";
+  mode: "wishlist" | "hot_deals";
   initialFilters: WishlistFilters;
   country: string;
   itadConfigured?: boolean;
@@ -176,10 +176,8 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
     [draft, mode, draftIncludeFamily]
   );
 
-  const isDiscoverFamilyMode = mode === "hot_deals" || mode === "for_you";
-
   const willReloadForFamily =
-    isDiscoverFamilyMode && !initialIncludeFamilyGames && draftIncludeFamily;
+    mode === "hot_deals" && !initialIncludeFamilyGames && draftIncludeFamily;
 
   const liveMatchCount = useMemo(() => {
     if (!gamesForCount || willReloadForFamily) {
@@ -220,7 +218,7 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
   };
 
   const handleApply = () => {
-    onApply(draft, isDiscoverFamilyMode ? draftIncludeFamily : undefined);
+    onApply(draft, mode === "hot_deals" ? draftIncludeFamily : undefined);
     closeModal?.();
   };
 
@@ -229,7 +227,7 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
   const showWishlistFamilyRow =
     mode === "wishlist" && (showFamilyOption || activeFamilyFilter !== "all");
   const showDiscoverFamilyToggle =
-    isDiscoverFamilyMode && (showFamilyOption || draftIncludeFamily);
+    mode === "hot_deals" && (showFamilyOption || draftIncludeFamily);
   const showHistoricalLowToggle =
     mode === "hot_deals" || itadConfigured || draft.historicalLowOnly;
 
@@ -259,11 +257,7 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
             <FaFilter color="#66c0f4" size={14} />
             <span style={{ fontSize: "17px", fontWeight: 800, color: "#ffffff" }}>
-              {mode === "wishlist"
-                ? "Wishlist Filters"
-                : mode === "for_you"
-                  ? "For You Filters"
-                  : "Discover Filters"}
+              {mode === "wishlist" ? "Wishlist Filters" : "Discover Filters"}
             </span>
             {activeCount > 0 && (
               <span
@@ -312,7 +306,7 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
                 navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
                 style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}
               >
-                {(mode === "wishlist" || mode === "for_you") && (
+                {mode === "wishlist" && (
                   <Focusable
                     className={`dwb-filter-pill ${
                       draft.onSaleOnly ? "dwb-filter-pill-active" : ""

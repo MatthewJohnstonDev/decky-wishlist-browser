@@ -1,6 +1,7 @@
 import { findModule, findModuleExport, getFocusNavController, Navigation } from "@decky/ui";
-import type { OwnedGameSignal, SteamFamilyLibrary } from "./types";
+import type { SteamFamilyLibrary } from "./types";
 import {
+  decodeSteamIgnoreListProtobuf,
   decodeSteamInterestStateProtobuf,
   encodeSteamAppIdProtobuf,
   steamId64ToAccountId,
@@ -50,7 +51,17 @@ export function readClientWishlistAppIds(): number[] {
 
   const extractFromStore = (store: any) => {
     if (!store || typeof store !== "object") return;
-    const candidates = [store.m_setWishlistedApps, store.m_setWishlist, store.rgWishlist];
+    const readData = typeof store.ReadData === "function" ? store.ReadData() : null;
+    const candidates = [
+      store.m_setWishlistedApps,
+      store.m_setWishlist,
+      store.rgWishlist,
+      typeof store.GetWishlistGamesInUserOrder === "function"
+        ? store.GetWishlistGamesInUserOrder()
+        : null,
+      readData?.setWishlist,
+      readData?.rgWishlistInOrder,
+    ];
     for (const cand of candidates) {
       if (cand instanceof Set) {
         cand.forEach((v) => {
@@ -67,9 +78,17 @@ export function readClientWishlistAppIds(): number[] {
   };
 
   try {
-    extractFromStore((window as any).dynamicStore);
+    extractFromStore(resolveDynamicStore());
   } catch {
     // Ignore
+  }
+
+  if (result.size === 0) {
+    try {
+      extractFromStore((window as any).dynamicStore);
+    } catch {
+      // Ignore
+    }
   }
 
   if (result.size === 0) {
@@ -122,7 +141,49 @@ function collectPositiveSteamAppIds(source: unknown, target: Set<number>): void 
   }
 }
 
+let cachedDynamicStoreSingleton: any | undefined;
+
 function resolveDynamicStore(): any {
+  // 1. Modern SteamUI CDynamicStore singleton (`CDynamicStore.Get()` in steamui bundles)
+  if (cachedDynamicStoreSingleton !== undefined && cachedDynamicStoreSingleton !== null) {
+    return cachedDynamicStoreSingleton;
+  }
+  try {
+    const DynamicStoreClass = findModuleExport(
+      (e: any) =>
+        typeof e === "function" &&
+        typeof e.Get === "function" &&
+        typeof e.prototype?.UpdateAppIgnore === "function" &&
+        typeof e.prototype?.BIsGameIgnored === "function"
+    );
+    if (DynamicStoreClass) {
+      const inst = DynamicStoreClass.Get();
+      if (inst && typeof inst === "object") {
+        cachedDynamicStoreSingleton = inst;
+        return inst;
+      }
+    }
+  } catch {
+    // Ignore
+  }
+
+  try {
+    const inst = findModuleExport(
+      (e: any) =>
+        e &&
+        typeof e === "object" &&
+        typeof e.UpdateAppIgnore === "function" &&
+        (typeof e.BIsGameIgnored === "function" || typeof e.BIsAppIgnored === "function")
+    );
+    if (inst && typeof inst === "object") {
+      cachedDynamicStoreSingleton = inst;
+      return inst;
+    }
+  } catch {
+    // Ignore
+  }
+
+  // 2. Legacy global `window.dynamicStore`
   try {
     const direct = (window as any).dynamicStore ?? (globalThis as any).dynamicStore;
     if (direct && typeof direct === "object") {
@@ -132,6 +193,7 @@ function resolveDynamicStore(): any {
     // Ignore
   }
 
+  // 3. Legacy webpack module scan
   try {
     const mod = findModule(
       (m: any) =>
@@ -290,10 +352,19 @@ export function readClientExcludedAppIds(
       collectPositiveSteamAppIds(dyn.m_setWishlistedApps, excluded);
       collectPositiveSteamAppIds(dyn.m_setWishlist, excluded);
       collectPositiveSteamAppIds(dyn.rgWishlist, excluded);
+      const readData = typeof dyn.ReadData === "function" ? dyn.ReadData() : null;
+      if (readData && typeof readData === "object") {
+        collectPositiveSteamAppIds(readData.setOwnedApps, excluded);
+        collectPositiveSteamAppIds(readData.mapIgnoredApps, excluded);
+        collectPositiveSteamAppIds(readData.setWishlist, excluded);
+        collectPositiveSteamAppIds(readData.rgWishlistInOrder, excluded);
+      }
     }
   } catch {
     // Ignore
   }
+
+  cachedSteamIgnoredSet.forEach((aid) => excluded.add(aid));
 
   try {
     const appStore = getAppStoreObject();
@@ -320,111 +391,6 @@ export function readClientExcludedAppIds(
   return Array.from(excluded);
 }
 
-/**
- * Collect personally owned Steam games with playtime & recency metadata
- * (excluding Steam Family shared games, non-Steam shortcuts, and non-game tools/runtimes).
- * Ordered by playtime/recency descending.
- */
-export function readClientOwnedGamesWithPlaytime(): OwnedGameSignal[] {
-  const currentAccountId = steamId64ToAccountId(detectCurrentSteamId());
-  const ranked = new Map<number, { played: number; lastPlayed: number; minutes: number }>();
-
-  const register = (aid: number, lastPlayed = 0, minutes = 0) => {
-    if (!Number.isInteger(aid) || aid <= 0 || aid >= 2147483648) return;
-    const prev = ranked.get(aid);
-    const played = lastPlayed > 0 || minutes > 0 ? 1 : 0;
-    if (
-      !prev ||
-      played > prev.played ||
-      lastPlayed > prev.lastPlayed ||
-      minutes > prev.minutes
-    ) {
-      ranked.set(aid, { played, lastPlayed, minutes });
-    }
-  };
-
-  try {
-    const appStore = getAppStoreObject();
-    if (appStore && typeof appStore === "object") {
-      const overviews = collectAppStoreOverviews(appStore);
-      for (const ov of overviews) {
-        const aid = Number(ov.appid ?? ov.appId ?? 0);
-        if (!Number.isInteger(aid) || aid <= 0 || aid >= 2147483648) continue;
-        // Skip tools, runtimes, soundtracks, videos, demos, etc. when app_type is known (1 = Game)
-        const appType = ov.app_type !== undefined ? Number(ov.app_type) : 1;
-        if (Number.isFinite(appType) && appType !== 1) continue;
-        if (isOverviewSharedFromFamily(ov, currentAccountId)) continue;
-        const lastPlayed = Number(ov.rt_last_time_played ?? 0) || 0;
-        const minutes = Number(ov.minutes_playtime_forever ?? 0) || 0;
-        register(aid, lastPlayed, minutes);
-      }
-    }
-  } catch {
-    // Ignore appStore read errors
-  }
-
-  try {
-    const dyn = resolveDynamicStore();
-    if (dyn && typeof dyn === "object") {
-      const dynOwned = new Set<number>();
-      collectPositiveSteamAppIds(dyn.m_setOwnedApps, dynOwned);
-      collectPositiveSteamAppIds(dyn.rgOwnedApps, dynOwned);
-      const appStore = getAppStoreObject();
-      dynOwned.forEach((aid) => {
-        if (ranked.has(aid)) return;
-        try {
-          const ov = appStore?.GetAppOverviewByAppID?.(aid);
-          if (ov) {
-            const appType = ov.app_type !== undefined ? Number(ov.app_type) : 1;
-            if (Number.isFinite(appType) && appType !== 1) return;
-            if (isOverviewSharedFromFamily(ov, currentAccountId)) return;
-          }
-        } catch {
-          // Ignore per-app overview errors
-        }
-        register(aid, 0, 0);
-      });
-    }
-  } catch {
-    // Ignore dynamicStore read errors
-  }
-
-  return Array.from(ranked.entries())
-    .sort((a, b) => {
-      if (b[1].played !== a[1].played) return b[1].played - a[1].played;
-      if (b[1].lastPlayed !== a[1].lastPlayed) return b[1].lastPlayed - a[1].lastPlayed;
-      if (b[1].minutes !== a[1].minutes) return b[1].minutes - a[1].minutes;
-      return a[0] - b[0];
-    })
-    .map(([appId, info]) => ({
-      appId,
-      playtimeMinutes: info.minutes,
-      lastPlayed: info.lastPlayed,
-    }));
-}
-
-export function readClientOwnedAppIds(): number[] {
-  return readClientOwnedGamesWithPlaytime().map((g) => g.appId);
-}
-
-/**
- * Collect Steam AppIDs ignored by the current user in Steam's local DynamicStore.
- */
-export function readClientIgnoredAppIds(): number[] {
-  const ignored = new Set<number>();
-  try {
-    const dyn = resolveDynamicStore();
-    if (dyn && typeof dyn === "object") {
-      collectPositiveSteamAppIds(dyn.m_setIgnoredApps, ignored);
-      collectPositiveSteamAppIds(dyn.m_mapIgnoredApps, ignored);
-      collectPositiveSteamAppIds(dyn.rgIgnoredApps, ignored);
-    }
-  } catch {
-    // Ignore
-  }
-  return Array.from(ignored);
-}
-
 export function isAppExcludedInClient(
   appId: number,
   extraExcluded?: Set<number>,
@@ -432,6 +398,7 @@ export function isAppExcludedInClient(
 ): boolean {
   if (!Number.isInteger(appId) || appId <= 0) return false;
   if (extraExcluded?.has(appId)) return true;
+  if (cachedSteamIgnoredSet.has(appId)) return true;
 
   const includeFamilyGames = Boolean(options?.includeFamilyGames);
 
@@ -439,8 +406,12 @@ export function isAppExcludedInClient(
     const dyn = resolveDynamicStore();
     if (dyn) {
       if (
+        dyn.BOwnsApp?.(appId) ||
+        dyn.BIsGameOwned?.(appId) ||
         dyn.BIsAppOwned?.(appId) ||
+        dyn.BIsGameIgnored?.(appId) ||
         dyn.BIsAppIgnored?.(appId) ||
+        dyn.BIsGameWishlisted?.(appId) ||
         dyn.BIsAppWishlisted?.(appId)
       ) {
         return true;
@@ -512,9 +483,13 @@ function isSteamActionSuccess(res: any): boolean {
 let cachedProtoMsgClass: any | undefined;
 let cachedWishlistService: any | undefined;
 let cachedStoreService: any | undefined;
+let cachedStorePreferencesService: any | undefined;
 let cachedFamilyGroupsService: any | undefined;
 let cachedFamilyLibrary: { data: SteamFamilyLibrary; fetchedAt: number } | null = null;
 const FAMILY_LIBRARY_TTL_MS = 5 * 60 * 1000;
+const STEAM_IGNORE_LIST_TTL_MS = 5 * 60 * 1000;
+let cachedSteamIgnoredFetchedAt = 0;
+const cachedSteamIgnoredSet = new Set<number>();
 const protoClassByNameCache = new Map<string, any>();
 const interestStateCache = new Map<number, SteamUserInterestState>();
 
@@ -617,6 +592,192 @@ function resolveSteamStoreService(): any {
     cachedStoreService = null;
   }
   return cachedStoreService;
+}
+
+function resolveSteamStorePreferencesService(): any {
+  if (cachedStorePreferencesService !== undefined) {
+    return cachedStorePreferencesService;
+  }
+  try {
+    cachedStorePreferencesService =
+      findModuleExport(
+        (e: any) =>
+          e &&
+          typeof e === "object" &&
+          typeof e.GetIgnoreList === "function"
+      ) ?? null;
+  } catch {
+    cachedStorePreferencesService = null;
+  }
+  return cachedStorePreferencesService;
+}
+
+/**
+ * Fetch the signed-in user's Steam Store ignore list via Steam's authenticated CM RPC
+ * (`StorePreferences.GetIgnoreList#1`) plus any locally loaded DynamicStore entries.
+ */
+export async function fetchSteamIgnoredAppIds(forceRefresh = false): Promise<number[]> {
+  if (
+    !forceRefresh &&
+    cachedSteamIgnoredFetchedAt > 0 &&
+    Date.now() - cachedSteamIgnoredFetchedAt < STEAM_IGNORE_LIST_TTL_MS
+  ) {
+    return Array.from(cachedSteamIgnoredSet);
+  }
+
+  const nextSet = new Set<number>();
+
+  // Kick off DynamicStore lazy hydration in the background if available
+  try {
+    const dyn = resolveDynamicStore();
+    if (dyn) {
+      if (typeof dyn.BIsLoaded === "function" && !dyn.BIsLoaded() && typeof dyn.HintLoad === "function") {
+        void Promise.resolve(dyn.HintLoad()).catch(() => {});
+      }
+      const readData = typeof dyn.ReadData === "function" ? dyn.ReadData() : null;
+      collectPositiveSteamAppIds(readData?.mapIgnoredApps, nextSet);
+      collectPositiveSteamAppIds(dyn.m_setIgnoredApps, nextSet);
+      collectPositiveSteamAppIds(dyn.m_mapIgnoredApps, nextSet);
+      collectPositiveSteamAppIds(dyn.rgIgnoredApps, nextSet);
+    }
+  } catch {
+    // Ignore DynamicStore read errors
+  }
+
+  try {
+    const transport = resolveServiceTransport();
+    const ProtoMsgClass = resolveProtoMsgClass();
+    if (transport && typeof transport.SendMsg === "function" && ProtoMsgClass) {
+      if (typeof transport.MakeReady === "function") {
+        await transport.MakeReady();
+      }
+      const prefSvc = resolveSteamStorePreferencesService();
+      const RealReqClass = resolveProtoClassByName("CStorePreferences_GetIgnoreList_Request");
+      const RealRespClass = resolveProtoClassByName("CStorePreferences_GetIgnoreList_Response");
+
+      class EmptyIgnoreListRequestProto {
+        getClassName(): string {
+          return "CStorePreferences_GetIgnoreList_Request";
+        }
+        serializeBinary(): Uint8Array {
+          return new Uint8Array(0);
+        }
+        serializeBase64String(): string {
+          return "";
+        }
+        toObject(): Record<string, unknown> {
+          return {};
+        }
+        static fromObject(): EmptyIgnoreListRequestProto {
+          return new EmptyIgnoreListRequestProto();
+        }
+      }
+
+      class RawIgnoreListResponseProto {
+        rawBytes: Uint8Array;
+        constructor(bytes?: unknown) {
+          this.rawBytes = toUint8Array(bytes);
+        }
+        getClassName(): string {
+          return "CStorePreferences_GetIgnoreList_Response";
+        }
+        serializeBinary(): Uint8Array {
+          return this.rawBytes;
+        }
+        serializeBase64String(): string {
+          return bytesToBase64(this.rawBytes);
+        }
+        toObject(): Record<string, unknown> {
+          return {};
+        }
+        static deserializeBinary(bytes: unknown): RawIgnoreListResponseProto {
+          return new RawIgnoreListResponseProto(bytes);
+        }
+        static deserializeBinaryFromReader(
+          msg: RawIgnoreListResponseProto,
+          reader: any
+        ): RawIgnoreListResponseProto {
+          try {
+            const buf =
+              reader?.decoder_?.bytes_ ??
+              reader?.m_rgBuffer ??
+              reader?.getBuffer?.() ??
+              null;
+            if (buf) {
+              msg.rawBytes = toUint8Array(buf);
+            }
+            if (typeof reader?.nextField === "function") {
+              while (reader.nextField()) {
+                if (typeof reader.isEndGroup === "function" && reader.isEndGroup()) break;
+                reader.skipField?.();
+              }
+            }
+          } catch {
+            // Ignore reader errors
+          }
+          return msg;
+        }
+        static M(): Record<string, unknown> {
+          return { proto: RawIgnoreListResponseProto, fields: {} };
+        }
+        static fromObject(): RawIgnoreListResponseProto {
+          return new RawIgnoreListResponseProto();
+        }
+      }
+
+      const reqMsg = ProtoMsgClass.Init(RealReqClass || EmptyIgnoreListRequestProto);
+      const resp =
+        prefSvc && RealReqClass
+          ? await prefSvc.GetIgnoreList(transport, reqMsg)
+          : await transport.SendMsg(
+              "StorePreferences.GetIgnoreList#1",
+              reqMsg,
+              RealRespClass || RawIgnoreListResponseProto,
+              { bConstMethod: true, ePrivilege: 1 }
+            );
+      const eresult = typeof resp?.GetEResult === "function" ? Number(resp.GetEResult()) : null;
+      if (resp?.BSuccess?.() || eresult === 1) {
+        const body = typeof resp?.Body === "function" ? resp.Body() : null;
+        const rawEntries =
+          typeof body?.ignore_list === "function"
+            ? body.ignore_list()
+            : body?.toObject?.()?.ignore_list ?? null;
+        if (Array.isArray(rawEntries)) {
+          for (const entry of rawEntries) {
+            const aid = Number(
+              typeof entry?.appid === "function" ? entry.appid() : entry?.appid ?? 0
+            );
+            if (Number.isInteger(aid) && aid > 0 && aid < 2147483648) {
+              nextSet.add(aid);
+            }
+          }
+        } else {
+          const rawBytes =
+            body?.rawBytes instanceof Uint8Array
+              ? body.rawBytes
+              : typeof body?.serializeBinary === "function"
+                ? toUint8Array(body.serializeBinary())
+                : null;
+          if (rawBytes && rawBytes.length > 0) {
+            for (const aid of decodeSteamIgnoreListProtobuf(rawBytes)) {
+              nextSet.add(aid);
+            }
+          }
+        }
+        cachedSteamIgnoredSet.clear();
+        nextSet.forEach((aid) => cachedSteamIgnoredSet.add(aid));
+        cachedSteamIgnoredFetchedAt = Date.now();
+      }
+    }
+  } catch {
+    // Non-fatal: fall back to DynamicStore / per-card GetUserGameInterestState
+  }
+
+  if (cachedSteamIgnoredFetchedAt === 0 && nextSet.size > 0) {
+    nextSet.forEach((aid) => cachedSteamIgnoredSet.add(aid));
+  }
+
+  return Array.from(cachedSteamIgnoredSet);
 }
 
 function resolveSteamFamilyGroupsService(): any {
@@ -1062,6 +1223,12 @@ export async function fetchSteamUserGameInterestState(
 
   interestStateCache.set(appId, state);
 
+  if (state.ignored) {
+    cachedSteamIgnoredSet.add(appId);
+  } else {
+    cachedSteamIgnoredSet.delete(appId);
+  }
+
   try {
     const dyn = resolveDynamicStore();
     if (dyn) {
@@ -1079,6 +1246,78 @@ export async function fetchSteamUserGameInterestState(
   }
 
   return state;
+}
+
+async function resolveSteamWebSessionId(): Promise<string> {
+  // 1. Cookie (`sessionid=...`) — same source SteamUI's own `he()` helper reads
+  try {
+    const cookieStr = typeof document !== "undefined" ? String(document.cookie || "") : "";
+    const match = cookieStr.match(/(?:^|;\s*)sessionid=([^;]+)/);
+    if (match && match[1]) {
+      return decodeURIComponent(match[1]).trim();
+    }
+  } catch {
+    // Ignore cookie read errors
+  }
+
+  // 2. SteamUI webpack Config object (`STORE_BASE_URL` + `SESSIONID`)
+  try {
+    const cfg = findModuleExport(
+      (e: any) =>
+        e &&
+        typeof e === "object" &&
+        typeof e.STORE_BASE_URL === "string" &&
+        typeof e.SESSIONID === "string" &&
+        e.SESSIONID.length > 0
+    );
+    if (cfg && typeof cfg.SESSIONID === "string" && cfg.SESSIONID.trim()) {
+      return cfg.SESSIONID.trim();
+    }
+  } catch {
+    // Ignore
+  }
+
+  // 3. Global `g_sessionID` or legacy `SteamClient.URL.GetWebSessionID`
+  try {
+    const gSid = (window as any).g_sessionID ?? (globalThis as any).g_sessionID;
+    if (typeof gSid === "string" && gSid.trim()) {
+      return gSid.trim();
+    }
+  } catch {
+    // Ignore
+  }
+
+  try {
+    const sid = await SteamClient?.URL?.GetWebSessionID?.();
+    if (typeof sid === "string" && sid.trim()) {
+      return sid.trim();
+    }
+  } catch {
+    // Ignore
+  }
+
+  return "";
+}
+
+function markAppIgnoredLocally(appId: number, steamReason: number): void {
+  interestStateCache.set(appId, {
+    owned: false,
+    wishlist: false,
+    ignored: true,
+    temporarilyOwned: false,
+  });
+  cachedSteamIgnoredSet.add(appId);
+  try {
+    const dyn = resolveDynamicStore();
+    if (dyn) {
+      dyn.m_setIgnoredApps?.add?.(appId);
+      if (dyn.m_mapIgnoredApps instanceof Map) {
+        dyn.m_mapIgnoredApps.set(appId, steamReason);
+      }
+    }
+  } catch {
+    // Ignore read-only collections
+  }
 }
 
 function markAppWishlistedLocally(appId: number): void {
@@ -1181,7 +1420,7 @@ export async function removeAppFromSteamWishlist(
 
   // 3. Fallback: Store web session endpoint (`mode: "no-cors"`)
   try {
-    const sessionId = await SteamClient?.URL?.GetWebSessionID?.();
+    const sessionId = await resolveSteamWebSessionId();
     if (typeof sessionId === "string" && sessionId.length > 0 && typeof fetch === "function") {
       const body = new URLSearchParams({
         sessionid: sessionId,
@@ -1305,7 +1544,7 @@ export async function addAppToSteamWishlist(
   // while sending Steam cookies + sessionid; `no-cors` resolves the opaque response instead
   // of throwing a CORS TypeError (offline/network failures still reject cleanly).
   try {
-    const sessionId = await SteamClient?.URL?.GetWebSessionID?.();
+    const sessionId = await resolveSteamWebSessionId();
     if (typeof sessionId === "string" && sessionId.length > 0 && typeof fetch === "function") {
       const body = new URLSearchParams({
         sessionid: sessionId,
@@ -1358,89 +1597,155 @@ export async function addAppToSteamWishlist(
 
 export type SteamIgnoreReason = "not_interested" | "owned_elsewhere";
 
+function isExplicitSteamIgnoreFailure(res: any): boolean {
+  if (res === false || res === 0) return true;
+  if (res && typeof res === "object") {
+    if (res.success === false || res.success === 0 || res.success === 2) return true;
+    if (typeof res.BSuccess === "function" && !res.BSuccess()) return true;
+    if (typeof res.GetEResult === "function" && Number(res.GetEResult()) !== 1) return true;
+  }
+  return false;
+}
+
 /**
- * Best-effort sync of an ignored app to Steam's dynamicStore / web session.
+ * Sync an ignored app to Steam via SteamUI's `CDynamicStore.UpdateAppIgnore(appId, true, snr, reason)`
+ * or the Store web session endpoint, then authoritatively verify with `Store.GetUserGameInterestState#1`.
  * `reason`: "not_interested" -> Steam ignore_reason 0; "owned_elsewhere" -> Steam ignore_reason 2 (Played on another platform).
- * Callers also persist the ignore locally in the plugin DB so it always sticks.
+ * Callers also persist the ignore locally in the plugin DB so it always sticks in Discover.
  */
 export async function ignoreAppInSteamClient(
   appId: number,
   reason: SteamIgnoreReason = "not_interested"
-): Promise<boolean> {
-  if (!Number.isInteger(appId) || appId <= 0) return false;
+): Promise<{ synced: boolean; method: string; debug?: string }> {
+  if (!Number.isInteger(appId) || appId <= 0) {
+    return { synced: false, method: "invalid", debug: "invalid_appid" };
+  }
 
   const steamReason = reason === "owned_elsewhere" ? 2 : 0;
+  const trace: string[] = [];
 
-  interestStateCache.set(appId, {
-    owned: false,
-    wishlist: false,
-    ignored: true,
-    temporarilyOwned: false,
-  });
-
-  let synced = false;
+  // 1. SteamUI DynamicStore (`UpdateAppIgnore(appId, bIgnore, snr, ignoreReason)`)
+  let dynTried = false;
   try {
     const dyn = resolveDynamicStore();
     if (dyn) {
-      const candidates: Array<{ fn?: (...args: any[]) => any; args: any[] }> = [
-        { fn: dyn.UpdateAppIgnore, args: [appId, true, steamReason] },
-        { fn: dyn.SetAppIgnored, args: [appId, true, steamReason] },
-        { fn: dyn.IgnoreApp, args: [appId, steamReason] },
+      const candidates: Array<{ name: string; fn?: (...args: any[]) => any; args: any[] }> = [
+        { name: "UpdateAppIgnore", fn: dyn.UpdateAppIgnore, args: [appId, true, "1_5_9__", steamReason] },
+        { name: "SetAppIgnored", fn: dyn.SetAppIgnored, args: [appId, true, steamReason] },
+        { name: "IgnoreApp", fn: dyn.IgnoreApp, args: [appId, steamReason] },
       ];
       for (const cand of candidates) {
         if (typeof cand.fn === "function") {
+          dynTried = true;
           try {
             const res = await cand.fn.apply(dyn, cand.args);
-            if (isSteamActionSuccess(res) || dyn.BIsAppIgnored?.(appId)) {
-              synced = true;
-              break;
+            if (!isExplicitSteamIgnoreFailure(res)) {
+              if (isSteamActionSuccess(res)) {
+                markAppIgnoredLocally(appId, steamReason);
+                return { synced: true, method: `dyn_${cand.name}` };
+              }
+              // Steam's /recommended/ignorerecommendation often returns empty/200; verify via CM RPC
+              const verified = await fetchSteamUserGameInterestState(appId, { bypassCache: true });
+              if (verified?.ignored) {
+                markAppIgnoredLocally(appId, steamReason);
+                return { synced: true, method: `dyn_${cand.name}_verified` };
+              }
+              trace.push(`dyn:${cand.name}=unverified`);
+            } else {
+              trace.push(`dyn:${cand.name}=fail_${res?.success ?? typeof res}`);
             }
-          } catch {
-            // Try next candidate
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            trace.push(`dyn:${cand.name}=err:${msg.slice(0, 24)}`);
           }
         }
       }
-      // Keep local client store in sync for this session regardless
-      try {
-        dyn.m_setIgnoredApps?.add?.(appId);
-        if (dyn.m_mapIgnoredApps instanceof Map) {
-          dyn.m_mapIgnoredApps.set(appId, steamReason);
-        }
-      } catch {
-        // Ignore read-only collections
+      if (!dynTried) {
+        trace.push("dyn=nomethod");
       }
+    } else {
+      trace.push("dyn=none");
     }
   } catch {
-    // Fall through
+    trace.push("dyn=throw");
   }
 
-  if (!synced) {
-    try {
-      const sessionId = await SteamClient?.URL?.GetWebSessionID?.();
-      if (typeof sessionId === "string" && sessionId.length > 0 && typeof fetch === "function") {
-        const body = new URLSearchParams({
+  // 2. Fallback: Store web session FormData POST (same payload as SteamUI's CDynamicStore.UpdateAppIgnore)
+  try {
+    const sessionId = await resolveSteamWebSessionId();
+    if (sessionId && typeof fetch === "function") {
+      const buildFormBody = () => {
+        const form = new FormData();
+        form.append("sessionid", sessionId);
+        form.append("appid", String(appId));
+        form.append("remove", "0");
+        form.append("snr", "1_5_9__");
+        form.append("ignore_reason", String(steamReason));
+        return form;
+      };
+
+      const url = "https://store.steampowered.com/recommended/ignorerecommendation";
+      try {
+        const resp = await fetch(url, {
+          method: "POST",
+          credentials: "include",
+          body: buildFormBody(),
+        });
+        if (resp.ok) {
+          const data = await resp.json().catch(() => null);
+          if (!isExplicitSteamIgnoreFailure(data)) {
+            if (isSteamActionSuccess(data)) {
+              markAppIgnoredLocally(appId, steamReason);
+              return { synced: true, method: "web_session" };
+            }
+            const verified = await fetchSteamUserGameInterestState(appId, { bypassCache: true });
+            if (verified?.ignored) {
+              markAppIgnoredLocally(appId, steamReason);
+              return { synced: true, method: "web_session_verified" };
+            }
+            trace.push("web=unverified");
+          } else {
+            trace.push(`web=json_fail_${data?.success ?? "0"}`);
+          }
+        } else {
+          trace.push(`web=http_${resp.status}`);
+        }
+      } catch (corsErr) {
+        // Retry with URLSearchParams + no-cors, then require authoritative CM verification below
+        const params = new URLSearchParams({
           sessionid: sessionId,
           appid: String(appId),
-          ignore_reason: String(steamReason),
           remove: "0",
           snr: "1_5_9__",
+          ignore_reason: String(steamReason),
         });
-        const resp = await fetch("https://store.steampowered.com/recommended/ignorerecommendation/", {
+        await fetch(`${url}/`, {
           method: "POST",
           mode: "no-cors",
           credentials: "include",
-          body,
+          body: params,
         });
-        if (resp.type === "opaque" || resp.ok) {
-          synced = true;
-        }
+        const msg = corsErr instanceof Error ? corsErr.message : String(corsErr);
+        trace.push(`web=nocors(${msg.slice(0, 16)})`);
       }
-    } catch {
-      // Ignore offline / network failures
+    } else {
+      trace.push("web=nosess");
     }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    trace.push(`web=err:${msg.slice(0, 24)}`);
   }
 
-  return synced;
+  // 3. Final authoritative check via Store.GetUserGameInterestState#1
+  const verified = await fetchSteamUserGameInterestState(appId, { bypassCache: true });
+  if (verified?.ignored) {
+    markAppIgnoredLocally(appId, steamReason);
+    return { synced: true, method: "verified_interest" };
+  }
+
+  const debug = trace.join("|");
+  console.warn("[WishlistBrowser] ignoreAppInSteamClient failed", appId, debug);
+  return { synced: false, method: "none", debug };
 }
 
 const FOCUS_SOURCE_BROWSER = 3; // EFocusSource.BROWSER: focus without triggering Steam auto-scroll

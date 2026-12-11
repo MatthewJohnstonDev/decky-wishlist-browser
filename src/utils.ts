@@ -1,11 +1,6 @@
 import type {
   CalendarSection,
-  CollectionGameSortMode,
-  CollectionKindFilter,
-  CollectionSortMode,
-  CollectionSummary,
   DealMetrics,
-  ForYouSortMode,
   HltbData,
   HltbDisplayMode,
   LengthFilter,
@@ -513,14 +508,8 @@ export function filterHotDeals(
     const deals = computeDealMetrics(game);
 
     if (query) {
-      const haystack = `${game.name} ${game.developers.join(" ")} ${game.tags.join(" ")} ${game.recommendationReason || ""}`.toLowerCase();
+      const haystack = `${game.name} ${game.developers.join(" ")} ${game.tags.join(" ")}`.toLowerCase();
       if (!haystack.includes(query)) {
-        return false;
-      }
-    }
-
-    if (filters.onSaleOnly) {
-      if (deals.bestDiscountPct <= 0) {
         return false;
       }
     }
@@ -763,6 +752,100 @@ export function decodeSteamInterestStateProtobuf(bytes: Uint8Array): SteamUserIn
   return result;
 }
 
+/**
+ * Decode ignored Steam AppIDs from a serialized
+ * CStorePreferences_GetIgnoreList_Response protobuf payload:
+ *   repeated IgnoreListEntry ignore_list = 1;
+ *   message IgnoreListEntry { optional uint32 appid = 1; optional uint32 packageid = 2; optional int32 reason = 3; }
+ */
+export function decodeSteamIgnoreListProtobuf(bytes: Uint8Array): number[] {
+  const out = new Set<number>();
+  if (!bytes || bytes.length === 0) {
+    return [];
+  }
+
+  const readVarintAt = (
+    buf: Uint8Array,
+    start: number,
+    end: number
+  ): { value: number; next: number; ok: boolean } => {
+    let offset = start;
+    let value = 0;
+    let shift = 0;
+    while (offset < end) {
+      const b = buf[offset++];
+      if (shift < 35) {
+        value += (b & 0x7f) * Math.pow(2, shift);
+      }
+      if ((b & 0x80) === 0) {
+        return { value, next: offset, ok: true };
+      }
+      shift += 7;
+      if (shift > 70) {
+        return { value: 0, next: offset, ok: false };
+      }
+    }
+    return { value: 0, next: offset, ok: false };
+  };
+
+  let offset = 0;
+  while (offset < bytes.length) {
+    const tag = readVarintAt(bytes, offset, bytes.length);
+    if (!tag.ok || tag.value <= 0) break;
+    offset = tag.next;
+    const fieldNumber = Math.floor(tag.value / 8);
+    const wireType = tag.value & 7;
+
+    if (wireType === 2) {
+      const len = readVarintAt(bytes, offset, bytes.length);
+      if (!len.ok) break;
+      offset = len.next;
+      const entryEnd = Math.min(bytes.length, offset + len.value);
+      if (fieldNumber === 1) {
+        let pos = offset;
+        while (pos < entryEnd) {
+          const innerTag = readVarintAt(bytes, pos, entryEnd);
+          if (!innerTag.ok || innerTag.value <= 0) break;
+          pos = innerTag.next;
+          const innerField = Math.floor(innerTag.value / 8);
+          const innerWire = innerTag.value & 7;
+          if (innerWire === 0) {
+            const val = readVarintAt(bytes, pos, entryEnd);
+            if (!val.ok) break;
+            pos = val.next;
+            if (innerField === 1 && Number.isInteger(val.value) && val.value > 0 && val.value < 2147483648) {
+              out.add(val.value);
+            }
+          } else if (innerWire === 1) {
+            pos += 8;
+          } else if (innerWire === 2) {
+            const innerLen = readVarintAt(bytes, pos, entryEnd);
+            if (!innerLen.ok) break;
+            pos = innerLen.next + innerLen.value;
+          } else if (innerWire === 5) {
+            pos += 4;
+          } else {
+            break;
+          }
+        }
+      }
+      offset = entryEnd;
+    } else if (wireType === 0) {
+      const val = readVarintAt(bytes, offset, bytes.length);
+      if (!val.ok) break;
+      offset = val.next;
+    } else if (wireType === 1) {
+      offset += 8;
+    } else if (wireType === 5) {
+      offset += 4;
+    } else {
+      break;
+    }
+  }
+
+  return Array.from(out);
+}
+
 export function getDeckCompatInfo(category: number): {
   label: string;
   shortLabel: string;
@@ -957,136 +1040,6 @@ export function getRecentWishlistReleases(
     .sort((a, b) => (b.releaseDate ?? 0) - (a.releaseDate ?? 0) || a.name.localeCompare(b.name));
 }
 
-export function filterAndSortCollections(
-  collections: CollectionSummary[],
-  opts: {
-    kindFilter: CollectionKindFilter;
-    sortMode: CollectionSortMode;
-    searchQuery?: string;
-    onlyWithMissing?: boolean;
-  }
-): CollectionSummary[] {
-  const query = (opts.searchQuery || "").trim().toLowerCase();
-  const filtered = collections.filter((col) => {
-    if (col.catalogLoaded && (col.totalKnownCount ?? col.ownedCount) < 2) {
-      return false;
-    }
-    if (opts.kindFilter !== "all" && col.kind !== opts.kindFilter) {
-      return false;
-    }
-    if (query && !col.name.toLowerCase().includes(query)) {
-      return false;
-    }
-    if (opts.onlyWithMissing && col.catalogLoaded && (col.missingCount ?? 0) <= 0) {
-      return false;
-    }
-    return true;
-  });
-
-  const sorted = [...filtered];
-  sorted.sort((a, b) => {
-    if (opts.sortMode === "discount_desc") {
-      const dA = a.bestDiscountPct ?? -1;
-      const dB = b.bestDiscountPct ?? -1;
-      if (dB !== dA) return dB - dA;
-      const mA = a.missingCount ?? -1;
-      const mB = b.missingCount ?? -1;
-      if (mB !== mA) return mB - mA;
-      if (b.ownedCount !== a.ownedCount) return b.ownedCount - a.ownedCount;
-      return a.name.localeCompare(b.name);
-    }
-    if (opts.sortMode === "missing_desc") {
-      const mA = a.missingCount ?? -1;
-      const mB = b.missingCount ?? -1;
-      if (mB !== mA) return mB - mA;
-      if (b.ownedCount !== a.ownedCount) return b.ownedCount - a.ownedCount;
-      return a.name.localeCompare(b.name);
-    }
-    if (opts.sortMode === "name_asc") {
-      return a.name.localeCompare(b.name);
-    }
-    // Default: "owned_desc"
-    if (b.ownedCount !== a.ownedCount) return b.ownedCount - a.ownedCount;
-    const mA = a.missingCount ?? -1;
-    const mB = b.missingCount ?? -1;
-    if (mB !== mA) return mB - mA;
-    return a.name.localeCompare(b.name);
-  });
-
-  return sorted;
-}
-
-export function sortCollectionGames(
-  games: WishlistGame[],
-  sortMode: CollectionGameSortMode
-): WishlistGame[] {
-  const sorted = [...games];
-  sorted.sort((a, b) => {
-    if (sortMode === "discount") {
-      const dA = computeDealMetrics(a).bestDiscountPct;
-      const dB = computeDealMetrics(b).bestDiscountPct;
-      if (dB !== dA) return dB - dA;
-      const rA = a.reviewPercent ?? -1;
-      const rB = b.reviewPercent ?? -1;
-      if (rB !== rA) return rB - rA;
-      return a.name.localeCompare(b.name);
-    }
-    if (sortMode === "price_asc") {
-      const pA = computeDealMetrics(a).bestPriceCents ?? Number.MAX_SAFE_INTEGER;
-      const pB = computeDealMetrics(b).bestPriceCents ?? Number.MAX_SAFE_INTEGER;
-      if (pA !== pB) return pA - pB;
-      return a.name.localeCompare(b.name);
-    }
-    if (sortMode === "reviews") {
-      const rA = a.reviewPercent ?? -1;
-      const rB = b.reviewPercent ?? -1;
-      if (rB !== rA) return rB - rA;
-      if (b.reviewCount !== a.reviewCount) return b.reviewCount - a.reviewCount;
-      return a.name.localeCompare(b.name);
-    }
-    if (sortMode === "release_date") {
-      const rdA = a.releaseDate ?? 0;
-      const rdB = b.releaseDate ?? 0;
-      if (rdB !== rdA) return rdB - rdA;
-      return a.name.localeCompare(b.name);
-    }
-    return a.name.localeCompare(b.name);
-  });
-  return sorted;
-}
-
-export function partitionCollectionGames(
-  unownedGames: WishlistGame[],
-  ownedGames: WishlistGame[] = []
-): {
-  notOwned: WishlistGame[];
-  inFamily: WishlistGame[];
-  owned: WishlistGame[];
-} {
-  const notOwned: WishlistGame[] = [];
-  const inFamily: WishlistGame[] = [];
-  const ownedSeen = new Set<number>();
-  const owned: WishlistGame[] = [];
-
-  for (const game of ownedGames) {
-    if (!ownedSeen.has(game.appId)) {
-      ownedSeen.add(game.appId);
-      owned.push(game);
-    }
-  }
-
-  for (const game of unownedGames) {
-    if (ownedSeen.has(game.appId)) continue;
-    if ((game.familyCopies ?? 0) > 0) {
-      inFamily.push(game);
-    } else {
-      notOwned.push(game);
-    }
-  }
-
-  return { notOwned, inFamily, owned };
-}
-
 export function groupWishlistCalendar(
   games: WishlistGame[],
   nowEpochSec?: number
@@ -1191,58 +1144,10 @@ const RELEASE_DATE_TAG_LABELS: Record<ReleaseDateFilter, string> = {
   older: "Released: 1+ Year Old",
 };
 
-export function filterAndSortForYou(
-  games: WishlistGame[],
-  filters: WishlistFilters,
-  sortMode: ForYouSortMode,
-  nowEpochSec = Date.now() / 1000
-): WishlistGame[] {
-  const filtered = filterHotDeals(games, filters, nowEpochSec);
-  const sorted = [...filtered];
-  sorted.sort((a, b) => {
-    if (sortMode === "on_sale") {
-      const dA = computeDealMetrics(a).bestDiscountPct;
-      const dB = computeDealMetrics(b).bestDiscountPct;
-      const saleA = dA > 0 ? 1 : 0;
-      const saleB = dB > 0 ? 1 : 0;
-      if (saleB !== saleA) return saleB - saleA;
-      const sA = a.recommendationScore ?? 0;
-      const sB = b.recommendationScore ?? 0;
-      if (sB !== sA) return sB - sA;
-      return dB - dA;
-    }
-    if (sortMode === "discount") {
-      const dA = computeDealMetrics(a).bestDiscountPct;
-      const dB = computeDealMetrics(b).bestDiscountPct;
-      if (dB !== dA) return dB - dA;
-      return (b.recommendationScore ?? 0) - (a.recommendationScore ?? 0);
-    }
-    if (sortMode === "reviews") {
-      const rA = a.reviewPercent ?? -1;
-      const rB = b.reviewPercent ?? -1;
-      if (rB !== rA) return rB - rA;
-      if (b.reviewCount !== a.reviewCount) return b.reviewCount - a.reviewCount;
-      return (b.recommendationScore ?? 0) - (a.recommendationScore ?? 0);
-    }
-    if (sortMode === "price_asc") {
-      const pA = computeDealMetrics(a).bestPriceCents ?? Number.MAX_SAFE_INTEGER;
-      const pB = computeDealMetrics(b).bestPriceCents ?? Number.MAX_SAFE_INTEGER;
-      if (pA !== pB) return pA - pB;
-      return (b.recommendationScore ?? 0) - (a.recommendationScore ?? 0);
-    }
-    // Default: "best_match"
-    const sA = a.recommendationScore ?? 0;
-    const sB = b.recommendationScore ?? 0;
-    if (sB !== sA) return sB - sA;
-    return a.wishlistOrder - b.wishlistOrder;
-  });
-  return sorted;
-}
-
 export function getActiveFilterTags(
   filters: WishlistFilters,
   opts: {
-    mode: "wishlist" | "hot_deals" | "for_you";
+    mode: "wishlist" | "hot_deals";
     country?: string;
     includeFamilyGames?: boolean;
   }
@@ -1250,7 +1155,7 @@ export function getActiveFilterTags(
   const tags: ActiveFilterTag[] = [];
   const country = opts.country || "US";
 
-  if ((opts.mode === "wishlist" || opts.mode === "for_you") && filters.onSaleOnly) {
+  if (opts.mode === "wishlist" && filters.onSaleOnly) {
     tags.push({ key: "onSaleOnly", label: "On Sale" });
   }
   if (filters.historicalLowOnly) {
@@ -1291,7 +1196,7 @@ export function getActiveFilterTags(
 export function countActiveModalFilters(
   filters: WishlistFilters,
   opts: {
-    mode: "wishlist" | "hot_deals" | "for_you";
+    mode: "wishlist" | "hot_deals";
     includeFamilyGames?: boolean;
   }
 ): number {

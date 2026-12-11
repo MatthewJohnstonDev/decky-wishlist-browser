@@ -1,10 +1,7 @@
 import type {
   BrowserTab,
   CalendarSubTab,
-  DiscoverSubTab,
-  ForYouSortMode,
   HotDealsSortMode,
-  RecommendationsProfileSummary,
   SortMode,
   SteamFamilyLibrary,
   WishlistFilters,
@@ -27,7 +24,6 @@ export const DEFAULT_FILTERS: WishlistFilters = {
 
 export interface UiStateCache {
   activeTab: BrowserTab;
-  discoverSubTab: DiscoverSubTab;
   calendarSubTab: CalendarSubTab;
   settings: WishlistSettings | null;
   filters: WishlistFilters;
@@ -39,8 +35,6 @@ export interface UiStateCache {
   calendarScrollTop: number;
   hotDealsScrollTop: number;
   hotDealsLastAppId: number | null;
-  forYouScrollTop: number;
-  forYouLastAppId: number | null;
   games: WishlistGame[];
   country: string;
   itadConfigured: boolean;
@@ -57,19 +51,10 @@ export interface UiStateCache {
   hotDealsRequestKey: string | null;
   hotDealsIncludeFamily: boolean;
   familyLibrary: SteamFamilyLibrary | null;
-  forYouSort: ForYouSortMode;
-  forYouFilters: WishlistFilters;
-  forYouIncludeFamily: boolean;
-  forYouItems: WishlistGame[];
-  forYouExcludedCount: number;
-  forYouProfile: RecommendationsProfileSummary | null;
-  forYouFetchedAt: number;
-  forYouRequestKey: string | null;
 }
 
 export const uiStateCache: UiStateCache = {
   activeTab: "wishlist",
-  discoverSubTab: "deals",
   calendarSubTab: "upcoming",
   settings: null,
   filters: { ...DEFAULT_FILTERS },
@@ -81,8 +66,6 @@ export const uiStateCache: UiStateCache = {
   calendarScrollTop: 0,
   hotDealsScrollTop: 0,
   hotDealsLastAppId: null,
-  forYouScrollTop: 0,
-  forYouLastAppId: null,
   games: [],
   country: "US",
   itadConfigured: false,
@@ -99,14 +82,6 @@ export const uiStateCache: UiStateCache = {
   hotDealsRequestKey: null,
   hotDealsIncludeFamily: false,
   familyLibrary: null,
-  forYouSort: "best_match",
-  forYouFilters: { ...DEFAULT_FILTERS },
-  forYouIncludeFamily: false,
-  forYouItems: [],
-  forYouExcludedCount: 0,
-  forYouProfile: null,
-  forYouFetchedAt: 0,
-  forYouRequestKey: null,
 };
 
 export function getWishlistRequestKey(

@@ -8,10 +8,9 @@ import {
   computeDealMetrics,
   computeLoadMoreScrollTop,
   countActiveModalFilters,
+  decodeSteamIgnoreListProtobuf,
   decodeSteamInterestStateProtobuf,
   encodeSteamAppIdProtobuf,
-  filterAndSortCollections,
-  filterAndSortForYou,
   filterAndSortWishlist,
   filterHotDeals,
   formatFamilyBadgeLabel,
@@ -27,8 +26,6 @@ import {
   getMetacriticColor,
   getRecentWishlistReleases,
   matchesReleaseDateFilter,
-  partitionCollectionGames,
-  sortCollectionGames,
   steamId64ToAccountId,
   summarizeWishlist,
 } from "../src/utils.ts";
@@ -602,6 +599,18 @@ test("encodeSteamAppIdProtobuf and decodeSteamInterestStateProtobuf handle Steam
     ignored: false,
     temporarilyOwned: false,
   });
+
+  // CStorePreferences_GetIgnoreList_Response:
+  // entry 1: appid=1145360 (0x08 0x90 0xf4 0x45), reason=0 (0x18 0x00) -> 6 bytes
+  // entry 2: packageid=999 (0x10 0xe7 0x07), reason=2 (0x18 0x02) -> ignored (no appid)
+  // entry 3: appid=413150 (0x08 0xde 0x9b 0x19), reason=2 (0x18 0x02) -> 6 bytes
+  const ignoreListPayload = new Uint8Array([
+    0x0a, 0x06, 0x08, 0x90, 0xf4, 0x45, 0x18, 0x00,
+    0x0a, 0x05, 0x10, 0xe7, 0x07, 0x18, 0x02,
+    0x0a, 0x06, 0x08, 0xde, 0x9b, 0x19, 0x18, 0x02,
+  ]);
+  assert.deepEqual(decodeSteamIgnoreListProtobuf(ignoreListPayload), [1145360, 413150]);
+  assert.deepEqual(decodeSteamIgnoreListProtobuf(new Uint8Array(0)), []);
 });
 
 test("Steam Family helpers and Wishlist familyFilter work cleanly", () => {
@@ -828,242 +837,5 @@ test("getRecentWishlistReleases and formatRelativeReleaseAge handle 30-day windo
   assert.deepEqual(
     recent.map((g) => g.appId),
     [1, 2, 3]
-  );
-});
-
-test("filterAndSortCollections and sortCollectionGames filter and order collections cleanly", () => {
-  const collections = [
-    {
-      id: "franchise:resident evil",
-      kind: "franchise",
-      name: "Resident Evil",
-      ownedCount: 3,
-      ownedAppIds: [1, 2, 3],
-      ownedSampleImages: [],
-      totalKnownCount: 8,
-      missingCount: 5,
-      onSaleCount: 2,
-      bestDiscountPct: 75,
-      wishlistedCount: 1,
-      catalogLoaded: true,
-    },
-    {
-      id: "franchise:portal",
-      kind: "franchise",
-      name: "Portal",
-      ownedCount: 2,
-      ownedAppIds: [4, 5],
-      ownedSampleImages: [],
-      totalKnownCount: 2,
-      missingCount: 0,
-      onSaleCount: 0,
-      bestDiscountPct: 0,
-      wishlistedCount: 0,
-      catalogLoaded: true,
-    },
-    {
-      id: "franchise:one-off indie",
-      kind: "franchise",
-      name: "One-Off Indie",
-      ownedCount: 1,
-      ownedAppIds: [99],
-      ownedSampleImages: [],
-      totalKnownCount: 1,
-      missingCount: 0,
-      onSaleCount: 0,
-      bestDiscountPct: 0,
-      wishlistedCount: 0,
-      catalogLoaded: true,
-    },
-    {
-      id: "developer:cd projekt red",
-      kind: "developer",
-      name: "CD PROJEKT RED",
-      ownedCount: 4,
-      ownedAppIds: [6, 7, 8, 9],
-      ownedSampleImages: [],
-      totalKnownCount: 7,
-      missingCount: 3,
-      onSaleCount: 1,
-      bestDiscountPct: 50,
-      wishlistedCount: 0,
-      catalogLoaded: true,
-    },
-  ];
-
-  assert.deepEqual(
-    filterAndSortCollections(collections, {
-      kindFilter: "franchise",
-      sortMode: "owned_desc",
-    }).map((c) => c.id),
-    ["franchise:resident evil", "franchise:portal"]
-  );
-
-  assert.deepEqual(
-    filterAndSortCollections(collections, {
-      kindFilter: "franchise",
-      sortMode: "owned_desc",
-      onlyWithMissing: true,
-    }).map((c) => c.id),
-    ["franchise:resident evil"]
-  );
-
-  assert.deepEqual(
-    filterAndSortCollections(collections, {
-      kindFilter: "all",
-      sortMode: "discount_desc",
-    }).map((c) => c.id),
-    ["franchise:resident evil", "developer:cd projekt red", "franchise:portal"]
-  );
-
-  assert.deepEqual(
-    filterAndSortCollections(collections, {
-      kindFilter: "all",
-      sortMode: "name_asc",
-      searchQuery: "projekt",
-    }).map((c) => c.id),
-    ["developer:cd projekt red"]
-  );
-
-  const games = [
-    makeGame({ appId: 10, name: "Bravo", priceCents: 2999, discountPct: 20, reviewPercent: 80, releaseDate: 1700000000 }),
-    makeGame({ appId: 11, name: "Alpha", priceCents: 999, discountPct: 75, reviewPercent: 95, releaseDate: 1600000000 }),
-    makeGame({ appId: 12, name: "Charlie", priceCents: 1999, discountPct: 0, reviewPercent: 98, releaseDate: 1750000000 }),
-  ];
-
-  assert.deepEqual(
-    sortCollectionGames(games, "discount").map((g) => g.appId),
-    [11, 10, 12]
-  );
-  assert.deepEqual(
-    sortCollectionGames(games, "price_asc").map((g) => g.appId),
-    [11, 12, 10]
-  );
-  assert.deepEqual(
-    sortCollectionGames(games, "reviews").map((g) => g.appId),
-    [12, 11, 10]
-  );
-  assert.deepEqual(
-    sortCollectionGames(games, "release_date").map((g) => g.appId),
-    [12, 10, 11]
-  );
-  assert.deepEqual(
-    sortCollectionGames(games, "name_asc").map((g) => g.appId),
-    [11, 10, 12]
-  );
-
-  // Partitioning collection games into Not Owned, In Steam Family, and Owned
-  const partitioned = partitionCollectionGames(
-    [
-      makeGame({ appId: 101, name: "Missing Game", familyCopies: 0 }),
-      makeGame({ appId: 102, name: "Family Game", familyCopies: 2 }),
-      makeGame({ appId: 103, name: "Dup Owned", familyCopies: 0 }),
-    ],
-    [
-      makeGame({ appId: 103, name: "Dup Owned" }),
-      makeGame({ appId: 104, name: "Owned Game" }),
-    ]
-  );
-  assert.deepEqual(
-    partitioned.notOwned.map((g) => g.appId),
-    [101]
-  );
-  assert.deepEqual(
-    partitioned.inFamily.map((g) => g.appId),
-    [102]
-  );
-  assert.deepEqual(
-    partitioned.owned.map((g) => g.appId),
-    [103, 104]
-  );
-});
-
-test("filterAndSortForYou and for_you filter tags support On Sale, Show Family, and recommendation sorts", () => {
-  const recs = [
-    makeGame({
-      appId: 201,
-      name: "Top Pick Full Price",
-      priceCents: 2999,
-      discountPct: 0,
-      reviewPercent: 95,
-      reviewCount: 40000,
-      recommendationScore: 98,
-      recommendationReason: "Missing from Resident Evil",
-      recommendationSource: "franchise",
-    }),
-    makeGame({
-      appId: 202,
-      name: "Great Pick On Sale",
-      priceCents: 999,
-      discountPct: 60,
-      reviewPercent: 92,
-      reviewCount: 25000,
-      recommendationScore: 84,
-      recommendationReason: "Like Hades & Dead Cells",
-      recommendationSource: "similar",
-    }),
-    makeGame({
-      appId: 203,
-      name: "Highest Rated Indie",
-      priceCents: 1499,
-      discountPct: 20,
-      reviewPercent: 98,
-      reviewCount: 15000,
-      recommendationScore: 76,
-      recommendationReason: "Matches your top genres",
-      recommendationSource: "genre",
-    }),
-  ];
-
-  const base = {
-    onSaleOnly: false,
-    historicalLowOnly: false,
-    deckVerifiedOnly: false,
-    maxPrice: 0,
-    minMetacritic: 0,
-    minReviewPercent: 0,
-    lengthFilter: "any",
-    releaseDateFilter: "any",
-    familyFilter: "all",
-    searchQuery: "",
-  };
-
-  assert.deepEqual(
-    filterAndSortForYou(recs, base, "best_match").map((g) => g.appId),
-    [201, 202, 203]
-  );
-  assert.deepEqual(
-    filterAndSortForYou(recs, base, "on_sale").map((g) => g.appId),
-    [202, 203, 201]
-  );
-  assert.deepEqual(
-    filterAndSortForYou(recs, base, "discount").map((g) => g.appId),
-    [202, 203, 201]
-  );
-  assert.deepEqual(
-    filterAndSortForYou(recs, base, "reviews").map((g) => g.appId),
-    [203, 201, 202]
-  );
-  assert.deepEqual(
-    filterAndSortForYou(recs, base, "price_asc").map((g) => g.appId),
-    [202, 203, 201]
-  );
-  assert.deepEqual(
-    filterAndSortForYou(recs, { ...base, onSaleOnly: true }, "best_match").map((g) => g.appId),
-    [202, 203]
-  );
-  // Search matches recommendationReason too
-  assert.deepEqual(
-    filterAndSortForYou(recs, { ...base, searchQuery: "hades" }, "best_match").map((g) => g.appId),
-    [202]
-  );
-
-  const tags = getActiveFilterTags(
-    { ...base, onSaleOnly: true, deckVerifiedOnly: true },
-    { mode: "for_you", country: "US", includeFamilyGames: true }
-  );
-  assert.deepEqual(
-    tags.map((t) => t.key),
-    ["onSaleOnly", "deckVerifiedOnly", "includeFamilyGames"]
   );
 });

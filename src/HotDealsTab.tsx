@@ -13,6 +13,7 @@ import { IgnoreReasonModal } from "./IgnoreReasonModal";
 import { ItadIcon } from "./ItadIcon";
 import {
   addAppToSteamWishlist,
+  fetchSteamIgnoredAppIds,
   fetchSteamUserGameInterestState,
   focusGamepadElement,
   ignoreAppInSteamClient,
@@ -217,11 +218,19 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
       }
 
       try {
-        const excludedIds = readClientExcludedAppIds(wishlistAppIds, {
-          includeFamilyGames,
-          familyAppIds,
-        });
-        const excludedSet = new Set(excludedIds);
+        const steamIgnoredIds = await fetchSteamIgnoredAppIds(opts.forceRefresh).catch(() => []);
+        if (gen !== fetchGenRef.current) return;
+
+        const excludedSet = new Set(
+          readClientExcludedAppIds(wishlistAppIds, {
+            includeFamilyGames,
+            familyAppIds,
+          })
+        );
+        for (const aid of steamIgnoredIds) {
+          excludedSet.add(aid);
+        }
+        const excludedIds = Array.from(excludedSet);
 
         const resp = await call<
           [string, number[], HotDealsSortMode, number, number, boolean],
@@ -457,7 +466,6 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
       .then((results) => {
         if (cancelled || gen !== fetchGenRef.current) return;
         const newlyExcluded = new Set<number>();
-        const newlyIgnored: number[] = [];
         for (const { appId, state } of results) {
           if (!state) continue;
           const isFamilyCopy = (familyLibrary.copiesByAppId[appId] ?? 0) > 0;
@@ -469,9 +477,6 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
             (excludeTempOwned && state.temporarilyOwned)
           ) {
             newlyExcluded.add(appId);
-            if (state.ignored) {
-              newlyIgnored.push(appId);
-            }
           }
         }
         if (newlyExcluded.size > 0) {
@@ -485,9 +490,6 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
             uiStateCache.hotDealsExcludedCount = next;
             return next;
           });
-          for (const aid of newlyIgnored) {
-            void call<[number], { ok: boolean }>("ignore_app", aid).catch(() => {});
-          }
         }
       })
       .catch(() => {
@@ -746,16 +748,21 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
       setBusyAppIds((prev) => new Set(prev).add(game.appId));
       removeCardAndAdvanceFocus(game.appId);
       try {
-        await Promise.allSettled([
+        const [, steamResult] = await Promise.allSettled([
           call<[number, string], { ok: boolean }>("ignore_app", game.appId, reason),
           ignoreAppInSteamClient(game.appId, reason),
         ]);
+        const synced =
+          steamResult.status === "fulfilled" && Boolean(steamResult.value?.synced);
+        const debug =
+          steamResult.status === "fulfilled" ? steamResult.value?.debug : undefined;
+        const reasonLabel =
+          reason === "owned_elsewhere" ? "Owned Elsewhere" : "Not Interested";
         toaster.toast({
           title: "Wishlist Browser",
-          body:
-            reason === "owned_elsewhere"
-              ? `Marked "${game.name}" as Owned Elsewhere.`
-              : `Marked "${game.name}" as Not Interested.`,
+          body: synced
+            ? `Marked "${game.name}" as ${reasonLabel}.`
+            : `Hidden "${game.name}" locally (Steam sync failed${debug ? `: ${debug}` : ""}).`,
         });
       } finally {
         setBusyAppIds((prev) => {
