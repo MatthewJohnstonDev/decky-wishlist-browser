@@ -255,7 +255,7 @@ export type BrowserTab = "wishlist" | "hot_deals" | "calendar";
 
 export type CalendarSubTab = "upcoming" | "recent";
 
-export type HotDealsSortMode = "hot" | "popular" | "waitlisted" | "ending_soon";
+export type HotDealsSortMode = "for_you" | "hot" | "popular" | "waitlisted" | "ending_soon";
 
 export interface HotDealsResponse {
   status: "ok" | "no_itad_key" | "error";

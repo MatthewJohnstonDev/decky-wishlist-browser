@@ -27,6 +27,11 @@ export interface GameCardProps {
   country: string;
   hltbDisplay: HltbDisplayMode;
   view?: CardView;
+  reason?: string;
+  rating?: 1 | -1;
+  onRate?: (game: WishlistGame, direction: 1 | -1 | 0) => void;
+  onDismiss?: (game: WishlistGame) => void;
+  onSimilar?: (game: WishlistGame) => void;
   calendar?: "recent" | "upcoming";
   nowEpochSec?: number;
   onOpenDetails: (game: WishlistGame) => void;
@@ -71,19 +76,21 @@ function GameActionsHint() {
 }
 
 interface ActionMenuProps {
+  reason?: string;
   title: string;
   actions: [string, () => void][];
   closeModal?: () => void;
 }
 
-export function ActionMenu({ title, actions, closeModal }: ActionMenuProps) {
+export function ActionMenu({ title, actions, reason, closeModal }: ActionMenuProps) {
   return (
     <ModalRoot closeModal={closeModal} onCancel={closeModal}>
       <DialogHeader>{title}</DialogHeader>
       <DialogBody>
-        <Focusable flow-children="column" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        {reason && <div style={{ color: "#a5d9fa", fontSize: 14, marginBottom: 10, whiteSpace: "normal", overflowWrap: "anywhere" }}>{reason}</div>}
+        <Focusable flow-children="column" style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: "54vh", overflowY: "auto" }}>
           {actions.map(([label, run]) => (
-            <DialogButton key={label} onClick={() => { closeModal?.(); run(); }}>
+            <DialogButton key={label} style={{ flexShrink: 0 }} onClick={() => { closeModal?.(); run(); }}>
               {label}
             </DialogButton>
           ))}
@@ -100,6 +107,9 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
     hltbDisplay,
     view = DEFAULT_VIEW,
     calendar,
+    reason,
+    rating, onRate, onDismiss,
+    onSimilar,
     nowEpochSec,
     onOpenDetails,
     onOpenStore,
@@ -135,11 +145,20 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
       if (onAdd) actions.push(["Add to Wishlist", () => onAdd(game)]);
       actions.push(["Deals & Details", handleActivate], ["Open Steam Store", () => onOpenStore(game)]);
       actions.push(["Price alert…", () => showModal(<PriceAlertsModal game={game} />)]);
+      if (onRate && game.tags?.length) {
+        const choices: ActionMenuProps["actions"] = [];
+        if (rating !== 1) choices.push(["More like this", () => onRate(game, 1)]);
+        if (rating !== -1) choices.push(["Less like this", () => onRate(game, -1)]);
+        if (rating) choices.push(["Remove feedback", () => onRate(game, 0)]);
+        actions.push(["Tune For You…", () => showModal(<ActionMenu title={game.name} actions={choices} />)]);
+      }
+      if (onDismiss) actions.push(["Hide from For You", () => onDismiss(game)]);
+      if (onSimilar) actions.push(["Find similar games", () => onSimilar(game)]);
       if (onCollections) actions.push(["Manage collections…", () => onCollections(game)]);
       if (onRemoveOrIgnore) {
         actions.push([onAdd ? "Ignore…" : "Remove from Wishlist…", () => onRemoveOrIgnore(game)]);
       }
-      showModal(<ActionMenu title={game.name} actions={actions} />);
+      showModal(<ActionMenu title={game.name} reason={reason} actions={actions} />);
     };
 
     const { fields, layout } = view;
@@ -187,6 +206,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
         </div>
         <div className="dwb-title">
           <strong>{game.name}</strong>
+          {reason && <span title={reason} className="dwb-match">{reason}</span>}
           {date && <span className="dwb-date">{date}{age && ` · ${age}`}</span>}
         </div>
         <div className="dwb-offer">
@@ -236,6 +256,7 @@ export const CARD_CSS = `
   .dwb-card .dwb-title { padding:10px 12px 0; min-width:0; flex:1; }
   .dwb-title strong { font-size:16px; line-height:1.25; color:white; overflow:hidden;
     display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow-wrap:anywhere; }
+  .dwb-match { display:block; color:#a5d9fa; margin-top:4px; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .dwb-date { display:block; color:#92d5ff; font-size:14px; margin-top:4px; }
   .dwb-offer, .dwb-price, .dwb-meta {
     display:flex; align-items:center; gap:5px 9px; font-size:13px; color:#c2d1df;

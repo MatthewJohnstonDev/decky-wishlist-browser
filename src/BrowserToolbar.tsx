@@ -1,0 +1,287 @@
+import React from "react";
+import { Dropdown, Focusable, NavEntryPositionPreferences } from "@decky/ui";
+import { FaCalendarAlt, FaClock, FaDice, FaFolder, FaFilter, FaFire, FaHeart, FaSearch, FaTimes } from "react-icons/fa";
+import { HOT_DEALS_SORT_OPTIONS, type HotDealsSummary } from "./HotDealsTab";
+import type { BrowserTab, CalendarSubTab, HotDealsSortMode, SortMode } from "./types";
+import { uiStateCache } from "./uiStateCache";
+import type { ActiveFilterKey } from "./utils";
+
+export const SORT_OPTIONS: { data: SortMode; label: string }[] = [
+  { data: "discount", label: "Sort: Discount" },
+  { data: "savings", label: "Sort: Savings" },
+  { data: "priority", label: "Sort: Priority" },
+  { data: "price_asc", label: "Sort: Price (Low → High)" },
+  { data: "best_buys", label: "Sort: Best Buys" },
+  { data: "ending_soon", label: "Sort: Ending Soon" },
+  { data: "deal_score", label: "Sort: Best vs Low" },
+  { data: "reviews", label: "Sort: Highest Rated" },
+  { data: "metacritic", label: "Sort: Metacritic" },
+  { data: "hltb_asc", label: "Sort: Shortest (HLTB)" },
+  { data: "release_date", label: "Sort: Newest Releases" },
+  { data: "release_date_asc", label: "Sort: Oldest Releases" },
+  { data: "date_added", label: "Sort: Date Added" },
+];
+
+interface Props {
+  activeTab: BrowserTab;
+  setActiveTab: (tab: BrowserTab) => void;
+  calendarSubTab: CalendarSubTab;
+  setCalendarSubTab: (tab: CalendarSubTab) => void;
+  releasedCount: number;
+  recentCount: number;
+  unreleasedCount: number;
+  filteredCount: number;
+  scopedCount: number;
+  hotDealsSummary: HotDealsSummary;
+  currentSearchQuery: string;
+  currentModalFilterCount: number;
+  currentHasAnyFilters: boolean;
+  currentActiveTags: { key: ActiveFilterKey; label: string }[];
+  handleOpenSearch: () => void;
+  handleOpenFilters: () => void;
+  openCollections: () => void;
+  pickRandom: () => void;
+  handleRemoveFilterTag: (key: ActiveFilterKey) => void;
+  reset: () => void;
+  clearSearch: () => void;
+  sortMode: SortMode;
+  setSortMode: (sort: SortMode) => void;
+  hotDealsSort: HotDealsSortMode;
+  setHotDealsSort: (sort: HotDealsSortMode) => void;
+}
+
+export function BrowserToolbar({
+  activeTab, setActiveTab, calendarSubTab, setCalendarSubTab, releasedCount, recentCount, unreleasedCount,
+  filteredCount, scopedCount, hotDealsSummary, currentSearchQuery, currentModalFilterCount,
+  currentHasAnyFilters, currentActiveTags, handleOpenSearch, handleOpenFilters, openCollections,
+  pickRandom, handleRemoveFilterTag, reset, clearSearch, sortMode, setSortMode, hotDealsSort, setHotDealsSort,
+}: Props) {
+  return (
+    <>
+      {/* Merged Navigation Tabs + Compact Controls */}
+      <Focusable
+        className="dwb-tab-bar"
+        flow-children="row"
+        navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+        style={{
+          marginBottom:
+            activeTab === "calendar"
+              ? "10px"
+              : currentHasAnyFilters
+                ? "10px"
+                : "14px",
+        }}
+      >
+        <div className="dwb-tab-group">
+          <span className="dwb-bumper" aria-label="Previous tab">LB</span>
+          <Focusable
+            className={`dwb-chip ${activeTab === "wishlist" ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={() => setActiveTab("wishlist")}
+            onClick={() => setActiveTab("wishlist")}
+          >
+            <FaHeart size={11} /> Wishlist ({releasedCount})
+          </Focusable>
+
+          <Focusable
+            className={`dwb-chip ${activeTab === "hot_deals" ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={() => setActiveTab("hot_deals")}
+            onClick={() => setActiveTab("hot_deals")}
+          >
+            <FaFire size={11} color={activeTab === "hot_deals" ? "#ff9f43" : undefined} />{" "}
+            Discover
+          </Focusable>
+
+          <Focusable
+            className={`dwb-chip ${activeTab === "calendar" ? "dwb-chip-active" : ""}`}
+            focusClassName="dwb-focused"
+            onActivate={() => setActiveTab("calendar")}
+            onClick={() => setActiveTab("calendar")}
+          >
+            <FaCalendarAlt size={11} /> Release Calendar
+          </Focusable>
+          <span className="dwb-bumper" aria-label="Next tab">RB</span>
+        </div>
+
+        {(activeTab === "wishlist" || activeTab === "hot_deals") && (
+          <div className="dwb-tab-group">
+            <Focusable
+              className={`dwb-chip ${currentSearchQuery ? "dwb-chip-active" : ""}`}
+              focusClassName="dwb-focused"
+              onActivate={handleOpenSearch}
+              onClick={handleOpenSearch}
+              style={{ maxWidth: "120px" }}
+            >
+              <FaSearch size={11} style={{ flexShrink: 0 }} />
+              <span
+                style={{
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {currentSearchQuery ? `"${currentSearchQuery}"` : "Search"}
+              </span>
+            </Focusable>
+
+            <Focusable
+              className={`dwb-chip ${currentModalFilterCount > 0 ? "dwb-chip-active" : ""}`}
+              focusClassName="dwb-focused"
+              onActivate={handleOpenFilters}
+              onClick={handleOpenFilters}
+            >
+              <FaFilter size={11} />
+              <span>Filters</span>
+              {currentModalFilterCount > 0 && (
+                <span className="dwb-filter-badge">{currentModalFilterCount}</span>
+              )}
+            </Focusable>
+
+            <Focusable className="dwb-chip" focusClassName="dwb-focused"
+              onActivate={() => openCollections()} onClick={() => openCollections()}>
+              <FaFolder size={12} /> {activeTab === "wishlist" ? "Collections" : "Presets"}
+            </Focusable>
+            <Focusable className="dwb-chip" focusClassName="dwb-focused"
+              onActivate={pickRandom} onClick={pickRandom} onOKActionDescription="Pick a random game">
+              <FaDice size={14} /> Random
+            </Focusable>
+
+            <div className="dwb-sort-dropdown">
+              {activeTab === "hot_deals" ? (
+                <Dropdown
+                  key="hot-deals-sort"
+                  rgOptions={HOT_DEALS_SORT_OPTIONS}
+                  selectedOption={hotDealsSort}
+                  onChange={(opt) => {
+                    if (opt?.data && opt.data !== hotDealsSort) {
+                      uiStateCache.hotDealsScrollTop = 0;
+                      uiStateCache.hotDealsLastAppId = null;
+                      setHotDealsSort(opt.data as HotDealsSortMode);
+                    }
+                  }}
+                />
+              ) : (
+                <Dropdown
+                  key="wishlist-sort"
+                  rgOptions={SORT_OPTIONS}
+                  selectedOption={sortMode}
+                  onChange={(opt) => {
+                    if (opt?.data) {
+                      uiStateCache.sortCustomized = true;
+                      setSortMode(opt.data as SortMode);
+                    }
+                  }}
+                />
+              )}
+            </div>
+          </div>
+        )}
+      </Focusable>
+
+      {/* Sub-Tab Strip for Release Calendar (Upcoming / Recent) */}
+      {activeTab === "calendar" && (
+        <Focusable
+          className="dwb-subtab-bar"
+          flow-children="row"
+          navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+          style={{ marginBottom: "14px" }}
+        >
+          <div className="dwb-tab-group">
+            <Focusable
+              className={`dwb-chip ${calendarSubTab === "upcoming" ? "dwb-chip-active" : ""}`}
+              focusClassName="dwb-focused"
+              onActivate={() => setCalendarSubTab("upcoming")}
+              onClick={() => setCalendarSubTab("upcoming")}
+            >
+              <FaCalendarAlt size={10} /> Upcoming ({unreleasedCount})
+            </Focusable>
+
+            <Focusable
+              className={`dwb-chip ${calendarSubTab === "recent" ? "dwb-chip-active" : ""}`}
+              focusClassName="dwb-focused"
+              onActivate={() => setCalendarSubTab("recent")}
+              onClick={() => setCalendarSubTab("recent")}
+            >
+              <FaClock size={10} /> Recent · Last 30 Days ({recentCount})
+            </Focusable>
+          </div>
+        </Focusable>
+      )}
+
+      {/* Slim Active Filters Strip (only visible when at least one filter or search is active) */}
+      {(activeTab === "wishlist" || activeTab === "hot_deals") && currentHasAnyFilters && (
+        <Focusable
+          flow-children="row"
+          navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "8px",
+            backgroundColor: "rgba(0, 0, 0, 0.24)",
+            border: "1px solid rgba(102, 192, 244, 0.2)",
+            borderRadius: "8px",
+            padding: "6px 10px",
+            marginBottom: "14px",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
+            <span style={{ fontSize: "11px", fontWeight: 700, color: "#8f98a0", marginRight: "2px" }}>
+              Active:
+            </span>
+
+            {currentSearchQuery && (
+              <Focusable
+                className="dwb-active-tag"
+                focusClassName="dwb-focused"
+                onActivate={clearSearch} onClick={clearSearch}
+              >
+                <span>&ldquo;{currentSearchQuery}&rdquo;</span>
+                <FaTimes size={9} />
+              </Focusable>
+            )}
+
+            {currentActiveTags.map((tag) => (
+              <Focusable
+                key={tag.key}
+                className="dwb-active-tag"
+                focusClassName="dwb-focused"
+                onActivate={() => handleRemoveFilterTag(tag.key)}
+                onClick={() => handleRemoveFilterTag(tag.key)}
+              >
+                <span>{tag.label}</span>
+                <FaTimes size={9} />
+              </Focusable>
+            ))}
+
+            <Focusable
+              className="dwb-active-tag dwb-active-tag-clear"
+              focusClassName="dwb-focused"
+              onActivate={reset}
+              onClick={reset}
+            >
+              Clear All
+            </Focusable>
+          </div>
+
+          {activeTab === "hot_deals" ? (
+            !hotDealsSummary.loading &&
+            !hotDealsSummary.needsItadKey && (
+              <span style={{ fontSize: "11.5px", color: "#9eb4c8", whiteSpace: "nowrap" }}>
+                Showing {hotDealsSummary.visibleCount} of {hotDealsSummary.loadedCount}
+              </span>
+            )
+          ) : (
+            releasedCount > 0 && (
+              <span style={{ fontSize: "11.5px", color: "#9eb4c8", whiteSpace: "nowrap" }}>
+                Showing {filteredCount} of {scopedCount}
+              </span>
+            )
+          )}
+        </Focusable>
+      )}
+    </>
+  );
+}

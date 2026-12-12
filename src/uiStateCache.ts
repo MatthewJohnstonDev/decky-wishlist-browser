@@ -61,7 +61,7 @@ export interface UiStateCache {
   familyLibrary: SteamFamilyLibrary | null;
 }
 
-export const uiStateCache: UiStateCache = {
+const freshState = (): UiStateCache => ({
   activeTab: "wishlist",
   calendarSubTab: "upcoming",
   settings: null,
@@ -92,7 +92,17 @@ export const uiStateCache: UiStateCache = {
   hotDealsRequestKey: null,
   hotDealsIncludeFamily: false,
   familyLibrary: null,
-};
+});
+
+export const uiStateCache = freshState();
+let owner: string | undefined;
+
+// Drop hydrated games, applied preset filters and pending work when Steam users change.
+export function selectBrowserAccount(account: string) {
+  if (owner !== undefined && owner !== account) Object.assign(uiStateCache, freshState());
+  owner = account;
+  return account;
+}
 
 export function getWishlistRequestKey(
   settings: WishlistSettings,

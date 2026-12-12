@@ -1,3 +1,4 @@
+import * as discovery from "../src/discovery.ts";
 import { horizontalTarget, verticalTarget, revealControl } from "../src/detailNavigation.ts";
 import { browserDownOrRight } from "../src/browserNavigation.ts";
 import * as types from "../src/types.ts";
@@ -39,7 +40,7 @@ function load(file, modules) {
   return exports;
 }
 
-async function mount(t, { tab = "wishlist", ready = false, length = "any", stale = false, count = 30 } = {}) {
+async function mount(t, { tab = "wishlist", ready = false, length = "any", stale = false, library = [], count = 30 } = {}) {
   const cache = ui.uiStateCache;
   Object.assign(cache, structuredClone(defaults));
   const discover = tab === "discover";
@@ -65,14 +66,17 @@ async function mount(t, { tab = "wishlist", ready = false, length = "any", stale
     "./DeckCompatIcon": { DeckCompatIcon: "span", getControllerSupportLabel: () => null },
     "./uiStateCache": ui,
     "./collections": collections,
+    "./discovery": discovery,
+    "./steamFamily": { getAppStoreObject: () => library, collectAppStoreOverviews: store => store },
     "./steamClient": {
-      detectCurrentSteamId: () => "",
+      detectCurrentSteamId: () => library.length ? "account" : "",
       detectCountryCode: async () => "US",
       readClientWishlistAppIds: () => games.map((g) => g.appId),
       readClientFamilyLibrary: () => family,
       fetchSteamFamilyLibrary: async () => family,
       fetchSteamIgnoredAppIds: async () => [],
       readClientExcludedAppIds: () => [],
+      libraryTitles: () => [],
       createClientExclusionChecker: () => () => false,
       fetchAppFamilyCopyCount: async () => 0,
       fetchSteamUserGameInterestState: async (id) => {
@@ -102,6 +106,8 @@ async function mount(t, { tab = "wishlist", ready = false, length = "any", stale
   modules["./PriceInsights"] = load("PriceInsights.tsx", { ...modules, "./priceHistory": priceHistory });
   modules["./GameDetailsPage"] = load("GameDetailsPage.tsx", modules);
   const { GameDetailsPage } = modules["./GameDetailsPage"];
+  modules["./BrowserToolbar"] = load("BrowserToolbar.tsx", modules);
+  modules["./useWishlistData"] = load("useWishlistData.ts", modules);
   const { WishlistPage } = load("WishlistPage.tsx", modules);
   const props = {
     settings, filters: cache.filters, sortMode: "hot", wishlistAppIds: [], country: "US",
@@ -152,7 +158,8 @@ test("Y opens Display settings from the browser and bumper hints flank the three
   const browser = children(page).find(node => node.props.onOptionsButton);
   assert.equal(browser.props.onOptionsActionDescription.props.children, "Display settings");
   assert.equal(browser.props.onOptionsButton().type.name, "ViewModal");
-  const bar = children(browser).find(node => node.props.className === "dwb-tab-bar");
+  const toolbar = children(browser).find(node => node.type.name === "BrowserToolbar");
+  const bar = children(toolbar.type(toolbar.props)).find(node => node.props.className === "dwb-tab-bar");
   const tabs = children(children(bar)[0]);
   assert.deepEqual(tabs.map(node => node.props.onActivate ? "tab" : node.props.children),
     ["LB", "tab", "tab", "tab", "RB"]);
@@ -336,6 +343,12 @@ test("shared cards render the selected fields, preserve calendar dates and keep 
   assert.ok(modal.props.actions.some(([label]) => label.startsWith("Price alert")));
   modal.props.actions.find(([label]) => label === "Open Steam Store")[1]();
   assert.ok(modal.props.actions.some(([label]) => label.startsWith("Remove")));
+  const reason = "Automation · Base Building · Like Factorio";
+  assert.ok(render({ reason, onSimilar: () => {}, onDismiss: () => {} }).includes(reason));
+  controls.onMenuButton();
+  assert.equal(modal.props.reason, reason);
+  assert.ok(modal.props.actions.some(([label]) => label === "Find similar games"));
+  assert.ok(modal.props.actions.some(([label]) => label === "Hide from For You"));
   const longShop = "A very long third-party retailer name";
   for (const layout of ["grid", "list"]) {
     const markup = render({
@@ -626,8 +639,24 @@ test("alert checks survive reloads, rearm after a sale, and isolate accounts and
       },
     },
   };
+  const documents = new Map();
+  const prices = modules["@decky/api"].call;
+  modules["@decky/api"].call = async (method, owner, kind, revision, data) => {
+    if (method === "get_alert_prices") return prices(method, owner, kind, revision);
+    const key = owner + kind;
+    const doc = documents.get(key) ?? { revision: 0 };
+    if (method === "get_user_data") return structuredClone(doc);
+    assert.equal(method, "save_user_data");
+    assert.equal(doc.revision, revision);
+    documents.set(key, structuredClone({ revision: revision + 1, data }));
+    return { saved: true, revision: revision + 1 };
+  };
+  modules["./userData"] = load("userData.ts", modules);
   const service = load("alertService.ts", modules);
-  service.updateAlert(account, 42, watch);
+  storage.set("decky-wishlist-browser:alerts:v1:A", JSON.stringify([watch]));
+  assert.deepEqual(await service.loadAlerts(account), [watch]);
+  assert.equal(storage.size, 1);
+  storage.clear();
   await service.checkAlerts(account);
   assert.equal(messages.length, 1);
   const restarted = load("alertService.ts", modules);
@@ -639,16 +668,22 @@ test("alert checks survive reloads, rearm after a sale, and isolate accounts and
   await restarted.checkAlerts(account);
   assert.equal(messages.length, 2);
   account = "B";
-  assert.deepEqual(restarted.loadAlerts(account), []);
-  assert.throws(() => restarted.loadAlerts("A"));
+  assert.deepEqual(await restarted.loadAlerts(account), []);
+  await assert.rejects(restarted.loadAlerts("A"));
   account = "A";
   delay = Promise.withResolvers();
   const pending = restarted.checkAlerts(account);
   await new Promise(resolve => setImmediate(resolve));
-  restarted.updateAlert(account, 42);
+  await restarted.updateAlert(account, 42);
   delay.resolve();
   await pending;
-  assert.deepEqual(restarted.loadAlerts(account), []);
+  storage.set("decky-wishlist-browser:alerts:v1:A", JSON.stringify([watch]));
+  assert.deepEqual(await restarted.loadAlerts(account), []);
+  const paused = { ...watch, paused: true };
+  await restarted.updateAlert(account, 42, paused);
+  const other = { ...watch, appId: 43 };
+  assert.deepEqual(await restarted.addAlerts(account, [watch, other, other]), [43]);
+  assert.deepEqual(await restarted.loadAlerts(account), [other, paused]);
 });
 
 test("price alert editor saves a controller preset, pauses and confirms removal from Quick Access", async t => {
@@ -1029,4 +1064,307 @@ test("A stalled DASH trailer falls back, plays at first frame and releases the p
   await view.unmount();
   assert.equal(video.src, undefined);
   assert.equal(timers.size, 0);
+});
+
+test("batch review keeps paused alerts, allows picking individual games and checks only saved IDs", async t => {
+  const view = await mount(t, { ready: true, count: 43 });
+  const games = view.games.map(g => ({ ...g, country: "GB", priceCents: 1200 }));
+  const saved = [], checked = [];
+  let tree;
+  const { PriceAlertsModal } = load("PriceAlertsModal.tsx", {
+    react: React, "./alerts": alerts, "./utils": utils,
+    "./steamClient": { detectCurrentSteamId: () => "A" },
+    "@decky/api": { toaster: { toast() {} } },
+    "./alertService": {
+      loadAlerts: async () => [{ ...watch, appId: 1, paused: true }],
+      subscribeAlerts: () => () => {},
+      addAlerts: async (_, values) => { saved.push(...values); return values.map(a => a.appId); },
+      checkAlerts: async (_, ids) => checked.push(...ids),
+    },
+  });
+  function Editor() {
+    tree = PriceAlertsModal({ batch: games, scope: "wishlist matches" });
+    return null;
+  }
+  const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  const label = el => React.isValidElement(el) ? React.Children.toArray(el.props.children).map(label).join("") : String(el);
+  const click = prefix => act(async () => {
+    const button = nodes(tree).find(el => el.props.onClick && label(el).startsWith(prefix));
+    assert.ok(button && !button.props.disabled, prefix);
+    await button.props.onClick();
+  });
+  await view.render(React.createElement(Editor));
+  assert.match(label(tree), /43 wishlist matches · 42 new alerts/);
+  await click("75%");
+  await click("Best price across");
+  await click("Review alerts");
+  assert.equal(saved.length, 0);
+  await click("Clear selection");
+  await click("+ Game 2");
+  await click("Load more");
+  await click("+ Game 43");
+  await click("Confirm alerts");
+  assert.deepEqual(checked, [2, 43]);
+  assert.equal(saved.length, 2);
+  assert.ok(saved.every(a => a.target === 75 && a.mode === "discount" && a.steamOnly && a.currency === "GBP"));
+});
+
+test("large alert sets use bounded requests and retain observations after a partial failure", async () => {
+  let data = Array.from({ length: 105 }, (_, n) => ({ ...watch, appId: n + 1 }));
+  const batches = [], messages = [];
+  const service = load("alertService.ts", {
+    "./userData": {
+      readDocument: async () => ({ data, revision: 1 }),
+      writeDocument: async (_, kind, rev, next) => { data = next; },
+    },
+    "./steamClient": { detectCurrentSteamId: () => "A", detectCountryCode: async () => "GB" },
+    "./alerts": alerts, "./utils": utils,
+    "@decky/api": {
+      toaster: { toast: item => messages.push(item) },
+      call: async (_, ids) => {
+        batches.push(ids.length);
+        if (batches.length === 2) throw new Error("offline");
+        return { items: ids.map(appId => ({ appId, country: "GB", priceCents: 300, discountPct: 60 })) };
+      },
+    },
+  });
+  await assert.rejects(service.checkAlerts("A"), /Some price batches/);
+  assert.deepEqual(batches, [50, 50, 5]);
+  assert.equal(data.filter(a => a.matched).length, 55);
+  assert.equal(messages.length, 1);
+});
+
+test("organizer migration imports only the current account once, including preset links", async t => {
+  const original = window.localStorage;
+  t.after(() => { window.localStorage = original; });
+  const organizer = { groups: [{ id: "g", name: "Deck", appIds: [42] }],
+    presets: [{ id: "p", name: "Co-op", mode: "wishlist", sort: "discount", filters: { searchQuery: "", collectionId: "g" } }] };
+  let doc = { revision: 0 };
+  const source = () => collections.readOrganizer(collections.storageKey("A"), true);
+  window.localStorage = { getItem: key => {
+    assert.equal(key, collections.storageKey("A"));
+    return JSON.stringify(organizer);
+  } };
+  const db = load("userData.ts", {
+    "./steamClient": { detectCurrentSteamId: () => "A" },
+    "@decky/api": { call: async (method, account, kind, rev, data) => {
+      if (method === "get_user_data") return doc;
+      assert.equal(kind, "organizer");
+      assert.equal(rev, 0);
+      doc = { data, revision: 1 };
+      return { saved: true, revision: 1 };
+    } },
+  });
+  assert.deepEqual((await db.readDocument("A", "organizer", source)).data, organizer);
+  window.localStorage = { getItem: () => { throw new Error("storage cleared"); } };
+  assert.deepEqual((await db.readDocument("A", "organizer", source)).data, organizer);
+  await assert.rejects(db.readDocument("B", "organizer", source));
+  await assert.rejects(db.writeDocument("B", "organizer", 1, organizer));
+});
+
+test("family warmup and browser share a lookup and isolate cached Steam accounts", async () => {
+  let account = "76561198000000001", requests = 0;
+  const family = load("steamFamily.ts", {
+    "./utils": utils,
+    "./steamTransport": {
+      detectCurrentSteamId: () => account,
+      resolveServiceTransport() { requests++; return null; },
+      resolveProtoMsgClass: () => null,
+      resolveProtoClassByName: () => null,
+    },
+  });
+  const [a, b] = await Promise.all([family.fetchSteamFamilyLibrary(), family.fetchSteamFamilyLibrary()]);
+  assert.equal(a, b);
+  assert.equal(await family.fetchSteamFamilyLibrary(), a);
+  assert.equal(requests, 1);
+  account = "76561198000000002";
+  assert.notEqual(await family.fetchSteamFamilyLibrary(), a);
+  assert.equal(requests, 2);
+});
+
+test("switching accounts drops previous hydrated pages, collection filters and pending lookups", () => {
+  ui.selectBrowserAccount("first");
+  const cache = ui.uiStateCache;
+  cache.games = [{ appId: 10 }];
+  cache.hotDealsItems = [{ appId: 20 }];
+  cache.pendingWishlistPrefetch = { requestKey: "previous" };
+  cache.filters.collectionId = "private";
+  ui.selectBrowserAccount("first");
+  assert.equal(cache.games.length, 1);
+  ui.selectBrowserAccount("second");
+  assert.equal(cache.filters.collectionId, undefined);
+  assert.deepEqual(cache.games, []);
+  assert.deepEqual(cache.hotDealsItems, []);
+  assert.equal(cache.pendingWishlistPrefetch, null);
+  ui.selectBrowserAccount("");
+});
+
+test("idle cover prefetch is bounded, skips duplicates and cancels when Details opens", async t => {
+  const view = await mount(t, { ready: true, count: 1 });
+  const idle = new Set(), loaded = [];
+  const previous = globalThis.Image;
+  globalThis.Image = class { set src(value) { loaded.push(value); } };
+  window.requestIdleCallback = fn => { idle.add(fn); return fn; };
+  window.cancelIdleCallback = fn => idle.delete(fn);
+  t.after(() => {
+    globalThis.Image = previous;
+    delete window.requestIdleCallback;
+    delete window.cancelIdleCallback;
+  });
+  const { useCardMetadata } = load("metadata.ts", { react: React });
+  const games = Array.from({ length: 50 }, (_, i) => ({ headerImage: "https://example.org/" + Math.max(i, 1),
+    appId: i + 1, metacriticLoaded: true }));
+  function Grid({ enabled, nextRow }) {
+    useCardMetadata({ generation: React.useRef(1), enabled, visible: [], nextRow, all: [],
+      autoHltb: false, scanHltb: false, scanMc: false, mergeHltb() {}, mergeMc() {} });
+    return null;
+  }
+  await view.render(React.createElement(Grid, { enabled: true, nextRow: games }));
+  assert.equal(idle.size, 1);
+  assert.deepEqual(loaded, []);
+  for (const run of idle) run();
+  assert.deepEqual(loaded, [1, 2, 3, 4, 5].map(i => "https://example.org/" + i));
+  await view.render(React.createElement(Grid, { enabled: true, nextRow: games.slice(8) }));
+  await view.render(React.createElement(Grid, { enabled: false, nextRow: games }));
+  assert.equal(idle.size, 0);
+});
+
+test("Discover hides alternate editions while preserving sequels and subtitles", () => {
+  const { titleKey, uniqueEditions } = discovery;
+  const blocked = new Set(["Control", "Skyrim Special Edition", "Dying Light: Enhanced Edition"].map(titleKey));
+  const games = ["Control™ Ultimate Edition", "Skyrim", "Dying Light", "Control 2",
+    "Dying Light 2 Stay Human", "Control: Another Story", "Example Remastered", "Example",
+    "Example Game of the Year Edition", "Example II"].map((name, i) => ({ name, appId: i + 1 }));
+  assert.deepEqual(uniqueEditions(games, blocked).map(g => g.name),
+    ["Control 2", "Dying Light 2 Stay Human", "Control: Another Story", "Example", "Example II"]);
+  assert.equal(titleKey("Death Stranding DIRECTOR’S CUT"), titleKey("Death Stranding"));
+  assert.notEqual(titleKey("Portal 2"), titleKey("Portal"));
+  assert.notEqual(titleKey("DOOM (1993)"), titleKey("DOOM"));
+});
+
+test("For You requires shared traits from one game and rejects generic or weak overlaps", () => {
+  const game = (appId, name, tags) => ({ appId, name, tags });
+  const farm = game(1, "Stardew Valley", ["Farming Sim", "Pixel Graphics", "Multiplayer", "Life Sim",
+    "Relaxing", "RPG", "Simulation", "Agriculture", "Crafting", "Sandbox", "Indie", "Building"]);
+  const factory = game(2, "Factorio", ["Automation", "Base Building", "Resource Management"]);
+  const island = game(3, "Coral Island", ["Farming Sim", "Life Sim", "Dating Sim", "Relaxing"]);
+  const satisfactory = game(4, "Satisfactory", ["Base Building", "Automation", "Resource Management"]);
+  const irrelevant = [
+    game(5, "Rust", ["Survival", "Crafting", "Multiplayer", "Open World", "Building", "Sandbox"]),
+    game(6, "Generic", ["Indie", "Simulation", "RPG", "Multiplayer", "Pixel Graphics"]),
+    game(7, "Unrelated", ["Farming Sim", "Automation"]),
+    game(8, "Factorio Deluxe Edition", factory.tags),
+    game(9, "No tags", []),
+  ];
+  const ranked = discovery.recommend([...irrelevant, island, satisfactory], [farm, factory]);
+  assert.deepEqual(ranked.map(m => [m.game.name, m.source.name]),
+    [["Satisfactory", "Factorio"], ["Coral Island", "Stardew Valley"]]);
+  assert.deepEqual(ranked[1].shared, ["Farming Sim", "Life Sim"]);
+  assert.deepEqual(discovery.recommend([island, satisfactory], [farm]).map(m => m.game), [island]);
+  assert.deepEqual(discovery.recommend([island], []), []);
+});
+
+test("For You uses a larger feed and keeps recommendations, hidden titles and the Details sequence aligned", async t => {
+  const view = await mount(t, { ready: true, tab: "discover", count: 4 });
+  const tags = ["Automation", "Base Building", "Resource Management"];
+  const detailsRef = { current: null };
+  view.games[0].tags = tags;
+  view.games[1].tags = tags;
+  view.games[2].tags = ["RPG", "Singleplayer"];
+  Object.assign(view.props, { sortMode: "for_you", detailsRef, hidden: ["game 2"],
+    wishlist: [{ appId: 99, name: "Factory", tags }] });
+  await view.render();
+  assert.deepEqual(detailsRef.current.games.map(g => g.appId), [1]);
+  assert.ok(ui.uiStateCache.hotDealsRequestKey.includes("200"));
+  view.props.similar = { appId: 100, name: "Farming", tags: ["Farming Sim", "Life Sim"] };
+  await view.render();
+  assert.deepEqual(detailsRef.current.games, []);
+  view.props.sortMode = "hot";
+  await view.render();
+  assert.equal(detailsRef.current.games.length, 4);
+});
+
+test("playtime caps lifetime hours, rewards recent activity and skips tools and brief launches", () => {
+  const app = (appid, total, recent = 0) => ({ appid, minutes_playtime_forever: total, minutes_playtime_last_two_weeks: recent });
+  const weights = discovery.playtimeWeights([app(1, 6000), app(2, 60000), app(3, 29, 29),
+    app(4, 600, 180), { ...app(5, 9999), app_type: 2 }, app(6, 30, 30)]);
+  assert.deepEqual([...weights.keys()], [4, 1, 2, 6]);
+  assert.equal(weights.get(1), weights.get(2));
+  assert.equal(discovery.playtimeWeights(Array.from({ length: 60 }, (_, i) => app(i + 1, 100))).size, 40);
+});
+
+test("feedback reinforces or demotes specific interests, replaces votes and keeps rated editions out", () => {
+  const tags = ["Automation", "Resource Management"];
+  const farm = { appId: 1, name: "Farm", tags: ["Farming Sim", "Life Sim"] };
+  const factory = { appId: 2, name: "Factory", tags };
+  const vote = { appId: 3, name: "Mill", tags };
+  const games = [{ ...farm, appId: 4, name: "Orchard" }, { appId: 5, name: "Plant", tags },
+    { appId: 6, name: "Mill Deluxe Edition", tags }];
+  const liked = discovery.updateFeedback([], vote, 1);
+  const disliked = discovery.updateFeedback(liked, vote, -1);
+  assert.equal(disliked.length, 1);
+  assert.deepEqual(discovery.recommend(games, [farm], liked).map(m => m.game.appId), [5, 4]);
+  assert.deepEqual(discovery.recommend(games, [farm], disliked).map(m => m.game.appId), [4]);
+  const results = discovery.recommend(games, [factory, farm], disliked);
+  assert.deepEqual(results.map(m => m.game.appId), [4, 5]);
+  assert.ok(results[1].score < results[0].score);
+  assert.deepEqual(discovery.updateFeedback(disliked, vote, 0), []);
+});
+
+test("For You requests only library IDs and country and discards disabled playtime results", async t => {
+  const view = await mount(t, { ready: true, tab: "discover", count: 2,
+    library: [{ appid: 99, minutes_playtime_forever: 1500 }] });
+  const tags = ["Resource Management", "Automation"];
+  const source = { appId: 99, name: "Factory", tags };
+  view.games[0].tags = tags;
+  const detailsRef = { current: null };
+  Object.assign(view.props, { sortMode: "for_you", detailsRef, playtimeAccount: "account" });
+  await view.render();
+  const request = view.pending.find(r => r.method === "get_discovery_sources");
+  assert.deepEqual(request.args, [[99], "US"]);
+  view.props.playtimeAccount = "";
+  await view.render();
+  await act(async () => request.resolve([source]));
+  assert.deepEqual(detailsRef.current.games, []);
+  view.props.playtimeAccount = "account";
+  await view.render();
+  await act(async () => view.pending.at(-1).resolve([source]));
+  assert.deepEqual(detailsRef.current.games.map(g => g.appId), [1]);
+  view.props.playtimeAccount = "";
+  await view.render();
+  assert.deepEqual(detailsRef.current.games, []);
+});
+
+test("Discover feedback review supports back, individual undo and independent playtime opt-out", async t => {
+  const { CollectionsModal } = load("CollectionsModal.tsx", {
+    react: React, "./uiStateCache": ui, "./collections": collections, "./utils": utils,
+  });
+  let tree, saved;
+  const initial = { groups: [], presets: [], feedback: [{ appId: 1, direction: 1, name: "Game" }] };
+  function Manager() {
+    tree = CollectionsModal({ initial, current: { mode: "hot_deals", filters: ui.createResetFilters(), sort: "hot" },
+      games: [], sortLabels: [], onSave: next => { saved = next; } });
+    return null;
+  }
+  const root = createRoot({
+    nodeType: 1, tagName: "DIV", addEventListener() {}, ownerDocument: { addEventListener() {} },
+  });
+  t.after(() => act(async () => root.unmount()));
+  await act(async () => root.render(React.createElement(Manager)));
+  function find(node, label) {
+    if (!React.isValidElement(node)) return;
+    const kids = React.Children.toArray(node.props.children);
+    if (node.props.onClick && kids.join("").startsWith(label)) return node.props.onClick;
+    return kids.map(k => find(k, label)).find(Boolean);
+  }
+  const click = label => act(async () => find(tree, label)());
+  await click("Review For You");
+  await click("Back to presets");
+  await click("For You · Library");
+  assert.equal(saved.usePlaytime, false);
+  assert.deepEqual(saved.feedback, initial.feedback);
+  await click("Review For You");
+  await click("Undo");
+  assert.deepEqual(saved.feedback, []);
+  assert.equal(saved.usePlaytime, false);
 });

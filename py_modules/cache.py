@@ -85,6 +85,9 @@ class CacheStore:
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
+        self.tag_lock = threading.Lock()
+        self.tag_names: Dict[int, str] = {}
+        self.tag_retry_at = 0.0
         self._db_lock = threading.Lock()
         self._mem_lock = threading.Lock()
         self._db_conn: Optional[sqlite3.Connection] = None

@@ -56,6 +56,7 @@ interface GameDetailsPageProps {
   onReturn: (appId: number) => void;
   onAdd?: (game: WishlistGame) => void;
   onIgnore?: (game: WishlistGame) => void;
+  onSimilar?: (game: WishlistGame) => void;
   onCollections?: (game: WishlistGame) => void;
   country: string;
   familyName?: string;
@@ -66,7 +67,7 @@ interface GameDetailsPageProps {
 }
 
 export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
-  game: initial, games, onReturn, onAdd, onIgnore, onCollections,
+  game: initial, games, onReturn, onAdd, onIgnore, onCollections, onSimilar,
   country,
   familyName,
   onHltbLoaded,
@@ -163,6 +164,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     list.push(["Price alert…", () => showModal(<PriceAlertsModal game={snapshot} />)]);
     list.push([autoplay ? "Turn off trailer autoplay" : "Turn on trailer autoplay", toggleAutoplay]);
     list.push([sound ? "Turn off trailer sound" : "Turn on trailer sound", toggleSound]);
+    if (onSimilar) list.push(["Find similar games", leave(() => onSimilar(game))]);
     if (onCollections) list.push(["Manage collections…", leave(() => onCollections(game))]);
     list.push(["Open IsThereAnyDeal", () => { close(); openWebUrl(itadUrl); }]);
     if (mcUrl) list.push(["Open Metacritic", () => { close(); openWebUrl(mcUrl); }]);

@@ -1,3 +1,4 @@
+import { readDocument, writeDocument } from "./userData";
 import { call, toaster } from "@decky/api";
 import { detectCountryCode, detectCurrentSteamId } from "./steamClient";
 import { observe, readAlerts, type PriceAlert, type Quote } from "./alerts";
@@ -9,57 +10,90 @@ export function subscribeAlerts(listener: () => void) {
   return () => { listeners.delete(listener); };
 }
 
-function key(account: string) {
-  if (!account || account !== detectCurrentSteamId()) throw new Error("Steam account unavailable");
-  return "decky-wishlist-browser:alerts:v1:" + account;
+async function read(account: string) {
+  return readDocument(account, "alerts", () =>
+    readAlerts(window.localStorage.getItem("decky-wishlist-browser:alerts:v1:" + account)));
 }
 
-export function loadAlerts(account: string) {
-  return readAlerts(window.localStorage.getItem(key(account)));
+export async function loadAlerts(account: string) {
+  return (await read(account)).data;
 }
 
-function save(account: string, alerts: PriceAlert[]) {
-  window.localStorage.setItem(key(account), JSON.stringify(alerts));
-  listeners.forEach(fn => fn());
+// Serialize short read-modify-write operations, never the network quote lookup.
+let writes = Promise.resolve();
+function mutate(account: string, apply: (alerts: PriceAlert[]) => PriceAlert[]) {
+  const task = writes.then(async () => {
+    const { revision, data } = await read(account);
+    const next = apply(data);
+    if (next === data) return;
+    await writeDocument(account, "alerts", revision, next);
+    listeners.forEach(fn => fn());
+  });
+  writes = task.catch(() => {});
+  return task;
 }
 
 export function updateAlert(account: string, id: number, next?: PriceAlert) {
-  const alerts = loadAlerts(account).filter(a => a.appId !== id);
-  if (next) alerts.unshift(next);
-  save(account, alerts);
+  return mutate(account, alerts => {
+    const rest = alerts.filter(a => a.appId !== id);
+    return next ? [next, ...rest] : rest;
+  });
+}
+
+export async function addAlerts(account: string, candidates: PriceAlert[]) {
+  let added: PriceAlert[] = [];
+  await mutate(account, alerts => {
+    const existing = new Set(alerts.map(a => a.appId));
+    added = candidates.filter(a => {
+      if (existing.has(a.appId)) return false;
+      existing.add(a.appId);
+      return true;
+    });
+    return added.length ? [...added, ...alerts] : alerts;
+  });
+  return added.map(a => a.appId);
 }
 
 interface Result { items: Quote[]; itadError: boolean; itadConfigured: boolean }
 let generation = 0;
 let pending = Promise.resolve();
 
-export function checkAlerts(account: string, id?: number) {
+export function checkAlerts(account: string, id?: number | number[]) {
   const session = generation;
   const current = () => session === generation && account === detectCurrentSteamId();
   const task = pending.then(async () => {
     if (!account || !current()) return;
-    const active = loadAlerts(account).filter(a => !a.paused && (!id || a.appId === id));
+    const requested = id == null ? null : new Set(Array.isArray(id) ? id : [id]);
+    const active = (await loadAlerts(account)).filter(a => !a.paused && (!requested || requested.has(a.appId)));
+    const rules = new Map(active.map(a => [a.appId, a]));
     if (!active.length) return;
     const country = await detectCountryCode();
-    const results = new Map<number, Result>();
+    const results = new Map<number, { quote: Quote; itadError: boolean }>();
+    let failed = false;
     for (let i = 0; i < active.length; i += 50) {
       if (!current()) return;
       const batch = active.slice(i, i + 50);
       const steamOnly = batch.every(a => a.steamOnly && a.mode !== "low");
-      const response = await call<[number[], string, boolean], Result>(
-        "get_alert_prices", batch.map(a => a.appId), country, steamOnly);
-      batch.forEach(a => results.set(a.appId, response));
+      try {
+        const response = await call<[number[], string, boolean], Result>(
+          "get_alert_prices", batch.map(a => a.appId), country, steamOnly);
+        for (const quote of response.items) results.set(quote.appId, { quote, itadError: response.itadError });
+      } catch {
+        // Preserve successful batches and leave failed observations untouched for retry.
+        failed = true;
+      }
     }
     if (!current()) return;
+    if (failed && !results.size) throw new Error("No price batches available");
     const now = Date.now() / 1000;
     const hits: PriceAlert[] = [];
     // Re-read after network I/O so edits, pauses and deletions always win.
-    const updated = loadAlerts(account).map(alert => {
+    await mutate(account, alerts => alerts.map(alert => {
       const result = results.get(alert.appId);
-      const quote = result?.items.find(item => item.appId === alert.appId);
-      if (!result || !quote || alert.paused ||
-          !active.some(a => a.appId === alert.appId && a.mode === alert.mode &&
-            a.steamOnly === alert.steamOnly && a.target === alert.target)) return alert;
+      const quote = result?.quote;
+      const rule = rules.get(alert.appId);
+      if (session !== generation || !result || !quote || alert.paused || !rule || rule.mode !== alert.mode ||
+          rule.steamOnly !== alert.steamOnly || rule.target !== alert.target || rule.currency !== alert.currency) return alert;
       const deal = computeDealMetrics(alert.steamOnly ? { ...quote, itad: null } : quote, now);
       const low = quote.itad?.lowest;
       const { next, notify } = observe(alert, {
@@ -70,9 +104,8 @@ export function checkAlerts(account: string, id?: number) {
       }, now);
       if (notify) hits.push(next);
       return next;
-    });
-    save(account, updated);
-    if (hits.length) {
+    }));
+    if (current() && hits.length) {
       const first = hits[0];
       toaster.toast({
         title: hits.length === 1 ? "Price alert · " + first.name : hits.length + " price alerts matched",
@@ -80,6 +113,7 @@ export function checkAlerts(account: string, id?: number) {
           : hits.slice(0, 3).map(a => a.name).join(", ") + " · See Price alerts",
       });
     }
+    if (failed) throw new Error("Some price batches unavailable");
   });
   pending = task.catch(() => {});
   return task;

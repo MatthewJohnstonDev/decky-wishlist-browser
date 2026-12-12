@@ -234,7 +234,12 @@ def parse_store_browse_item(item: Dict[str, Any], country: str) -> Dict[str, Any
     ][:2]
 
     tags: List[str] = []
-    for tag in (item.get("tags") or [])[:5]:
+    tag_ids: List[int] = []
+    for tag in (item.get("tags") or [])[:20]:
+        if isinstance(tag, dict):
+            tag_id = to_int(tag.get("tagid"))
+            if tag_id and tag_id > 0:
+                tag_ids.append(tag_id)
         if isinstance(tag, dict) and tag.get("name"):
             tags.append(str(tag["name"]).strip())
         elif isinstance(tag, str) and tag.strip():
@@ -343,6 +348,7 @@ def parse_store_browse_item(item: Dict[str, Any], country: str) -> Dict[str, Any
         "developers": developers,
         "publishers": publishers,
         "tags": tags,
+        "tagIds": tag_ids,
         "isFree": is_free,
         "priceCents": price_cents,
         "originalPriceCents": original_cents,
@@ -522,7 +528,7 @@ def fetch_store_browse_chunk_sync(
             "include_platforms": True,
             "include_reviews": True,
             "include_basic_info": True,
-            "include_tag_count": 5,
+            "include_tag_count": 20,
         },
     }
     encoded = urllib.parse.quote(json.dumps(input_payload, separators=(",", ":")))
@@ -572,6 +578,22 @@ def fetch_store_browse_batch_sync(
     return {item["appId"]: item for item in all_parsed}
 
 
+def resolve_tag_names(cache: CacheStore, http_get_json: Callable[[str], Any]) -> Dict[int, str]:
+    # One public dictionary for every game, including entries restored from SQLite.
+    with cache.tag_lock:
+        if time.monotonic() >= cache.tag_retry_at:
+            try:
+                response = http_get_json("https://api.steampowered.com/IStoreService/GetTagList/v1/?language=english")
+                tags = response["response"]["tags"]
+                names = {int(t["tagid"]): t["name"].strip() for t in tags if t.get("tagid") and t.get("name")}
+                if names:
+                    cache.tag_names = names
+                cache.tag_retry_at = time.monotonic() + (86400 if names else 120)
+            except Exception:
+                cache.tag_retry_at = time.monotonic() + 120
+        return cache.tag_names
+
+
 def resolve_store_for_ids_sync(
     app_ids: List[int],
     country: str,
@@ -584,7 +606,8 @@ def resolve_store_for_ids_sync(
     if not app_ids:
         return {}
     store_map = {} if force_refresh else cache.read_store(app_ids, country)
-    missing_store_ids = [aid for aid in app_ids if aid not in store_map]
+    missing_store_ids = [aid for aid in app_ids if aid not in store_map or
+                         ("tags" in store_map[aid] and "tagIds" not in store_map[aid])]
     if missing_store_ids:
         fetched_store = fetch_store_browse_batch_sync(
             missing_store_ids,
@@ -594,6 +617,12 @@ def resolve_store_for_ids_sync(
             http_get_json=http_get_json,
         )
         store_map.update(fetched_store)
+    if any(item.get("tagIds") for item in store_map.values()):
+        names = resolve_tag_names(cache, http_get_json)
+        for aid, item in store_map.items():
+            if item.get("tagIds"):
+                labels = [names[i] for i in item["tagIds"] if i in names]
+                store_map[aid] = {**item, "tags": list(dict.fromkeys(labels + item["tags"]))[:20]}
     return store_map
 
 

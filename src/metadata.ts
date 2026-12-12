@@ -45,19 +45,28 @@ const EMPTY: WishlistGame[] = [];
 
 // A modal and the grid may deliver the same response. Keep the original array
 // when no cards changed so that the page can reuse its filtered/sorted lists.
+const positions = new WeakMap<WishlistGame[], Map<number, number>>();
+
 function mergeCards<T>(
   games: WishlistGame[], updates: Results<T>, apply: (game: WishlistGame, value: T) => WishlistGame
 ): WishlistGame[] {
+  let index = positions.get(games);
+  if (!index) {
+    index = new Map(games.map((game, i) => [game.appId, i]));
+    positions.set(games, index);
+  }
   let next = games;
-  for (let i = 0; i < games.length; i++) {
+  for (const [id, value] of Object.entries(updates)) {
+    const i = index.get(Number(id));
+    if (i == null || !value) continue;
     const game = games[i];
-    const value = updates[game.appId];
-    if (!value) continue;
     const updated = apply(game, value);
     if (updated === game) continue;
     if (next === games) next = games.slice();
     next[i] = updated;
   }
+  // Metadata changes never reorder the array. A new dataset builds its own index.
+  if (next !== games) positions.set(next, index);
   return next;
 }
 
@@ -153,6 +162,24 @@ export function useBatchQueue<T>(
   return running;
 }
 
+// Ask the browser to cache at most one extra row of covers during idle time.
+// Keep the dependency stable when only scores or playtimes change.
+function useCoverPrefetch(nextRow: WishlistGame[]) {
+  const urls = nextRow.slice(0, 6).map(g => g.headerImage).filter(url => url?.startsWith("https://")).join("\n");
+  useEffect(() => {
+    if (!urls || typeof window.requestIdleCallback !== "function" || typeof Image === "undefined") return;
+    const id = window.requestIdleCallback(() => {
+      for (const url of new Set(urls.split("\n"))) {
+        const image = new Image();
+        image.decoding = "async";
+        image.fetchPriority = "low";
+        image.src = url;
+      }
+    });
+    return () => window.cancelIdleCallback(id);
+  }, [urls]);
+}
+
 export function useCardMetadata({
   generation, visible, nextRow, all, enabled, autoHltb, scanHltb, scanMc, mergeHltb, mergeMc,
 }: {
@@ -167,6 +194,7 @@ export function useCardMetadata({
   mergeHltb: (updates: Results<HltbData>) => void;
   mergeMc: (updates: Results<Metacritic>) => void;
 }) {
+  useCoverPrefetch(enabled ? nextRow : EMPTY);
   const hltbRunning = useBatchQueue(
     generation, enabled && autoHltb ? visible : EMPTY,
     enabled && autoHltb && scanHltb ? all : EMPTY, 15,

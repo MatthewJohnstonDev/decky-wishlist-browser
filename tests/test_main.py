@@ -283,6 +283,17 @@ class PureHelpersTest(unittest.TestCase):
 
 
 class PluginEndToEndTest(unittest.TestCase):
+    def test_discovery_sources_limit_and_projection(self):
+        stores = {1: {"name": "Factory", "tags": ["Automation"], "price": 20},
+                  2: {"name": "Missing tags", "tags": []}}
+        with mock.patch.object(self.plugin, "_resolve_store_for_ids_sync", return_value=stores) as fetch:
+            for bad in ([0], [True], list(range(1, 42))):
+                with self.assertRaises(ValueError):
+                    asyncio.run(self.plugin.get_discovery_sources(bad))
+            result = asyncio.run(self.plugin.get_discovery_sources([1, 2, 1, 3], "gb"))
+            fetch.assert_called_once_with([1, 2, 3], "GB", False)
+            self.assertEqual(result, [{"appId": 1, "name": "Factory", "tags": ["Automation"]}])
+
     def setUp(self):
         self.tmpdir = tempfile.TemporaryDirectory()
         _mock_decky.DECKY_PLUGIN_SETTINGS_DIR = str(Path(self.tmpdir.name) / "settings")
@@ -292,6 +303,46 @@ class PluginEndToEndTest(unittest.TestCase):
     def tearDown(self):
         asyncio.run(self.plugin._unload())
         self.tmpdir.cleanup()
+
+    def test_discover_resolves_ranked_steam_tag_ids_once_across_batches(self):
+        def fetch(url):
+            if "GetTagList" in url:
+                return {"response": {"tags": [{"tagid": 8, "name": "Base Building"},
+                                                {"tagid": 9, "name": "Automation"}]}}
+            return {"response": {"store_items": [{"appid": 42, "name": "Example",
+                    "tags": [{"tagid": 9}, {"tagid": 8}, {"tagid": 7}]}]}}
+        with mock.patch.object(self.plugin, "_http_get_json", side_effect=fetch) as http:
+            for force in (True, False, True):
+                game = self.plugin._resolve_store_for_ids_sync([42], "GB", force)[42]
+                self.assertEqual(game["tags"], ["Automation", "Base Building"])
+            self.assertEqual(sum("GetTagList" in c.args[0] for c in http.call_args_list), 1)
+
+    def test_account_documents_survive_cache_clear_restart_and_reject_stale_writes(self):
+        account = "76561198000000001"
+        read = lambda kind: asyncio.run(self.plugin.get_user_data(account, kind))
+        save = lambda kind, rev, data: asyncio.run(self.plugin.save_user_data(account, kind, rev, data))
+        self.assertEqual(read("alerts"), {"revision": 0})
+        self.assertTrue(save("alerts", 0, [{"appId": 42}])["saved"])
+        self.assertFalse(save("alerts", 0, [])["saved"])
+        groups = {"groups": [{"name": "Co-op", "appIds": [42]}], "presets": []}
+        self.assertTrue(save("organizer", 0, groups)["saved"])
+        self.assertEqual(asyncio.run(self.plugin.get_user_data("76561198000000002", "alerts")), {"revision": 0})
+        asyncio.run(self.plugin.clear_cache())
+        asyncio.run(self.plugin.reset_settings())
+        asyncio.run(self.plugin._unload())
+        self.plugin = main.Plugin()
+        self.assertEqual(read("organizer")["data"], groups)
+        self.assertEqual(read("alerts")["data"], [{"appId": 42}])
+        self.assertTrue(save("alerts", 1, [])["saved"])
+        self.assertFalse(save("alerts", 1, [{"appId": 1}])["saved"])
+        self.assertEqual(read("alerts"), {"revision": 2, "data": []})
+        for bad in ("local", "", "../test", 42):
+            with self.assertRaises(ValueError):
+                asyncio.run(self.plugin.get_user_data(bad, "alerts"))
+        with self.assertRaises(ValueError):
+            save("unknown", 0, [])
+        with self.assertRaises(ValueError):
+            save("organizer", 1, {"groups": []})
 
     def test_invalid_profile_source_rejected_before_lookup(self):
         with mock.patch.object(self.plugin._store_pool, "run") as worker:

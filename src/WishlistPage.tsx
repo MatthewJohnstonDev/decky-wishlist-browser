@@ -1,12 +1,14 @@
+import { titleKey, updateFeedback } from "./discovery";
+import { useWishlistData } from "./useWishlistData";
+import { BrowserToolbar, SORT_OPTIONS } from "./BrowserToolbar";
 import { focusGamepadElement } from "./gamepadFocus";
-import { DEFAULT_SETTINGS, DEFAULT_VIEW } from "./types";
+import { DEFAULT_VIEW } from "./types";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { call, toaster } from "@decky/api";
 import {
   GamepadButton,
   ConfirmModal,
   DialogButton,
-  Dropdown,
   Focusable,
   Navigation,
   NavEntryPositionPreferences,
@@ -15,18 +17,11 @@ import {
 } from "@decky/ui";
 import {
   FaArrowLeft,
-  FaCalendarAlt,
-  FaClock,
-  FaDice,
-  FaFolder,
-  FaFilter,
-  FaFire,
-  FaHeart,
-  FaSearch,
   FaSync,
   FaSlidersH,
-  FaTimes,
 } from "react-icons/fa";
+import { readDocument, writeDocument } from "./userData";
+import { PriceAlertsModal } from "./PriceAlertsModal";
 import { CollectionsModal } from "./CollectionsModal";
 import { collectionGames, randomGame, readOrganizer, storageKey, type Organizer, type Selection } from "./collections";
 import { FiltersModal } from "./FiltersModal";
@@ -40,13 +35,9 @@ import { RecentReleasesTab } from "./RecentReleasesTab";
 import { ReleaseCalendarTab } from "./ReleaseCalendarTab";
 import { SearchModal } from "./SearchModal";
 import {
-  detectCountryCode,
   detectCurrentSteamId,
   enrichFamilyCopyCountsForApps,
-  fetchSteamFamilyLibrary,
   openSteamStorePage,
-  readClientFamilyLibrary,
-  readClientWishlistAppIds,
   removeAppFromSteamWishlist,
 } from "./steamClient";
 import type {
@@ -54,19 +45,15 @@ import type {
   CalendarSubTab,
   DiscoverDetails,
   HotDealsSortMode,
-  SortMode,
   SteamFamilyLibrary,
   WishlistFilters,
   WishlistGame,
-  WishlistResponse,
   WishlistSettings,
 } from "./types";
 import {
-  applyWishlistResponseToCache,
   createResetFilters,
-  getWishlistRequestKey,
+  selectBrowserAccount,
   uiStateCache,
-  WISHLIST_CACHE_TTL_MS,
 } from "./uiStateCache";
 import {
   chunkIntoRows,
@@ -84,21 +71,7 @@ import {
 
 const PAGE_SIZE = 30;
 
-const SORT_OPTIONS: { data: SortMode; label: string }[] = [
-  { data: "discount", label: "Sort: Discount" },
-  { data: "savings", label: "Sort: Savings" },
-  { data: "priority", label: "Sort: Priority" },
-  { data: "price_asc", label: "Sort: Price (Low → High)" },
-  { data: "best_buys", label: "Sort: Best Buys" },
-  { data: "ending_soon", label: "Sort: Ending Soon" },
-  { data: "deal_score", label: "Sort: Best vs Low" },
-  { data: "reviews", label: "Sort: Highest Rated" },
-  { data: "metacritic", label: "Sort: Metacritic" },
-  { data: "hltb_asc", label: "Sort: Shortest (HLTB)" },
-  { data: "release_date", label: "Sort: Newest Releases" },
-  { data: "release_date_asc", label: "Sort: Oldest Releases" },
-  { data: "date_added", label: "Sort: Date Added" },
-];
+
 
 const PAGE_CSS = `
   .dwb-card {
@@ -291,38 +264,39 @@ const PAGE_CSS = `
 const PageStyles = React.memo(() => <style>{PAGE_CSS}</style>);
 
 export const WishlistPage: React.FC = () => {
+  const [account] = useState(() => selectBrowserAccount(detectCurrentSteamId()));
   const [activeTab, setActiveTab] = useState<BrowserTab>(() => uiStateCache.activeTab);
   const [calendarSubTab, setCalendarSubTab] = useState<CalendarSubTab>(
     () => uiStateCache.calendarSubTab
   );
-  const [settings, setSettings] = useState<WishlistSettings>(
-    () => uiStateCache.settings ?? DEFAULT_SETTINGS
-  );
-  const [games, setGames] = useState<WishlistGame[]>(() => uiStateCache.games);
+  const { settings, setSettings, games, setGames, loading, refreshing, metadataReady, country, itadConfigured,
+    itadError, statusMessage, sortMode, setSortMode, familyLibrary, setFamilyLibrary, familyEnrichedAppIdsRef,
+    loadGenRef, nowEpochSec, loadWishlist } = useWishlistData();
   const view = settings.cardView ?? DEFAULT_VIEW;
   const columns = view.layout === "list" ? 1 : settings.cardsPerRow;
-  const [loading, setLoading] = useState(() => uiStateCache.games.length === 0);
-  const [refreshing, setRefreshing] = useState(false);
-  const [metadataReady, setMetadataReady] = useState(false);
   const [detailsPage, setDetailsPage] = useState<React.ReactElement | null>(null);
-  const [country, setCountry] = useState(() => uiStateCache.country);
-  const [itadConfigured, setItadConfigured] = useState(() => uiStateCache.itadConfigured);
-  const [itadError, setItadError] = useState<string | null>(() => uiStateCache.itadError);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [sortMode, setSortMode] = useState<SortMode>(() => uiStateCache.sortMode);
   const [visibleLimit, setVisibleLimit] = useState(() => uiStateCache.visibleLimit);
   const [hotDealsRefreshNonce, setHotDealsRefreshNonce] = useState(0);
-  const [familyLibrary, setFamilyLibrary] = useState<SteamFamilyLibrary>(
-    () => uiStateCache.familyLibrary ?? readClientFamilyLibrary()
-  );
 
-  const [organizerKey] = useState(() => storageKey(detectCurrentSteamId()));
-  const [organizer, setOrganizer] = useState(() => readOrganizer(organizerKey));
-  const [filters, setFilters] = useState<WishlistFilters>(() => {
-    const saved = uiStateCache.filters;
-    return saved.collectionId && !organizer.groups.some(g => g.id === saved.collectionId)
-      ? clearSingleFilter(saved, "collectionId") : { ...saved };
-  });
+  const [organizer, setOrganizer] = useState<Organizer>({ groups: [], presets: [] });
+  const revision = useRef(0);
+  const [filters, setFilters] = useState<WishlistFilters>(() =>
+    account ? { ...uiStateCache.filters } : clearSingleFilter(uiStateCache.filters, "collectionId"));
+  useEffect(() => {
+    if (!account) return;
+    let active = true;
+    void readDocument(account, "organizer", () => readOrganizer(storageKey(account), true)).then(doc => {
+      if (!active) return;
+      revision.current = doc.revision;
+      setOrganizer(doc.data);
+      setFilters(prev => prev.collectionId && !doc.data.groups.some(g => g.id === prev.collectionId)
+        ? clearSingleFilter(prev, "collectionId") : prev);
+    }).catch(() => {
+      if (active) toaster.toast({ title: "Collections unavailable", body: "Reopen the browser to retry." });
+    });
+    return () => { active = false; };
+  }, [account]);
+  const [similar, setSimilar] = useState<WishlistGame>();
   const [hotDealsSort, setHotDealsSort] = useState<HotDealsSortMode>(() =>
     HOT_DEALS_SORT_OPTIONS.some((opt) => opt.data === uiStateCache.hotDealsSort)
       ? uiStateCache.hotDealsSort
@@ -365,150 +339,6 @@ export const WishlistPage: React.FC = () => {
   } | null>(null);
   const pendingRemoveFocusAppIdRef = useRef<number | null>(null);
   const removingAppIdsRef = useRef<Set<number>>(new Set());
-  const familyEnrichedAppIdsRef = useRef<Set<number>>(new Set());
-  const loadGenRef = useRef(0);
-  const [nowEpochSec, setNowEpochSec] = useState<number>(() => Date.now() / 1000);
-  useEffect(() => {
-    const timer = setInterval(() => setNowEpochSec(Date.now() / 1000), 60_000);
-    return () => clearInterval(timer);
-  }, []);
-
-  const loadWishlist = useCallback(async (forceRefresh: boolean = false) => {
-    const gen = ++loadGenRef.current;
-    if (forceRefresh) {
-      setRefreshing(true);
-      familyEnrichedAppIdsRef.current.clear();
-    } else if (uiStateCache.games.length === 0) {
-      setLoading(true);
-    }
-    setStatusMessage(null);
-
-    // Fetch Steam Family library in parallel without blocking wishlist display
-    fetchSteamFamilyLibrary(forceRefresh)
-      .then((fetchedFamily) => {
-        if (gen !== loadGenRef.current) return;
-        uiStateCache.familyLibrary = fetchedFamily;
-        setFamilyLibrary((prev) => {
-          if (
-            prev.inFamily === fetchedFamily.inFamily &&
-            prev.familyGroupId === fetchedFamily.familyGroupId &&
-            prev.familyName === fetchedFamily.familyName &&
-            prev.copiesByAppId === fetchedFamily.copiesByAppId
-          ) {
-            return prev;
-          }
-          return fetchedFamily;
-        });
-      })
-      .catch(() => {
-        // Non-fatal family library fetch error
-      });
-
-    try {
-      const [savedSettings, detectedCountry] = await Promise.all([
-        call<[], WishlistSettings>("get_settings").catch(() => null),
-        detectCountryCode(),
-      ]);
-      if (gen !== loadGenRef.current) return;
-
-      const loadedSettings = savedSettings ?? DEFAULT_SETTINGS;
-      uiStateCache.settings = loadedSettings;
-      setSettings(loadedSettings);
-      if (!forceRefresh && !uiStateCache.sortCustomized) {
-        const nextDefaultSort = loadedSettings.defaultSort || "discount";
-        uiStateCache.sortMode = nextDefaultSort;
-        setSortMode(nextDefaultSort);
-      }
-
-      const steamId = detectCurrentSteamId();
-      const clientIds = readClientWishlistAppIds();
-      const requestKey = savedSettings
-        ? getWishlistRequestKey(savedSettings, steamId, detectedCountry, clientIds)
-        : null;
-      if (
-        !forceRefresh &&
-        requestKey !== null &&
-        requestKey === uiStateCache.requestKey &&
-        uiStateCache.games.length > 0 &&
-        Date.now() - uiStateCache.fetchedAt < WISHLIST_CACHE_TTL_MS
-      ) {
-        setGames((prev) => (prev === uiStateCache.games ? prev : uiStateCache.games));
-        setCountry(uiStateCache.country);
-        setItadConfigured(uiStateCache.itadConfigured);
-        setItadError(uiStateCache.itadError);
-        return;
-      }
-
-      if (forceRefresh) {
-        uiStateCache.pendingWishlistPrefetch = null;
-      }
-
-      if (!forceRefresh && uiStateCache.games.length === 0) {
-        setLoading(true);
-      }
-
-      let resp: WishlistResponse;
-      if (
-        !forceRefresh &&
-        requestKey !== null &&
-        uiStateCache.pendingWishlistPrefetch?.requestKey === requestKey
-      ) {
-        resp = await uiStateCache.pendingWishlistPrefetch.promise;
-      } else {
-        const promise = call<[string, string, number[], boolean], WishlistResponse>(
-          "get_wishlist",
-          steamId,
-          detectedCountry,
-          clientIds,
-          forceRefresh
-        );
-        if (!forceRefresh && requestKey !== null) {
-          uiStateCache.pendingWishlistPrefetch = { requestKey, promise };
-        }
-        try {
-          resp = await promise;
-        } finally {
-          if (uiStateCache.pendingWishlistPrefetch?.promise === promise) {
-            uiStateCache.pendingWishlistPrefetch = null;
-          }
-        }
-      }
-
-      if (gen !== loadGenRef.current) return;
-
-      applyWishlistResponseToCache(resp, requestKey, detectedCountry);
-
-      setCountry(uiStateCache.country);
-      setItadConfigured(uiStateCache.itadConfigured);
-      setItadError(uiStateCache.itadError);
-
-      if (resp.status === "ok") {
-        setNowEpochSec(Date.now() / 1000);
-        setGames(uiStateCache.games);
-        setStatusMessage(null);
-      } else {
-        setGames([]);
-        setStatusMessage(resp.message || "Could not load wishlist.");
-      }
-    } catch (err) {
-      if (gen !== loadGenRef.current) return;
-      setGames([]);
-      setStatusMessage(`Failed to load wishlist: ${String(err)}`);
-    } finally {
-      if (gen === loadGenRef.current) {
-        setLoading(false);
-        setRefreshing(false);
-        setMetadataReady(true);
-      }
-    }
-  }, []);
-
-  useEffect(() => {
-    loadWishlist(false);
-    return () => {
-      loadGenRef.current += 1;
-    };
-  }, [loadWishlist]);
 
   useLayoutEffect(() => {
     enteringBrowser.current = false;
@@ -680,7 +510,7 @@ export const WishlistPage: React.FC = () => {
   );
 
   const group = organizer.groups.find(g => g.id === filters.collectionId);
-  const scopedGames = useMemo(() => collectionGames(releasedGames, group), [releasedGames, group]);
+  const scopedGames = useMemo(() => filters.collectionId && !group ? [] : collectionGames(releasedGames, group), [releasedGames, group, filters.collectionId]);
 
   const filteredGames = useMemo(
     () => activeTab === "wishlist"
@@ -1086,12 +916,38 @@ export const WishlistPage: React.FC = () => {
     setFilters((prev) => clearSingleFilter(prev, key));
   };
 
-  const saveOrganizer = useCallback((next: Organizer) => {
-    window.localStorage.setItem(organizerKey, JSON.stringify(next));
+  const saveOrganizer = useCallback(async (next: Organizer) => {
+    if (!revision.current) throw new Error("Collections unavailable");
+    revision.current = await writeDocument(account, "organizer", revision.current, next);
     setOrganizer(next);
     setFilters(prev => prev.collectionId && !next.groups.some(g => g.id === prev.collectionId)
       ? clearSingleFilter(prev, "collectionId") : prev);
-  }, [organizerKey]);
+  }, [account]);
+
+  const rateMatch = useCallback(async (game: WishlistGame, direction: 1 | -1 | 0) => {
+    if (!account || account !== detectCurrentSteamId()) return false;
+    try {
+      await saveOrganizer({ ...organizer, feedback: updateFeedback(organizer.feedback, game, direction) });
+      toaster.toast({ title: direction ? "For You updated" : "Feedback removed", body: game.name });
+      return true;
+    } catch {
+      toaster.toast({ title: "Couldn’t save feedback", body: "Reopen the browser and try again." });
+      return false;
+    }
+  }, [account, organizer, saveOrganizer]);
+
+  const dismissMatch = useCallback(async (game: WishlistGame) => {
+    const hidden = new Set(organizer.hiddenRecommendations);
+    hidden.add(titleKey(game.name));
+    try {
+      await saveOrganizer({ ...organizer, hiddenRecommendations: [...hidden] });
+      toaster.toast({ title: "Hidden from For You", body: "Restore hidden games in Discover → Presets." });
+      return true;
+    } catch {
+      toaster.toast({ title: "Couldn’t hide recommendation", body: "Reopen the browser and try again." });
+      return false;
+    }
+  }, [organizer, saveOrganizer]);
 
   const applySelection = useCallback((selection: Selection) => {
     if (selection.mode === "wishlist") {
@@ -1104,6 +960,7 @@ export const WishlistPage: React.FC = () => {
       uiStateCache.hotDealsScrollTop = 0;
       uiStateCache.hotDealsLastAppId = null;
       setHotDealsFilters(selection.filters);
+      setSimilar(undefined);
       setHotDealsSort(selection.sort);
       setHotDealsIncludeFamily(selection.includeFamily);
     }
@@ -1111,18 +968,27 @@ export const WishlistPage: React.FC = () => {
   }, []);
 
   const openCollections = useCallback((game?: WishlistGame) => {
+    if (!revision.current || account !== detectCurrentSteamId()) {
+      toaster.toast({ title: "Collections unavailable", body: "Sign in to Steam and reopen the browser." });
+      return;
+    }
     const discover = activeTab === "hot_deals";
     const current: Selection = discover
       ? { mode: "hot_deals", filters: hotDealsFilters, sort: hotDealsSort, includeFamily: hotDealsIncludeFamily }
       : { mode: "wishlist", filters, sort: sortMode };
     showModal(
-      <CollectionsModal initial={organizer} game={game} current={current}
+      <CollectionsModal batchGames={game ? undefined : discover ? discoverDetails.current?.games : detailGames.current}
+        onBatch={batch => {
+          if (account !== detectCurrentSteamId()) return;
+          showModal(<PriceAlertsModal batch={batch} scope={discover ? "loaded Discover matches" : "wishlist matches"} />);
+        }}
+        initial={organizer} game={game} current={current}
         country={country} itad={itadConfigured || discover} games={releasedGamesRef.current}
         sortLabels={discover ? HOT_DEALS_SORT_OPTIONS : SORT_OPTIONS}
         onSave={saveOrganizer} onApply={applySelection} />
     );
   }, [activeTab, hotDealsFilters, hotDealsSort, hotDealsIncludeFamily, filters, sortMode,
-    organizer, country, itadConfigured, saveOrganizer, applySelection]);
+    account, organizer, country, itadConfigured, saveOrganizer, applySelection]);
 
   const discoverDetails = useRef<DiscoverDetails | null>(null);
   const detailGames = useRef<WishlistGame[]>([]);
@@ -1132,6 +998,14 @@ export const WishlistPage: React.FC = () => {
     ? calendarSubTab === "recent" ? recentGames : calendarSections.flatMap(section => section.items)
     : filteredGames;
 
+  const findSimilar = useCallback((game: WishlistGame) => {
+    uiStateCache.hotDealsScrollTop = 0;
+    uiStateCache.hotDealsLastAppId = null;
+    setSimilar(game);
+    setHotDealsSort("for_you");
+    setActiveTab("hot_deals");
+    if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = 0;
+  }, []);
   const handleOpenDetails = useCallback((game: WishlistGame) => {
     const discover = activeTab === "hot_deals" ? discoverDetails.current : null;
     const results = discover?.games ?? detailGames.current;
@@ -1157,7 +1031,7 @@ export const WishlistPage: React.FC = () => {
       <GameDetailsPage
         game={game} games={results} country={country} familyName={familyLibrary.familyName}
         onReturn={returnToCard} onLeave={() => setDetailsPage(null)}
-        onAdd={discover?.add} onIgnore={discover?.ignore}
+        onSimilar={findSimilar} onAdd={discover?.add} onIgnore={discover?.ignore}
         onCollections={activeTab === "wishlist" ? item => collectionsAction.current(item) : undefined}
         onRequestRemoveFromWishlist={activeTab === "hot_deals" ? undefined : handleRequestRemoveFromWishlist}
         onHltbLoaded={(appId, hltb) => {
@@ -1171,7 +1045,7 @@ export const WishlistPage: React.FC = () => {
       />
     );
   }, [activeTab, country, familyLibrary.familyName, handleRequestRemoveFromWishlist,
-    mergeHltbUpdates, mergeMetacriticUpdates]);
+    findSimilar, mergeHltbUpdates, mergeMetacriticUpdates]);
 
   const pickRandom = () => {
     const discover = activeTab === "hot_deals";
@@ -1384,244 +1258,27 @@ export const WishlistPage: React.FC = () => {
         </Focusable>
       </Focusable>
 
-      {/* Merged Navigation Tabs + Compact Controls */}
-      <Focusable
-        className="dwb-tab-bar"
-        flow-children="row"
-        navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-        style={{
-          marginBottom:
-            activeTab === "calendar"
-              ? "10px"
-              : currentHasAnyFilters
-                ? "10px"
-                : "14px",
-        }}
-      >
-        <div className="dwb-tab-group">
-          <span className="dwb-bumper" aria-label="Previous tab">LB</span>
-          <Focusable
-            className={`dwb-chip ${activeTab === "wishlist" ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={() => setActiveTab("wishlist")}
-            onClick={() => setActiveTab("wishlist")}
-          >
-            <FaHeart size={11} /> Wishlist ({releasedGames.length})
-          </Focusable>
-
-          <Focusable
-            className={`dwb-chip ${activeTab === "hot_deals" ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={() => setActiveTab("hot_deals")}
-            onClick={() => setActiveTab("hot_deals")}
-          >
-            <FaFire size={11} color={activeTab === "hot_deals" ? "#ff9f43" : undefined} />{" "}
-            Discover
-          </Focusable>
-
-          <Focusable
-            className={`dwb-chip ${activeTab === "calendar" ? "dwb-chip-active" : ""}`}
-            focusClassName="dwb-focused"
-            onActivate={() => setActiveTab("calendar")}
-            onClick={() => setActiveTab("calendar")}
-          >
-            <FaCalendarAlt size={11} /> Release Calendar
-          </Focusable>
-          <span className="dwb-bumper" aria-label="Next tab">RB</span>
-        </div>
-
-        {(activeTab === "wishlist" || activeTab === "hot_deals") && (
-          <div className="dwb-tab-group">
-            <Focusable
-              className={`dwb-chip ${currentSearchQuery ? "dwb-chip-active" : ""}`}
-              focusClassName="dwb-focused"
-              onActivate={handleOpenSearch}
-              onClick={handleOpenSearch}
-              style={{ maxWidth: "120px" }}
-            >
-              <FaSearch size={11} style={{ flexShrink: 0 }} />
-              <span
-                style={{
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {currentSearchQuery ? `"${currentSearchQuery}"` : "Search"}
-              </span>
-            </Focusable>
-
-            <Focusable
-              className={`dwb-chip ${currentModalFilterCount > 0 ? "dwb-chip-active" : ""}`}
-              focusClassName="dwb-focused"
-              onActivate={handleOpenFilters}
-              onClick={handleOpenFilters}
-            >
-              <FaFilter size={11} />
-              <span>Filters</span>
-              {currentModalFilterCount > 0 && (
-                <span className="dwb-filter-badge">{currentModalFilterCount}</span>
-              )}
-            </Focusable>
-
-            <Focusable className="dwb-chip" focusClassName="dwb-focused"
-              onActivate={() => openCollections()} onClick={() => openCollections()}>
-              <FaFolder size={12} /> {activeTab === "wishlist" ? "Collections" : "Presets"}
-            </Focusable>
-            <Focusable className="dwb-chip" focusClassName="dwb-focused"
-              onActivate={pickRandom} onClick={pickRandom} onOKActionDescription="Pick a random game">
-              <FaDice size={14} /> Random
-            </Focusable>
-
-            <div className="dwb-sort-dropdown">
-              {activeTab === "hot_deals" ? (
-                <Dropdown
-                  key="hot-deals-sort"
-                  rgOptions={HOT_DEALS_SORT_OPTIONS}
-                  selectedOption={hotDealsSort}
-                  onChange={(opt) => {
-                    if (opt?.data && opt.data !== hotDealsSort) {
-                      uiStateCache.hotDealsScrollTop = 0;
-                      uiStateCache.hotDealsLastAppId = null;
-                      setHotDealsSort(opt.data as HotDealsSortMode);
-                    }
-                  }}
-                />
-              ) : (
-                <Dropdown
-                  key="wishlist-sort"
-                  rgOptions={SORT_OPTIONS}
-                  selectedOption={sortMode}
-                  onChange={(opt) => {
-                    if (opt?.data) {
-                      uiStateCache.sortCustomized = true;
-                      setSortMode(opt.data as SortMode);
-                    }
-                  }}
-                />
-              )}
-            </div>
-          </div>
-        )}
-      </Focusable>
-
-      {/* Sub-Tab Strip for Release Calendar (Upcoming / Recent) */}
-      {activeTab === "calendar" && (
-        <Focusable
-          className="dwb-subtab-bar"
-          flow-children="row"
-          navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-          style={{ marginBottom: "14px" }}
-        >
-          <div className="dwb-tab-group">
-            <Focusable
-              className={`dwb-chip ${calendarSubTab === "upcoming" ? "dwb-chip-active" : ""}`}
-              focusClassName="dwb-focused"
-              onActivate={() => setCalendarSubTab("upcoming")}
-              onClick={() => setCalendarSubTab("upcoming")}
-            >
-              <FaCalendarAlt size={10} /> Upcoming ({unreleasedCount})
-            </Focusable>
-
-            <Focusable
-              className={`dwb-chip ${calendarSubTab === "recent" ? "dwb-chip-active" : ""}`}
-              focusClassName="dwb-focused"
-              onActivate={() => setCalendarSubTab("recent")}
-              onClick={() => setCalendarSubTab("recent")}
-            >
-              <FaClock size={10} /> Recent · Last 30 Days ({recentGames.length})
-            </Focusable>
-          </div>
-        </Focusable>
-      )}
-
-      {/* Slim Active Filters Strip (only visible when at least one filter or search is active) */}
-      {(activeTab === "wishlist" || activeTab === "hot_deals") && currentHasAnyFilters && (
-        <Focusable
-          flow-children="row"
-          navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: "8px",
-            backgroundColor: "rgba(0, 0, 0, 0.24)",
-            border: "1px solid rgba(102, 192, 244, 0.2)",
-            borderRadius: "8px",
-            padding: "6px 10px",
-            marginBottom: "14px",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
-            <span style={{ fontSize: "11px", fontWeight: 700, color: "#8f98a0", marginRight: "2px" }}>
-              Active:
-            </span>
-
-            {currentSearchQuery && (
-              <Focusable
-                className="dwb-active-tag"
-                focusClassName="dwb-focused"
-                onActivate={() =>
-                  activeTab === "hot_deals"
-                    ? setHotDealsFilters((prev) => ({ ...prev, searchQuery: "" }))
-                    : setFilters((prev) => ({ ...prev, searchQuery: "" }))
-                }
-                onClick={() =>
-                  activeTab === "hot_deals"
-                    ? setHotDealsFilters((prev) => ({ ...prev, searchQuery: "" }))
-                    : setFilters((prev) => ({ ...prev, searchQuery: "" }))
-                }
-              >
-                <span>&ldquo;{currentSearchQuery}&rdquo;</span>
-                <FaTimes size={9} />
-              </Focusable>
-            )}
-
-            {currentActiveTags.map((tag) => (
-              <Focusable
-                key={tag.key}
-                className="dwb-active-tag"
-                focusClassName="dwb-focused"
-                onActivate={() => handleRemoveFilterTag(tag.key)}
-                onClick={() => handleRemoveFilterTag(tag.key)}
-              >
-                <span>{tag.label}</span>
-                <FaTimes size={9} />
-              </Focusable>
-            ))}
-
-            <Focusable
-              className="dwb-active-tag dwb-active-tag-clear"
-              focusClassName="dwb-focused"
-              onActivate={activeTab === "hot_deals" ? resetHotDealsFilters : resetFilters}
-              onClick={activeTab === "hot_deals" ? resetHotDealsFilters : resetFilters}
-            >
-              Clear All
-            </Focusable>
-          </div>
-
-          {activeTab === "hot_deals" ? (
-            !hotDealsSummary.loading &&
-            !hotDealsSummary.needsItadKey && (
-              <span style={{ fontSize: "11.5px", color: "#9eb4c8", whiteSpace: "nowrap" }}>
-                Showing {hotDealsSummary.visibleCount} of {hotDealsSummary.loadedCount}
-              </span>
-            )
-          ) : (
-            releasedGames.length > 0 && (
-              <span style={{ fontSize: "11.5px", color: "#9eb4c8", whiteSpace: "nowrap" }}>
-                Showing {filteredGames.length} of {scopedGames.length}
-              </span>
-            )
-          )}
-        </Focusable>
-      )}
+      <BrowserToolbar
+        activeTab={activeTab} setActiveTab={setActiveTab} calendarSubTab={calendarSubTab} setCalendarSubTab={setCalendarSubTab}
+        releasedCount={releasedGames.length} recentCount={recentGames.length} unreleasedCount={unreleasedCount}
+        filteredCount={filteredGames.length} scopedCount={scopedGames.length} hotDealsSummary={hotDealsSummary}
+        currentSearchQuery={currentSearchQuery} currentModalFilterCount={currentModalFilterCount}
+        currentHasAnyFilters={currentHasAnyFilters} currentActiveTags={currentActiveTags}
+        handleOpenSearch={handleOpenSearch} handleOpenFilters={handleOpenFilters} openCollections={openCollections}
+        pickRandom={pickRandom} handleRemoveFilterTag={handleRemoveFilterTag}
+        reset={activeTab === "hot_deals" ? resetHotDealsFilters : resetFilters}
+        clearSearch={() => (activeTab === "hot_deals" ? setHotDealsFilters : setFilters)(prev => ({ ...prev, searchQuery: "" }))}
+        sortMode={sortMode} setSortMode={setSortMode} hotDealsSort={hotDealsSort} setHotDealsSort={sort => { setSimilar(undefined); setHotDealsSort(sort); }}
+      />
 
       {activeTab === "hot_deals" ? (
         <HotDealsTab
           detailsOpen={!!detailsPage}
           restoreCardFocus={enteringBrowser.current}
+          playtimeAccount={revision.current && organizer.usePlaytime !== false ? account : ""}
+          feedback={organizer.feedback} onRate={revision.current ? rateMatch : undefined}
+          hidden={organizer.hiddenRecommendations} onDismiss={dismissMatch}
+          wishlist={games} similar={similar} onSimilar={findSimilar} clearSimilar={() => setSimilar(undefined)}
           wishlistAppIds={wishlistAppIds}
           familyLibrary={familyLibrary}
           country={country}
@@ -1831,6 +1488,7 @@ export const WishlistPage: React.FC = () => {
                   onOpenDetails={handleOpenDetails}
                   nowEpochSec={nowEpochSec}
                   onOpenStore={handleOpenSteamStoreForGame}
+                  onSimilar={findSimilar}
                   onCollections={openCollections}
                   onRemoveOrIgnore={handleRequestRemoveFromWishlist}
                   registerCardElement={registerCardElement}

@@ -36,6 +36,7 @@ import {
   applyWishlistResponseToCache,
   clearWishlistUiCache,
   getWishlistRequestKey,
+  selectBrowserAccount,
   uiStateCache,
   WISHLIST_CACHE_TTL_MS,
 } from "./uiStateCache";
@@ -133,15 +134,17 @@ export const QamPanel: React.FC = () => {
 
   const prefetchWishlistInBackground = async (loadedSettings: WishlistSettings) => {
     try {
+      const account = selectBrowserAccount(detectCurrentSteamId());
       // Warm Steam Family library in parallel without blocking wishlist prefetch
       void fetchSteamFamilyLibrary(false)
         .then((lib) => {
-          uiStateCache.familyLibrary = lib;
+          if (account === detectCurrentSteamId()) uiStateCache.familyLibrary = lib;
         })
         .catch(() => {});
 
       const detectedCountry = await detectCountryCode();
       const steamId = detectCurrentSteamId();
+      if (steamId !== account) return;
       const clientIds = readClientWishlistAppIds();
       if (!loadedSettings.steamIdOverride && !steamId && clientIds.length === 0) {
         return;
@@ -174,7 +177,7 @@ export const QamPanel: React.FC = () => {
       uiStateCache.pendingWishlistPrefetch = { requestKey, promise };
       try {
         const resp = await promise;
-        if (uiStateCache.pendingWishlistPrefetch?.promise === promise && resp?.status === "ok") {
+        if (steamId === detectCurrentSteamId() && uiStateCache.pendingWishlistPrefetch?.promise === promise && resp?.status === "ok") {
           applyWishlistResponseToCache(resp, requestKey, detectedCountry);
         }
       } finally {
@@ -243,6 +246,7 @@ export const QamPanel: React.FC = () => {
         clientIds,
         true
       );
+      if (steamId !== detectCurrentSteamId()) return;
       applyWishlistResponseToCache(res, requestKey, detectedCountry);
       toaster.toast({
         title: "Wishlist Browser",

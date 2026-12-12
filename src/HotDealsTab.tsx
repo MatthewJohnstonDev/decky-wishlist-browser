@@ -1,3 +1,5 @@
+import { collectAppStoreOverviews, getAppStoreObject } from "./steamFamily";
+import { type TasteGame, type Feedback, playtimeWeights, recommend, titleKey, uniqueEditions } from "./discovery";
 import { focusGamepadElement } from "./gamepadFocus";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { call, toaster } from "@decky/api";
@@ -17,6 +19,7 @@ import {
   fetchSteamIgnoredAppIds,
   fetchSteamUserGameInterestState,
   ignoreAppInSteamClient,
+  detectCurrentSteamId, libraryTitles,
   openSteamStorePage,
   readClientExcludedAppIds,
   type SteamIgnoreReason,
@@ -40,10 +43,12 @@ import {
 } from "./utils";
 
 const HOT_DEALS_PAGE_LIMIT = 100;
+const EMPTY_WISHLIST: WishlistGame[] = [];
 const HOT_DEALS_RENDER_STEP = 30;
 const INTEREST_BATCH_SIZE = 12;
 
 export const HOT_DEALS_SORT_OPTIONS: { data: HotDealsSortMode; label: string }[] = [
+  { data: "for_you", label: "Sort: For You" },
   { data: "hot", label: "Sort: Hottest Deals" },
   { data: "popular", label: "Sort: Most Popular" },
   { data: "waitlisted", label: "Sort: Most Wishlisted" },
@@ -64,6 +69,15 @@ export interface HotDealsSummary {
 interface HotDealsTabProps {
   detailsOpen?: boolean;
   restoreCardFocus?: boolean;
+  wishlist?: WishlistGame[];
+  playtimeAccount?: string;
+  feedback?: Feedback[];
+  onRate?: (game: WishlistGame, direction: 1 | -1 | 0) => Promise<boolean>;
+  hidden?: string[];
+  onDismiss?: (game: WishlistGame) => Promise<boolean>;
+  similar?: WishlistGame;
+  onSimilar?: (game: WishlistGame) => void;
+  clearSimilar?: () => void;
   wishlistAppIds: number[];
   familyLibrary: SteamFamilyLibrary;
   country: string;
@@ -89,6 +103,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
   detailsOpen = false,
   restoreCardFocus = true,
   wishlistAppIds,
+  wishlist = EMPTY_WISHLIST, playtimeAccount, feedback, onRate, hidden, onDismiss, similar, onSimilar, clearSimilar,
   familyLibrary,
   country,
   settings,
@@ -150,12 +165,14 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
   );
 
   // Expiry is not an ITAD feed. Sort the loaded Hottest Deals locally.
-  const feed = sortMode === "ending_soon" ? "hot" : sortMode;
+  const personal = sortMode === "for_you";
+  const feed = personal || sortMode === "ending_soon" ? "hot" : sortMode;
+  const pageSize = personal ? 200 : HOT_DEALS_PAGE_LIMIT;
   const requestKey = useMemo(
     () =>
       JSON.stringify([
         country,
-        feed,
+        feed, pageSize,
         includeFamilyGames,
         settings.itadApiKey ? "key" : "nokey",
         [...settings.itadShops].sort((a, b) => a - b),
@@ -163,7 +180,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
       ]),
     [
       country,
-      feed,
+      feed, pageSize,
       includeFamilyGames,
       settings.itadApiKey,
       settings.itadShops,
@@ -215,7 +232,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
           excludedIds,
           feed,
           opts.offset,
-          HOT_DEALS_PAGE_LIMIT,
+          pageSize,
           opts.forceRefresh
         );
         if (gen !== fetchGenRef.current) return;
@@ -289,7 +306,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
         }
       }
     },
-    [country, feed, wishlistAppIds, includeFamilyGames, familyAppIds, requestKey]
+    [country, feed, pageSize, wishlistAppIds, includeFamilyGames, familyAppIds, requestKey]
   );
 
   useEffect(() => {
@@ -313,6 +330,14 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
     fetchDealsPage({ offset: 0, append: false, forceRefresh: force });
   }, [fetchDealsPage, requestKey, refreshNonce]);
 
+  const libraryKeys = useMemo(() => libraryTitles(includeFamilyGames).map(titleKey),
+    [includeFamilyGames, familyLibrary, refreshNonce, loading]);
+  const blockedTitles = useMemo(() => {
+    const keys = new Set(libraryKeys);
+    for (const game of wishlist) keys.add(titleKey(game.name));
+    return keys;
+  }, [wishlist, libraryKeys]);
+
   const unexcludedItems = useMemo(() => {
     const isExcluded = createClientExclusionChecker(wishlistIdSet, { includeFamilyGames });
     const copiesMap = familyLibrary.copiesByAppId;
@@ -327,27 +352,53 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
         mergedCopies === (game.familyCopies ?? 0) ? game : { ...game, familyCopies: mergedCopies }
       );
     }
-    return out;
-  }, [items, wishlistIdSet, includeFamilyGames, familyLibrary.copiesByAppId]);
+    return uniqueEditions(out, blockedTitles);
+  }, [items, wishlistIdSet, includeFamilyGames, familyLibrary.copiesByAppId, blockedTitles]);
 
-  const visibleDeals = useMemo(
-    () => {
-      const matches = filterHotDeals(unexcludedItems, filters, nowEpochSec);
-      return sortMode === "ending_soon" ? sortEndingSoon(matches, nowEpochSec) : matches;
-    },
-    [unexcludedItems, filters, sortMode, nowEpochSec]
-  );
+  const libraryAccount = personal && !similar && !needsItadKey ? playtimeAccount : undefined;
+  const [played, setPlayed] = useState<(TasteGame & { played: number })[]>([]);
+  useEffect(() => {
+    if (!libraryAccount || libraryAccount !== detectCurrentSteamId()) return;
+    let cancelled = false;
+    const weights = playtimeWeights(collectAppStoreOverviews(getAppStoreObject()));
+    if (weights.size) {
+      void call<[number[], string], TasteGame[]>("get_discovery_sources", [...weights.keys()], country)
+        .then(games => {
+          if (!cancelled && libraryAccount === detectCurrentSteamId()) {
+            setPlayed(games.map(g => ({ ...g, played: weights.get(g.appId) ?? 0 })));
+          }
+        }).catch(() => { /* Wishlist and feedback still work offline. */ });
+    }
+    return () => { cancelled = true; setPlayed([]); };
+  }, [libraryAccount, country]);
+
+  const sources = useMemo(() => similar ? [similar] : [
+    ...wishlist.filter(game => game.tags?.length), ...(libraryAccount ? played : []),
+  ], [similar, wishlist, libraryAccount, played]);
+  const { visibleDeals, reasons } = useMemo(() => {
+    const matches = filterHotDeals(unexcludedItems, filters, nowEpochSec);
+    const reasons = new Map<number, string>();
+    if (personal) {
+      const dismissed = new Set(hidden);
+      const ranked = recommend(matches.filter(g => !dismissed.has(titleKey(g.name))), sources, similar ? undefined : feedback);
+      for (const { game, source, shared } of ranked) {
+        reasons.set(game.appId, shared.slice(0, 2).join(" · ") + (source.played ? " · Played " : source.direction ? " · Liked " : " · Like ") + source.name);
+      }
+      return { visibleDeals: ranked.map(r => r.game), reasons };
+    }
+    return { visibleDeals: sortMode === "ending_soon" ? sortEndingSoon(matches, nowEpochSec) : matches, reasons };
+  }, [unexcludedItems, filters, sortMode, nowEpochSec, personal, sources, hidden, feedback, similar]);
 
   // Reset display pagination only when filters/sort/family toggle change after mount
-  const prevViewKeyRef = useRef(JSON.stringify({ filters, sortMode, includeFamilyGames }));
+  const prevViewKeyRef = useRef(JSON.stringify({ filters, sortMode, includeFamilyGames, seed: similar?.appId }));
   useEffect(() => {
-    const nextKey = JSON.stringify({ filters, sortMode, includeFamilyGames });
+    const nextKey = JSON.stringify({ filters, sortMode, includeFamilyGames, seed: similar?.appId });
     if (prevViewKeyRef.current !== nextKey) {
       prevViewKeyRef.current = nextKey;
       setDisplayLimit(HOT_DEALS_RENDER_STEP);
       uiStateCache.hotDealsDisplayLimit = HOT_DEALS_RENDER_STEP;
     }
-  }, [filters, sortMode, includeFamilyGames]);
+  }, [filters, sortMode, includeFamilyGames, similar]);
 
   useEffect(() => {
     uiStateCache.hotDealsDisplayLimit = displayLimit;
@@ -375,7 +426,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
     (results) => {
       const excluded = new Set<number>();
       for (const { appId, state } of results) {
-        if (!state || !items.some((g) => g.appId === appId)) continue;
+        if (!state) continue;
         const familyCopy = (familyLibrary.copiesByAppId[appId] ?? 0) > 0;
         if (state.owned || state.wishlist || state.ignored ||
             (state.temporarilyOwned && !(includeFamilyGames && familyCopy))) {
@@ -579,7 +630,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
   const displayedDealsRef = useRef(displayedDeals);
   displayedDealsRef.current = displayedDeals;
 
-  const removeCardAndAdvanceFocus = useCallback((appId: number) => {
+  const focusNeighbor = useCallback((appId: number) => {
     const current = displayedDealsRef.current;
     const idx = current.findIndex((g) => g.appId === appId);
     if (idx >= 0) {
@@ -587,6 +638,15 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
       pendingFocusAppIdRef.current = nextNeighbor ? nextNeighbor.appId : null;
       uiStateCache.hotDealsLastAppId = nextNeighbor ? nextNeighbor.appId : null;
     }
+  }, []);
+
+  const dismiss = useCallback(async (game: WishlistGame) => {
+    focusNeighbor(game.appId);
+    if (!await onDismiss?.(game)) pendingFocusAppIdRef.current = null;
+  }, [onDismiss, focusNeighbor]);
+
+  const removeCardAndAdvanceFocus = useCallback((appId: number) => {
+    focusNeighbor(appId);
     setItems((prev) => {
       const next = prev.filter((g) => g.appId !== appId);
       uiStateCache.hotDealsItems = next;
@@ -597,7 +657,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
       uiStateCache.hotDealsExcludedCount = next;
       return next;
     });
-  }, []);
+  }, [focusNeighbor]);
 
   const handleQuickWishlist = useCallback(
     async (game: WishlistGame) => {
@@ -760,6 +820,15 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
       navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
       style={{ display: "flex", flexDirection: "column", gap: "16px" }}
     >
+      {personal && !needsItadKey && <Focusable flow-children="row"
+        style={{ display: "flex", alignItems: "center", gap: 12, color: "#b8d6ec", fontSize: 14 }}>
+        <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {similar ? "Similar to " + similar.name : "For You · Wishlist" + (played.length ? " + " + played.length + " played games" : "") + (feedback?.length ? " · " + feedback.length + " ratings" : "")}
+        </span>
+        {similar && <DialogButton style={{ minWidth: 0, width: "auto", padding: "5px 12px" }} onClick={clearSimilar}>
+          Back to For You
+        </DialogButton>}
+      </Focusable>}
       {loading ? (
         <div
           style={{
@@ -816,6 +885,9 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
           <div style={{ fontSize: "16px", fontWeight: 700, marginBottom: "8px", color: "#ffffff" }}>
             {checkingPlaytimes || checkingRatings
               ? "Checking deals against your filters..."
+              : personal ? !sources.some(g => g.tags?.length) && !feedback?.some(f => f.direction === 1)
+                ? "No Steam tags available yet. Try refreshing the browser."
+                : "No close matches in these deals. Try loading more or changing filters."
               : "No deals match the current filters"}
           </div>
           <div style={{ fontSize: "13px", color: "#8f98a0", marginBottom: "16px" }}>
@@ -862,6 +934,13 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
                   country={country}
                   hltbDisplay={hltbDisplay}
                   view={settings.cardView}
+                  rating={feedback?.find(f => f.appId === game.appId)?.direction}
+                  onRate={onRate ? async (item, direction) => {
+                    if (personal && !similar && direction) focusNeighbor(item.appId);
+                    if (!await onRate(item, direction)) pendingFocusAppIdRef.current = null;
+                  } : undefined}
+                  onDismiss={personal && onDismiss ? dismiss : undefined}
+                  reason={reasons.get(game.appId)} onSimilar={onSimilar}
                   nowEpochSec={nowEpochSec}
                   onOpenDetails={handleOpenCardDetails}
                   onAdd={handleQuickWishlistAction}

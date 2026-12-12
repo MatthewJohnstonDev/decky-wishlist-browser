@@ -15,7 +15,9 @@ interface Props {
   game?: WishlistGame;
   games: WishlistGame[];
   sortLabels: { data: string; label: string }[];
-  onSave: (data: Organizer) => void;
+  onSave: (data: Organizer) => Promise<void>;
+  batchGames?: WishlistGame[];
+  onBatch: (games: WishlistGame[]) => void;
   onApply: (selection: Selection) => void;
   closeModal?: () => void;
 }
@@ -26,10 +28,11 @@ const section = { color: "#b8c9d6", fontSize: 14, marginTop: 8 };
 const caption = { display: "block", fontSize: 12, lineHeight: 1.4, opacity: 0.85, whiteSpace: "normal" } as const;
 
 export function CollectionsModal({ initial, current, country, itad, game, games, sortLabels,
-  onSave, onApply, closeModal }: Props) {
+  onSave, onApply, batchGames, onBatch, closeModal }: Props) {
   const [data, setData] = useState(initial);
   const [edit, setEdit] = useState<{ kind: "group" | "preset"; item?: Named }>();
   const [name, setName] = useState("");
+  const [review, setReview] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState("");
   const wishlist = current.mode === "wishlist";
@@ -39,15 +42,20 @@ export function CollectionsModal({ initial, current, country, itad, game, games,
     onApply(selection);
     closeModal?.();
   };
-  const save = (next: Organizer) => {
+  const [saving, setSaving] = useState(false);
+  const save = async (next: Organizer) => {
+    if (saving) return;
+    setSaving(true);
     try {
-      onSave(next);
+      await onSave(next);
       setData(next);
       setEdit(undefined);
       setError("");
       setConfirm(false);
     } catch {
-      setError("Couldn't save on this device. Check that local storage is available.");
+      setError("Couldn't save on this device. Reopen the browser and try again.");
+    } finally {
+      setSaving(false);
     }
   };
   const start = (kind: "group" | "preset", item?: Named) => {
@@ -56,6 +64,7 @@ export function CollectionsModal({ initial, current, country, itad, game, games,
     setEdit({ kind, item });
   };
   const cancel = () => {
+    setReview(false);
     setConfirm(false);
     setError("");
     setEdit(undefined);
@@ -93,14 +102,30 @@ export function CollectionsModal({ initial, current, country, itad, game, games,
   );
   const kind = edit?.kind === "group" ? "collection" : "preset";
   return (
-    <ModalRoot closeModal={closeModal} onCancel={edit ? cancel : closeModal}>
-      <DialogHeader>{edit ? (edit.item ? "Edit " : "New ") + kind :
+    <ModalRoot closeModal={closeModal} onCancel={edit || review ? cancel : closeModal}>
+      <DialogHeader>{review ? "For You feedback" : edit ? (edit.item ? "Edit " : "New ") + kind :
         game ? "Manage collections" : wishlist ? "Collections & presets" : "Discover presets"}</DialogHeader>
       <DialogBody>
         <Focusable flow-children="column" style={{ display: "flex", flexDirection: "column", gap: 8,
           maxHeight: "62vh", overflowY: "auto", padding: 6 }}>
           {error && <div role="alert">{error}</div>}
-          {edit ? confirm && edit.item ? (
+          {saving ? <div>Saving…</div> : review ? (
+            <>
+              <DialogButton style={button} onClick={cancel}>Back to presets</DialogButton>
+              {confirm ? <>
+                <div>Remove all feedback for this account?</div>
+                <DialogButton onClick={() => setConfirm(false)}>Keep feedback</DialogButton>
+                <DialogButton onClick={() => save({ ...data, feedback: [] })}>Reset all</DialogButton>
+              </> : data.feedback?.length ? <>
+                <DialogButton style={button} onClick={() => setConfirm(true)}>Reset all feedback…</DialogButton>
+                {[...data.feedback].reverse().map(item =>
+                  <DialogButton key={item.appId} style={button} onClick={() => save({ ...data,
+                    feedback: data.feedback?.filter(f => f.appId !== item.appId) })}>
+                    Undo {item.direction === 1 ? "more" : "less"} like · {item.name}
+                  </DialogButton>)}
+              </> : <div>No feedback saved.</div>}
+            </>
+          ) : edit ? confirm && edit.item ? (
             <>
               <div>Delete “{edit.item.name}”? This only removes the local {kind}.</div>
               {edit.kind === "group" && <div>Presets using it will search your full wishlist.</div>}
@@ -121,6 +146,22 @@ export function CollectionsModal({ initial, current, country, itad, game, games,
           ) : (
             <>
               {game && <div>{game.name}</div>}
+              {!wishlist && <DialogButton style={button}
+                onClick={() => save({ ...data, usePlaytime: data.usePlaytime === false })}>
+                For You · Library playtime {data.usePlaytime === false ? "off" : "on"}
+              </DialogButton>}
+              {!wishlist && !!data.feedback?.length &&
+                <DialogButton style={button} onClick={() => setReview(true)}>
+                  Review For You feedback ({data.feedback.length})
+                </DialogButton>}
+              {!wishlist && !!data.hiddenRecommendations?.length &&
+                <DialogButton style={button} onClick={() => save({ ...data, hiddenRecommendations: [] })}>
+                  Restore hidden recommendations ({data.hiddenRecommendations.length})
+                </DialogButton>}
+              {!!batchGames?.length && <DialogButton style={button} onClick={() => {
+                closeModal?.();
+                onBatch(batchGames);
+              }}>Batch price alerts… · {batchGames.length} {wishlist ? "wishlist matches" : "loaded Discover matches"}</DialogButton>}
               <Focusable flow-children="row" style={row}>
                 {wishlist && <DialogButton style={{ ...button, flex: 1 }} onClick={() => start("group")}><FaPlus /> New collection</DialogButton>}
                 {!game && <DialogButton style={{ ...button, flex: 1 }} onClick={() => start("preset")}><FaPlus /> Save current preset</DialogButton>}
