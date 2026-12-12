@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { call } from "@decky/api";
-import { DialogButton, Focusable, ModalRoot } from "@decky/ui";
+import { DialogButton, Focusable } from "@decky/ui";
 import { historyStats, rangeStart, rateDeal, DAY, type Change, type Scope } from "./priceHistory";
-import { computeDealMetrics, countdown, formatPrice } from "./utils";
+import { computeDealMetrics, countdown, formatPrice, rangePosition, type StoreOffer } from "./utils";
 import type { WishlistGame } from "./types";
 
 type Response = { changes?: Change[]; error?: string };
@@ -40,7 +40,7 @@ function HistoryChart({ data, start, now, money }: ChartProps) {
   );
   return <>
     <svg viewBox="0 0 664 162" role="img" aria-label="Lowest recorded price changes per day"
-      style={{ width: "100%", display: "block", background: "#101923", borderRadius: 6, cursor: "pointer" }}
+      style={{ width: "min(100%, 100vh)", margin: "0 auto", display: "block", background: "#101923", borderRadius: 6, cursor: "pointer" }}
       onClick={event => {
         const rect = event.currentTarget.getBoundingClientRect();
         const target = (event.clientX - rect.left) * 664 / rect.width;
@@ -71,7 +71,7 @@ function HistoryChart({ data, start, now, money }: ChartProps) {
       </div>
       <DialogButton style={button} disabled={index === points.length - 1} onClick={() => setCursor(index + 1)}>Later ›</DialogButton>
     </Focusable>
-    <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 8, margin: "10px 0" }}>
+    <Focusable focusClassName="dwb-highlight" tabIndex={0} style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 8, margin: "10px 0" }}>
       {[
         ["Range low", money(low.price), date(low.time)],
         ["Average sale", average === null ? "—" : money(average), data.saleDays + " sampled days"],
@@ -81,7 +81,7 @@ function HistoryChart({ data, start, now, money }: ChartProps) {
         {label}<strong style={{ display: "block", fontSize: 17, margin: "3px 0", color: "white" }}>{value}</strong>
         <small>{note}</small>
       </div>)}
-    </div>
+    </Focusable>
   </>;
 }
 
@@ -89,26 +89,33 @@ interface Props {
   game: WishlistGame;
   id: string | null;
   country: string;
-  closeModal?: () => void;
+  tab?: "Overview" | "All Deals" | "Price History";
+  best?: StoreOffer;
+  now?: number;
+  configured?: boolean;
+  loading?: boolean;
 }
 
-export function PriceInsights({ game, id, country, closeModal }: Props) {
+export function PriceInsights({ game, id, country, tab = "Price History", best,
+  now = Date.now() / 1000, configured, loading }: Props) {
   const [months, setMonths] = useState(12);
   const [scope, setScope] = useState<Scope>("Both");
   const [result, setResult] = useState<Response>();
-  const [now, setNow] = useState(() => Date.now() / 1000);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now() / 1000), 60000);
-    return () => clearInterval(timer);
-  }, []);
+  const historyId = configured === false ? null : id;
   useEffect(() => {
     let cancelled = false;
     setResult(undefined);
-    call<[string, string], Response>("get_price_history", id ?? "", country)
-      .then(r => { if (!cancelled) setResult(r); })
-      .catch(() => { if (!cancelled) setResult({ error: "Price history unavailable. Try again later." }); });
-    return () => { cancelled = true; };
-  }, [id, country]);
+    if (!historyId) return;
+    const fetchHistory = () => {
+      call<[string, string], Response>("get_price_history", historyId, country)
+        .then(r => { if (!cancelled) setResult(r); })
+        .catch(() => { if (!cancelled) setResult({ error: "Price history unavailable. Try again later." }); });
+    };
+    // Skip games passed over quickly while paging through the overview.
+    const timer = tab !== "Price History" ? setTimeout(fetchHistory, 400) : undefined;
+    if (!timer) fetchHistory();
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [historyId, country]);
 
   const deal = computeDealMetrics(game, now);
   const { bestPriceCents: price, steamCents } = deal;
@@ -128,30 +135,51 @@ export function PriceInsights({ game, id, country, closeModal }: Props) {
     Number.isFinite(overviewDate) ? overviewDate : 0);
   const rating = rateDeal(price, low, all.average);
   const difference = price != null && low != null ? price - low : null;
+  const position = price == null ? null : rangePosition(low, price, best?.regular ?? null);
+  const unavailable = configured === false ? "Add an IsThereAnyDeal key in Decky settings for price history."
+    : !id && !loading ? "No IsThereAnyDeal match for this title." : result?.error;
+  if (tab === "All Deals") return null;
+  if (tab === "Overview") return (
+    <div className="dwb-comparison">
+      <section>
+        <div className="dwb-kicker">{loading ? "Checking prices…" : "Best available deal"}</div>
+        {best ? <>
+          <div className="dwb-best-price">
+            <strong>{money(best.price)}</strong>
+            {best.cut > 0 && <b>−{best.cut}%</b>}
+            {best.regular != null && best.regular > best.price && <s>{money(best.regular)}</s>}
+          </div>
+          <div>{best.shop} · {best.platform}{best.voucher && " · Code " + best.voucher}</div>
+          {rating && <div style={{ color: rating.color, marginTop: 6 }}><b>{rating.name}</b> · {rating.reason}</div>}
+          {deal.expiry && <div style={{ color: "#ffcc83" }}>{countdown(deal.expiry, now)}</div>}
+        </> : <p>{game.isComingSoon ? "Preorder price unavailable" : "No current price available"}</p>}
+        {!!game.itad?.bundledCount && <small>Previously in {game.itad.bundledCount} bundles</small>}
+      </section>
+      <section>
+        <div className="dwb-kicker">Price comparison</div>
+        <dl>
+          <dt>Historical low{last ? " · " + date(last) : ""}</dt><dd>{low == null ? "—" : money(low)}</dd>
+          <dt>Average sale</dt><dd>{all.average == null ? "—" : money(all.average)}</dd>
+          <dt>Steam price</dt><dd>{steamCents == null ? "—" : money(steamCents)}</dd>
+          {price != null && steamCents != null && price < steamCents &&
+            <><dt>Save vs Steam</dt><dd style={{ color: green }}>{money(steamCents - price)}</dd></>}
+        </dl>
+        {position !== null && best?.regular != null && <>
+          <div className="dwb-range"><i style={{ left: position + "%" }} /></div>
+          <div className="dwb-scale"><span>Low</span><span>Now {money(best.price)}</span><span>Regular {money(best.regular)}</span></div>
+        </>}
+        {difference != null && difference !== 0 && <small>{money(Math.abs(difference))} {difference > 0 ? "above" : "below"} the low</small>}
+      </section>
+    </div>
+  );
   return (
-    <ModalRoot closeModal={closeModal} onCancel={closeModal} bAllowFullSize className="dwb-insights">
-      <style>{`
-        .dwb-insights { width:min(740px, 92vw) !important; max-width:92vw !important;
-          max-height:90vh !important; overflow-y:auto; box-sizing:border-box; padding:18px !important; }
-        .dwb-insights [class*="DialogContent_InnerWidth"] { width:100% !important; max-width:none !important; }
-      `}</style>
-      <Focusable flow-children="column" style={{ fontSize: 13, color: "#c6d5e1" }}>
-        <div style={{ fontSize: 18, fontWeight: 700, color: "white", marginBottom: 8 }}>Price insights · {game.name}</div>
+    <Focusable flow-children="column" style={{ fontSize: 13, color: "#c6d5e1" }}>
         <div style={{ ...row, flexWrap: "wrap", gap: 12 }}>
-          <strong style={{ fontSize: 20, color: "white" }}>
+          <strong style={{ fontSize: 17, color: "white" }}>
             {price == null ? "Price unavailable" : money(price) + " · " + deal.bestShopName}
           </strong>
           {rating && <strong style={{ color: rating.color }}>{rating.name} · {rating.reason}</strong>}
-        </div>
-        <div style={{ lineHeight: 1.7 }}>
-          {low != null && <>Recorded low <b style={{ color: "#ffdb77" }}>{money(low)}</b>
-            {last ? " · Last seen " + date(last) : ""}
-            {difference !== null && difference !== 0 && ` · ${money(Math.abs(difference))} ${difference > 0 ? "above" : "below"} low`}
-          </>}
-          <div>{steamCents != null && "Steam " + money(steamCents)}
-            {price != null && steamCents != null && price < steamCents && " · Save " + money(steamCents - price) + " vs Steam"}
-            {deal.expiry && <span style={{ color: "#ffce81" }}> {countdown(deal.expiry, now)}</span>}
-          </div>
+          {low != null && <span>Recorded low {money(low)}{last ? " · " + date(last) : ""}</span>}
         </div>
         <Focusable flow-children="row" style={{ ...row, margin: "10px 0" }}>
           {ranges.map(([value, label]) => <DialogButton key={label} style={button} aria-pressed={months === value}
@@ -160,7 +188,7 @@ export function PriceInsights({ game, id, country, closeModal }: Props) {
           {scopes.map(s => <DialogButton key={s} style={button} aria-pressed={scope === s}
             onClick={() => setScope(s)}>{scope === s && "✓ "}{s}</DialogButton>)}
         </Focusable>
-        {!result ? <p>Loading price history…</p> : result.error ? <p>{result.error}</p> : <>
+        {unavailable ? <p>{unavailable}</p> : !result ? <p>Loading price history…</p> : <>
           <div style={{ ...row, marginBottom: 6, gap: 16 }}>
             <span style={{ color: blue }}>● Steam</span><span style={{ color: green }}>● Other stores</span>
             <span style={{ color: "#ffdb77" }}>┄ Range low</span><span>┄ Average sale</span>
@@ -169,8 +197,6 @@ export function PriceInsights({ game, id, country, closeModal }: Props) {
           <div style={{ fontSize: 12, lineHeight: 1.4 }}>IsThereAnyDeal · {country} · {currency} · Steam and selected stores.
             History has no DRM filter. Dots show daily lows among recorded changes. The rating uses all available history.</div>
         </>}
-        <DialogButton style={{ ...button, marginTop: 10 }} onClick={closeModal}>Back to details</DialogButton>
-      </Focusable>
-    </ModalRoot>
+    </Focusable>
   );
 }

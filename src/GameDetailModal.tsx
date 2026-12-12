@@ -1,40 +1,44 @@
-import React, { useEffect, useState } from "react";
-import { call } from "@decky/api";
-import {
-  DialogBody,
-  DialogButton,
-  DialogButtonPrimary,
-  DialogFooter,
-  Focusable,
-  ModalRoot,
-  showModal,
-  Spinner,
-} from "@decky/ui";
-import { FaSteam, FaUsers } from "react-icons/fa";
-import {
-  ControllerSupportIcon,
-  DeckCompatIcon,
-  getControllerSupportLabel,
-} from "./DeckCompatIcon";
+import React, { useEffect, useRef, useState } from "react";
+import { call, toaster } from "@decky/api";
+import { DialogButton, DialogButtonPrimary, Focusable, GamepadButton, ModalRoot, showModal } from "@decky/ui";
+import { FaChevronLeft, FaChevronRight, FaSteam, FaStore, FaTimes, FaUsers } from "react-icons/fa";
+import { SiEa, SiEpicgames, SiGogdotcom, SiHumblebundle, SiItchdotio, SiUbisoft } from "react-icons/si";
+import { ControllerSupportIcon, DeckCompatIcon, getControllerSupportLabel } from "./DeckCompatIcon";
+import { ActionMenu } from "./GameCard";
 import { PriceInsights } from "./PriceInsights";
-import { ItadIcon } from "./ItadIcon";
 import { fetchHltb, fetchMetacritic } from "./metadata";
 import type { GameDealsResponse, HltbData, WishlistGame } from "./types";
-import { fetchAppFamilyCopyCount, openSteamStorePage, openWebUrl } from "./steamClient";
-import {
-  computeDealMetrics,
-  detailPrices,
-  countdown,
-  formatHltbPill,
-  formatPrice,
-  formatReviewCount,
-  getDeckCompatInfo,
-  getMetacriticColor,
-  getReviewColor,
-} from "./utils";
+import { fetchAppFamilyCopyCount, focusGamepadElement, openSteamStorePage, openWebUrl } from "./steamClient";
+import { countdown, detailOffers, formatCalendarDate, formatHltbHours, formatPrice,
+  formatReviewCount, getDeckCompatInfo, getMetacriticColor, getReviewColor, type StoreOffer } from "./utils";
+import { DETAIL_CSS } from "./detailStyles";
+
+const tabs = ["Overview", "All Deals", "Price History"] as const;
+const sorts = ["Cheapest first", "Biggest discount", "Ending soon"] as const;
+
+function ShopIcon({ shop }: { shop: string }) {
+  const Icon = /humble/i.test(shop) ? SiHumblebundle : /^gog/i.test(shop) ? SiGogdotcom :
+    /^epic/i.test(shop) ? SiEpicgames : /^ubisoft/i.test(shop) ? SiUbisoft :
+    /^itch/i.test(shop) ? SiItchdotio : /^ea\b/i.test(shop) ? SiEa : shop === "Steam" ? FaSteam : FaStore;
+  return <Icon size={18} />;
+}
+
+async function copyVoucher(code: string) {
+  try {
+    await navigator.clipboard.writeText(code);
+    toaster.toast({ title: "Voucher copied", body: code });
+  } catch {
+    toaster.toast({ title: "Clipboard unavailable", body: "Voucher code: " + code });
+  }
+}
 
 interface GameDetailModalProps {
   game: WishlistGame;
+  games?: WishlistGame[];
+  onReturn?: (appId: number) => void;
+  onAdd?: (game: WishlistGame) => void;
+  onIgnore?: (game: WishlistGame) => void;
+  onCollections?: (game: WishlistGame) => void;
   country: string;
   familyName?: string;
   onHltbLoaded?: (appId: number, hltb: HltbData) => void;
@@ -46,81 +50,8 @@ interface GameDetailModalProps {
   closeModal?: () => void;
 }
 
-const MODAL_CSS = `
-.dwb-detail-modal {
-  width: min(760px, calc(100vw - 80px)) !important;
-  max-width: min(760px, calc(100vw - 80px)) !important;
-  max-height: calc(100vh - 64px) !important;
-  overflow-y: auto !important;
-  padding: 16px 20px !important;
-  box-sizing: border-box !important;
-}
-.dwb-detail-modal [class*="DialogContent_InnerWidth"] {
-  max-width: 100% !important;
-  width: 100% !important;
-  box-sizing: border-box !important;
-}
-.dwb-modal-shell {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  max-width: 100%;
-  box-sizing: border-box;
-}
-.dwb-modal-body {
-  flex: 0 0 auto !important;
-  padding: 0 !important;
-  margin: 0 !important;
-  overflow: visible !important;
-  box-sizing: border-box !important;
-}
-.dwb-modal-footer {
-  flex-shrink: 0 !important;
-  margin-top: 12px !important;
-  padding-top: 10px !important;
-  border-top: 1px solid rgba(255,255,255,0.08);
-}
-.dwb-modal-actions button {
-  display: block !important;
-  width: 100% !important;
-  min-width: 0 !important;
-  max-width: 100% !important;
-  height: 38px !important;
-  min-height: 38px !important;
-  margin: 0 !important;
-  padding: 0 10px !important;
-  font-size: 13px !important;
-  line-height: 38px !important;
-  text-align: center !important;
-  white-space: nowrap !important;
-  overflow: hidden !important;
-  text-overflow: ellipsis !important;
-  box-sizing: border-box !important;
-}
-.dwb-modal-shell .dcc-overlay {
-  display: none !important;
-}
-`;
-
-// Prevents decky-custom-cards from attaching library overlays to modal artwork.
-const DCC_IGNORE_CLASS = "dwb-dcc-ignore-modaloverlay";
-
-function formatShortDate(isoOrEpoch: string | number | null | undefined): string {
-  if (!isoOrEpoch) return "";
-  try {
-    const dt =
-      typeof isoOrEpoch === "number"
-        ? new Date(isoOrEpoch * 1000)
-        : new Date(isoOrEpoch);
-    if (Number.isNaN(dt.getTime())) return "";
-    return dt.toLocaleDateString(undefined, { month: "short", year: "numeric" });
-  } catch {
-    return "";
-  }
-}
-
 export const GameDetailModal: React.FC<GameDetailModalProps> = ({
-  game,
+  game: initial, games, onReturn, onAdd, onIgnore, onCollections,
   country,
   familyName,
   onHltbLoaded,
@@ -128,6 +59,15 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
   onRequestRemoveFromWishlist,
   closeModal,
 }) => {
+  const [sequence] = useState(() => games?.some(g => g.appId === initial.appId) ? games : [initial]);
+  const [index, setIndex] = useState(() => sequence.findIndex(g => g.appId === initial.appId));
+  const game = sequence[index];
+  const [tabIndex, setTabIndex] = useState(0);
+  const tab = tabs[tabIndex];
+  const [sort, setSort] = useState(0);
+  const [expanded, setExpanded] = useState(false);
+  const [mcUrl, setMcUrl] = useState(game.metacriticUrl);
+  const panel = useRef<HTMLDivElement>(null);
   const [dealsResp, setDealsResp] = useState<GameDealsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [hltb, setHltb] = useState(game.hltb);
@@ -168,6 +108,7 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
         const entry = results[game.appId];
         if (cancelled || !entry?.loaded) return;
         setMcScore(entry.score);
+        setMcUrl(entry.url || game.metacriticUrl);
         onMetacriticLoaded?.(game.appId, entry);
       });
     }
@@ -202,500 +143,181 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
   }, [game.appId, game.name, country]);
 
   const deckInfo = getDeckCompatInfo(game.deckCategory);
-  const playtimes = formatHltbPill(hltb, "all") || formatHltbPill(hltb, "main");
   const [now, setNow] = useState(() => Date.now() / 1000);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now() / 1000), 60000);
     return () => clearInterval(timer);
   }, []);
-  const snapshot = detailPrices(game, dealsResp, now);
-  const dealMetrics = computeDealMetrics(snapshot, now);
+
+  const { snapshot, rows, metrics } = detailOffers(game, dealsResp, now);
+  const best = rows[0];
+  const SteamButton = best && !best.steam && best.url ? DialogButton : DialogButtonPrimary;
   const id = dealsResp?.itadId ?? game.itad?.itadId ?? game.itadId;
-  const lowest = game.itad?.lowest ?? null;
-  const itadUrl =
-    dealsResp?.itadUrl || game.itad?.itadUrl || `https://isthereanydeal.com/steam/app/${game.appId}/`;
-  const steamPriceStr = dealMetrics.steamCents == null ? "Price unavailable" :
-    formatPrice(dealMetrics.steamCents, dealMetrics.currency, snapshot.formattedPrice);
-  const steamCut = dealMetrics.steamCents == null ? 0 : snapshot.discountPct;
-  const topItadOffer = snapshot.itad?.current?.shopId === 61 ? null : snapshot.itad?.current;
-  const topStoreUrl = topItadOffer?.url?.trim() || null;
-  const actionCount = 3 + (topStoreUrl ? 1 : 0) + (onRequestRemoveFromWishlist ? 1 : 0);
+  const itadUrl = dealsResp?.itadUrl || game.itad?.itadUrl || `https://isthereanydeal.com/steam/app/${game.appId}/`;
+  const offers = [...rows];
+  if (sort === 1) offers.sort((a, b) => b.cut - a.cut);
+  if (sort === 2) offers.sort((a, b) => (a.expiry ?? Infinity) - (b.expiry ?? Infinity));
+  const money = (price: number) => formatPrice(price, metrics.currency);
+  const controller = getControllerSupportLabel(game.controllerSupport);
+  const release = formatCalendarDate(game.releaseDate, game.releaseText);
+  const close = () => {
+    closeModal?.();
+    onReturn?.(game.appId);
+  };
+  const visit = (offer?: StoreOffer) => {
+    if (!offer || offer.steam) {
+      close();
+      openSteamStorePage(game.appId);
+    } else if (offer.url) {
+      close();
+      openWebUrl(offer.url);
+    }
+  };
+  const actions = () => {
+    const list: [string, () => void][] = [];
+    const leave = (run: () => void) => () => { closeModal?.(); run(); };
+    if (onAdd) list.push(["Add to Wishlist", leave(() => onAdd(game))]);
+    if (onCollections) list.push(["Manage collections…", leave(() => onCollections(game))]);
+    list.push(["Open IsThereAnyDeal", () => { close(); openWebUrl(itadUrl); }]);
+    if (mcUrl) list.push(["Open Metacritic", () => { close(); openWebUrl(mcUrl); }]);
+    for (const code of new Set(rows.map(r => r.voucher))) {
+      if (code) list.push(["Copy voucher · " + code, () => void copyVoucher(code)]);
+    }
+    if (onIgnore) list.push(["Ignore…", leave(() => onIgnore(game))]);
+    if (onRequestRemoveFromWishlist) list.push(["Remove from Wishlist…", leave(() => onRequestRemoveFromWishlist(game))]);
+    showModal(<ActionMenu title={game.name} actions={list} />);
+  };
+  const selectTab = (next: number) => {
+    setTabIndex(next);
+    window.requestAnimationFrame(() => {
+      const root = panel.current;
+      if (!root) return;
+      const content = root.querySelector(".dwb-details-content");
+      if (content) content.scrollTop = 0;
+      focusGamepadElement(null, root.querySelector<HTMLElement>(".dwb-detail-tabs .is-selected"));
+    });
+  };
+  const move = (step: number) => {
+    const next = sequence[index + step];
+    if (!next) return;
+    setIndex(index + step);
+    setExpanded(false);
+    setDealsResp(null);
+    setLoading(true);
+    setMcUrl(next.metacriticUrl);
+    setMcScore(next.metacriticScore);
+    setFamilyCopies(next.familyCopies ?? 0);
+    setHltb(next.hltb);
+    selectTab(tabIndex);
+  };
 
   return (
-    <ModalRoot
-      closeModal={closeModal}
-      onCancel={closeModal}
-      bAllowFullSize
-      className="dwb-detail-modal"
-    >
-      <div className="dwb-modal-shell" data-dcc-ignore="true">
-        <style>{MODAL_CSS}</style>
-
-        {/* Compact Horizontal Header */}
-        <div
-          className={DCC_IGNORE_CLASS}
-          data-dcc-ignore="true"
-          style={{
-            flexShrink: 0,
-            display: "flex",
-            gap: "12px",
-            alignItems: "center",
-            marginBottom: "10px",
-          }}
-        >
-          <img
-            src={game.headerImage}
-            alt={game.name}
-            style={{
-              width: "164px",
-              height: "77px",
-              flexShrink: 0,
-              borderRadius: "6px",
-              objectFit: "cover",
-              display: "block",
-              backgroundColor: "#141a22",
-            }}
-          />
-          <div style={{ flex: "1 1 auto", minWidth: 0 }}>
-            <div
-              style={{
-                fontSize: "17px",
-                fontWeight: 700,
-                color: "#ffffff",
-                lineHeight: 1.2,
-                display: "-webkit-box",
-                WebkitLineClamp: 2,
-                WebkitBoxOrient: "vertical",
-                overflow: "hidden",
-              }}
-            >
-              {game.name}
-            </div>
-            <div
-              style={{
-                display: "flex",
-                flexWrap: "wrap",
-                gap: "6px",
-                alignItems: "center",
-                marginTop: "6px",
-                fontSize: "11px",
-                color: "#c6d4df",
-              }}
-            >
-              {game.developers.length > 0 && (
-                <span
-                  style={{
-                    maxWidth: "180px",
-                    whiteSpace: "nowrap",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                  }}
-                >
-                  {game.developers.join(", ")}
-                </span>
-              )}
-              <span
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "5px",
-                  backgroundColor: "rgba(255, 255, 255, 0.08)",
-                  border: `1px solid ${deckInfo.color}`,
-                  color: "#ffffff",
-                  fontWeight: 700,
-                  padding: "2px 7px 2px 4px",
-                  borderRadius: "999px",
-                  fontSize: "11px",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                <DeckCompatIcon category={game.deckCategory} size={14} />
-                <span>{deckInfo.label}</span>
-              </span>
-              {getControllerSupportLabel(game.controllerSupport) && (
-                <span
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "5px",
-                    backgroundColor: "rgba(255, 255, 255, 0.07)",
-                    border: "1px solid rgba(255, 255, 255, 0.16)",
-                    color: "#d7e3ee",
-                    fontWeight: 600,
-                    padding: "2px 7px",
-                    borderRadius: "999px",
-                    fontSize: "11px",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  <ControllerSupportIcon support={game.controllerSupport} size={12} />
-                  <span>{getControllerSupportLabel(game.controllerSupport)}</span>
-                </span>
-              )}
-              {game.reviewPercent !== null && (
-                <span
-                  style={{
-                    color: getReviewColor(game.reviewPercent),
-                    fontWeight: 600,
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {game.reviewPercent}% ({formatReviewCount(game.reviewCount)})
-                </span>
-              )}
-              {mcScore != null && (
-                <span style={{ color: getMetacriticColor(mcScore), fontWeight: 600 }}>
-                  Metacritic {mcScore}
-                </span>
-              )}
-              {game.isComingSoon && (
-                <span
-                  style={{
-                    backgroundColor: "#2a475e",
-                    color: "#66c0f4",
-                    padding: "2px 6px",
-                    borderRadius: "4px",
-                    fontSize: "11px",
-                    fontWeight: 600,
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {game.releaseText || "Coming Soon"}
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
-
-        <DialogBody className="dwb-modal-body">
-          {familyCopies > 0 && (
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "8px",
-                backgroundColor: "rgba(102, 192, 244, 0.14)",
-                border: "1px solid rgba(102, 192, 244, 0.45)",
-                borderRadius: "6px",
-                padding: "6px 10px",
-                marginBottom: "10px",
-                fontSize: "12px",
-                fontWeight: 600,
-                color: "#b8e1fb",
-              }}
-            >
-              <FaUsers size={13} color="#66c0f4" style={{ flexShrink: 0 }} />
-              <span>
-                In {familyName ? `"${familyName}" ` : "Steam "}Family Library · {familyCopies}{" "}
-                {familyCopies === 1 ? "copy" : "copies"} available
-              </span>
-            </div>
-          )}
-
-          {playtimes && (
-            <div style={{ fontSize: "12px", color: "#b8e1fb", marginBottom: "8px" }}>
-              HowLongToBeat · {playtimes}
-            </div>
-          )}
-          {game.shortDescription && (
-            <div
-              style={{
-                fontSize: "12px",
-                lineHeight: 1.4,
-                color: "#c6d4df",
-                marginBottom: "10px",
-                display: "-webkit-box",
-                WebkitLineClamp: 3,
-                WebkitBoxOrient: "vertical",
-                overflow: "hidden",
-              }}
-            >
-              {game.shortDescription}
-            </div>
-          )}
-
-          {/* Prices Section: Steam + Top ITAD Deal */}
-          <div
-            style={{
-              backgroundColor: "rgba(255,255,255,0.04)",
-              borderRadius: "8px",
-              padding: "8px 10px",
-              border: "1px solid rgba(255,255,255,0.08)",
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                marginBottom: "8px",
-                gap: "8px",
-                flexWrap: "wrap",
-              }}
-            >
-              <DialogButton disabled={loading} style={{ fontSize: 13, width: "auto", minWidth: 0, padding: "5px 12px" }}
-                onClick={() => showModal(<PriceInsights game={snapshot} id={id} country={country} />)}>
-                Price insights
-              </DialogButton>
-              {dealMetrics.expiry && <span style={{ color: "#ffce81", fontSize: 12 }}>
-                {dealMetrics.bestShopName} · {countdown(dealMetrics.expiry, now)}
+    <ModalRoot closeModal={close} onCancel={close} bAllowFullSize className="dwb-detail-modal">
+      <style>{DETAIL_CSS}</style>
+      <Focusable ref={panel} className="dwb-details" flow-children="column" data-dcc-ignore="true"
+        onMenuActionDescription="Game actions" onMenuButton={actions}
+        onButtonDown={event => {
+          const { button, is_repeat } = event.detail;
+          const { BUMPER_LEFT, BUMPER_RIGHT, TRIGGER_LEFT, TRIGGER_RIGHT } = GamepadButton;
+          if (![BUMPER_LEFT, BUMPER_RIGHT, TRIGGER_LEFT, TRIGGER_RIGHT].includes(button)) return;
+          event.stopPropagation();
+          event.preventDefault();
+          if (is_repeat) return;
+          if (button === TRIGGER_LEFT || button === TRIGGER_RIGHT) move(button === TRIGGER_LEFT ? -1 : 1);
+          else selectTab((tabIndex + (button === BUMPER_LEFT ? -1 : 1) + tabs.length) % tabs.length);
+        }}>
+        <Focusable flow-children="row" className="dwb-detail-nav">
+          <DialogButton disabled={!index} onClick={() => move(-1)}><FaChevronLeft /> LT Previous</DialogButton>
+          <span>{index + 1} of {sequence.length}</span>
+          <DialogButton disabled={index === sequence.length - 1} onClick={() => move(1)}>Next RT <FaChevronRight /></DialogButton>
+          <DialogButton aria-label="Close details" onClick={close}><FaTimes /></DialogButton>
+        </Focusable>
+        <header>
+          <img src={game.headerImage} alt="" className="dwb-dcc-ignore-modaloverlay" data-dcc-ignore="true" />
+          <div>
+            <div className="dwb-detail-name">{game.name}</div>
+            <div className="dwb-byline">{[game.developers.join(", "), release].filter(Boolean).join(" · ")}</div>
+            <div className="dwb-detail-badges">
+              <span><DeckCompatIcon category={game.deckCategory} size={17} />{deckInfo.label}</span>
+              {controller && <span><ControllerSupportIcon support={game.controllerSupport} />{controller}</span>}
+              {game.reviewPercent != null && <span style={{ color: getReviewColor(game.reviewPercent) }}>
+                {game.reviewPercent}% positive ({formatReviewCount(game.reviewCount)})
               </span>}
-              {lowest && (
-                <span
-                  style={{
-                    fontSize: "11.5px",
-                    color: dealMetrics.isHistoricalLow ? "#ffd75e" : "#c6d4df",
-                    fontWeight: 600,
-                    minWidth: 0,
-                    wordBreak: "break-word",
-                  }}
-                >
-                  {dealMetrics.isHistoricalLow ? "★ All-Time Low Now! " : "Historical Low: "}
-                  {formatPrice(lowest.priceCents, lowest.currency)} ({lowest.cut}% off at{" "}
-                  {lowest.shopName}
-                  {lowest.timestamp ? ` · ${formatShortDate(lowest.timestamp)}` : ""})
-                </span>
-              )}
+              {mcScore != null && <span style={{ color: getMetacriticColor(mcScore) }}>Metacritic {mcScore}</span>}
+              {game.isEarlyAccess && <span>Early Access</span>}
             </div>
-
-            {game.itad && game.itad.bundledCount > 0 && (
-              <div style={{ fontSize: "11px", color: "#8f98a0", marginBottom: "8px" }}>
-                Previously included in {game.itad.bundledCount} bundle
-                {game.itad.bundledCount === 1 ? "" : "s"}.
-              </div>
-            )}
-
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
-                gap: "8px",
-              }}
-            >
-              {/* Steam Price */}
-              <div
-                style={{
-                  backgroundColor: "rgba(0,0,0,0.28)",
-                  borderRadius: "6px",
-                  padding: "8px 10px",
-                  minWidth: 0,
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "4px",
-                }}
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "6px",
-                    fontSize: "11px",
-                    fontWeight: 700,
-                    color: "#66c0f4",
-                  }}
-                >
-                  <FaSteam size={12} style={{ flexShrink: 0 }} />
-                  <span>Steam</span>
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                  <span
-                    style={{
-                      fontSize: "16px",
-                      fontWeight: 800,
-                      color: steamCut > 0 ? "#beee11" : "#ffffff",
-                    }}
-                  >
-                    {steamPriceStr}
-                  </span>
-                  {steamCut > 0 && (
-                    <span
-                      style={{
-                        backgroundColor: "#4c6b22",
-                        color: "#beee11",
-                        fontSize: "11px",
-                        fontWeight: 700,
-                        padding: "1px 5px",
-                        borderRadius: "4px",
-                      }}
-                    >
-                      -{steamCut}%
-                    </span>
-                  )}
-                  {steamCut > 0 && snapshot.formattedOriginalPrice && (
-                    <span
-                      style={{
-                        fontSize: "11px",
-                        color: "#76808c",
-                        textDecoration: "line-through",
-                      }}
-                    >
-                      {snapshot.formattedOriginalPrice}
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              {/* Top ITAD Price */}
-              <div
-                style={{
-                  backgroundColor: "rgba(0,0,0,0.28)",
-                  borderRadius: "6px",
-                  padding: "8px 10px",
-                  minWidth: 0,
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "4px",
-                }}
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "6px",
-                    fontSize: "11px",
-                    fontWeight: 700,
-                    color: topItadOffer ? "#a6ff7a" : "#8f98a0",
-                    minWidth: 0,
-                  }}
-                >
-                  <ItadIcon size={12} />
-                  <span
-                    style={{
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {topItadOffer ? topItadOffer.shopName : "Top ITAD Deal"}
-                  </span>
-                </div>
-
-                {loading && !topItadOffer ? (
-                  <div style={{ display: "flex", alignItems: "center", gap: "6px", color: "#8f98a0", fontSize: "12px" }}>
-                    <Spinner style={{ width: "14px", height: "14px" }} />
-                    <span>Checking ITAD...</span>
-                  </div>
-                ) : dealsResp?.itadError ? (
-                  <div style={{ fontSize: "11.5px", color: "#e57373" }}>{dealsResp.itadError}</div>
-                ) : dealsResp && !dealsResp.itadConfigured ? (
-                  <div style={{ fontSize: "11.5px", color: "#8f98a0", lineHeight: 1.3 }}>
-                    Add a free ITAD API key in QAM settings to compare stores.
-                  </div>
-                ) : topItadOffer ? (
-                  <>
-                    <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                      <span
-                        style={{
-                          fontSize: "16px",
-                          fontWeight: 800,
-                          color: topItadOffer.cut > 0 ? "#beee11" : "#ffffff",
-                        }}
-                      >
-                        {formatPrice(topItadOffer.priceCents, topItadOffer.currency)}
-                      </span>
-                      {topItadOffer.cut > 0 && (
-                        <span
-                          style={{
-                            backgroundColor: "#4c6b22",
-                            color: "#beee11",
-                            fontSize: "11px",
-                            fontWeight: 700,
-                            padding: "1px 5px",
-                            borderRadius: "4px",
-                          }}
-                        >
-                          -{topItadOffer.cut}%
-                        </span>
-                      )}
-                      {topItadOffer.regularCents !== null &&
-                        topItadOffer.priceCents !== null &&
-                        topItadOffer.regularCents > topItadOffer.priceCents && (
-                          <span
-                            style={{
-                              fontSize: "11px",
-                              color: "#76808c",
-                              textDecoration: "line-through",
-                            }}
-                          >
-                            {formatPrice(topItadOffer.regularCents, topItadOffer.currency)}
-                          </span>
-                        )}
-                    </div>
-                    {((topItadOffer.drm && topItadOffer.drm.length > 0) || topItadOffer.voucher) && (
-                      <div style={{ fontSize: "10.5px", color: "#8f98a0", display: "flex", flexWrap: "wrap", gap: "6px" }}>
-                        {topItadOffer.drm && topItadOffer.drm.length > 0 && (
-                          <span>DRM: {topItadOffer.drm.join(", ")}</span>
-                        )}
-                        {topItadOffer.voucher && (
-                          <span style={{ color: "#ffd75e" }}>Code: {topItadOffer.voucher}</span>
-                        )}
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  <div style={{ fontSize: "12px", color: "#8f98a0" }}>
-                    No matching third-party offers.
-                  </div>
-                )}
-              </div>
-            </div>
+            {familyCopies > 0 && <div className="dwb-in-family"><FaUsers /> Available in {familyName || "Steam Family"} · {familyCopies} {familyCopies === 1 ? "copy" : "copies"}</div>}
           </div>
-        </DialogBody>
+        </header>
+        <Focusable className="dwb-detail-tabs" flow-children="row">
+          <span>LB</span>
+          {tabs.map((label, i) => (
+            <Focusable key={label} preferredFocus={i === tabIndex} focusClassName="dwb-highlight"
+              className={i === tabIndex ? "is-selected" : ""}
+              onActivate={() => selectTab(i)} onClick={() => selectTab(i)}>
+              {label}{i === 1 && !loading && ` (${rows.length})`}
+            </Focusable>
+          ))}
+          <span>RB</span>
+        </Focusable>
 
-        <DialogFooter className="dwb-modal-footer">
-          <Focusable
-            className="dwb-modal-actions"
-            style={{
-              display: "grid",
-              gridTemplateColumns: `repeat(${actionCount}, minmax(0, 1fr))`,
-              gap: "8px",
-              width: "100%",
-              boxSizing: "border-box",
-            }}
-            flow-children="horizontal"
-          >
-            <DialogButton onClick={() => closeModal?.()}>
-              Close
-            </DialogButton>
-            {onRequestRemoveFromWishlist && (
-              <DialogButton
-                onClick={() => {
-                  closeModal?.();
-                  onRequestRemoveFromWishlist(game);
-                }}
-              >
-                Remove
-              </DialogButton>
-            )}
-            <DialogButton
-              onClick={() => {
-                closeModal?.();
-                openWebUrl(itadUrl);
-              }}
-            >
-              ITAD
-            </DialogButton>
-            {topStoreUrl && topItadOffer && (
-              <DialogButton
-                onClick={() => {
-                  closeModal?.();
-                  openWebUrl(topStoreUrl);
-                }}
-              >
-                {topItadOffer.shopName}
-              </DialogButton>
-            )}
-            <DialogButtonPrimary
-              onClick={() => {
-                closeModal?.();
-                openSteamStorePage(game.appId);
-              }}
-            >
-              Steam Store
-            </DialogButtonPrimary>
-          </Focusable>
-        </DialogFooter>
-      </div>
+        <Focusable className="dwb-details-content" flow-children="column">
+          <PriceInsights key={game.appId} tab={tab} best={best} game={snapshot} now={now}
+            id={id} country={country} configured={dealsResp?.itadConfigured} loading={loading} />
+          {tab === "Overview" && <>
+            {!game.isComingSoon && <div className="dwb-hltb">
+              <div className="dwb-kicker">HowLongToBeat</div>
+              {[["Main story", hltb?.mainHours], ["Main + extras", hltb?.mainExtraHours],
+                ["Completionist", hltb?.completionistHours]].map(([label, hours]) => (
+                <div key={String(label)}>{label}<strong>{formatHltbHours(Number(hours)) || "—"}</strong></div>
+              ))}
+            </div>}
+            {game.shortDescription && <Focusable focusClassName="dwb-highlight" className="dwb-about"
+              onActivate={() => setExpanded(v => !v)} onClick={() => setExpanded(v => !v)}
+              onOKActionDescription={expanded ? "Collapse" : "Read more"}>
+              <span className={expanded ? "" : "clamped"}>{game.shortDescription}</span>
+              <b>{expanded ? "Less" : "More"}</b>
+            </Focusable>}
+          </>}
+          {tab === "All Deals" && <>
+            <div className="dwb-deal-sort">
+              <span>{loading ? "Checking offers…" : dealsResp?.itadError ||
+                (dealsResp?.itadConfigured === false ? "Add an ITAD key for other retailers." :
+                  !dealsResp ? "Couldn’t refresh offers. Showing available prices." : "Prices include applicable vouchers.")}</span>
+              <DialogButton onClick={() => setSort((sort + 1) % sorts.length)}>↻ {sorts[sort]}</DialogButton>
+            </div>
+            <div className="dwb-retail-row dwb-kicker">
+              <span>Store</span><span>Platform</span><span>Discount</span><span>Price</span><span>Ends in</span>
+            </div>
+            {offers.length === 0 && !loading && <p>No matching offers available.</p>}
+            {offers.map((offer, i) => (
+              <Focusable key={offer.shop + i} flow-children="row" className="dwb-retail-row"
+                focusClassName="dwb-highlight" onActivate={() => visit(offer)} onClick={() => visit(offer)}
+                onOKActionDescription={offer.steam || offer.url ? "Open store" : undefined}
+                onSecondaryActionDescription={offer.voucher ? "Copy voucher" : undefined}
+                onSecondaryButton={offer.voucher ? () => void copyVoucher(offer.voucher!) : undefined}>
+                <span className="dwb-store"><ShopIcon shop={offer.shop} /><span title={offer.shop}>{offer.shop}</span>
+                  {offer === best && <b className="dwb-cheapest">Best</b>}
+                  {!offer.steam && !offer.url && <small>No link</small>}
+                </span>
+                <span>{offer.platform}{offer.voucher && <small>Code · {offer.voucher}</small>}</span>
+                <span>{offer.cut ? "−" + offer.cut + "%" : "—"}</span>
+                <span><b>{money(offer.price)}</b>
+                  {metrics.steamCents != null && offer.price < metrics.steamCents &&
+                    <small>Save {money(metrics.steamCents - offer.price)}</small>}
+                </span>
+                <span>{countdown(offer.expiry, now).replace("Ends in ", "") || "—"}</span>
+              </Focusable>
+            ))}
+          </>}
+        </Focusable>
+        <Focusable flow-children="row" className="dwb-detail-actions">
+          {best && !best.steam && best.url &&
+            <DialogButtonPrimary onClick={() => visit(best)}>Open {best.shop}</DialogButtonPrimary>}
+          <SteamButton onClick={() => visit()}>Steam Store</SteamButton>
+          <DialogButton onClick={actions}>Game actions</DialogButton>
+        </Focusable>
+      </Focusable>
     </ModalRoot>
   );
 };

@@ -50,7 +50,7 @@ import {
 import type {
   BrowserTab,
   CalendarSubTab,
-  HltbData,
+  DiscoverDetails,
   HotDealsSortMode,
   SortMode,
   SteamFamilyLibrary,
@@ -72,7 +72,6 @@ import {
   computeLoadMoreScrollTop,
   countActiveModalFilters,
   filterAndSortWishlist,
-  filterHotDeals,
   getActiveFilterTags,
   getRecentWishlistReleases,
   groupWishlistCalendar,
@@ -1015,56 +1014,6 @@ export const WishlistPage: React.FC = () => {
     [executeRemoveFromWishlist]
   );
 
-  const handleOpenDetails = useCallback(
-    (
-      game: WishlistGame,
-      extraCallbacks?: {
-        onHltbLoaded?: (appId: number, hltb: HltbData) => void;
-        onMetacriticLoaded?: (
-          appId: number,
-          mc: { score: number | null; url: string | null; loaded: boolean }
-        ) => void;
-      },
-      canRemoveFromWishlist?: boolean
-    ) => {
-      const allowRemove =
-        typeof canRemoveFromWishlist === "boolean"
-          ? canRemoveFromWishlist
-          : activeTab !== "hot_deals";
-      showModal(
-        <GameDetailModal
-          game={game}
-          country={country}
-          familyName={familyLibrary.familyName}
-          onRequestRemoveFromWishlist={allowRemove ? handleRequestRemoveFromWishlist : undefined}
-          onHltbLoaded={(appId, hltb) => {
-            mergeHltbUpdates({ [String(appId)]: hltb });
-            extraCallbacks?.onHltbLoaded?.(appId, hltb);
-          }}
-          onMetacriticLoaded={(appId, mc) => {
-            mergeMetacriticUpdates({ [String(appId)]: mc });
-            extraCallbacks?.onMetacriticLoaded?.(appId, mc);
-          }}
-        />
-      );
-    },
-    [
-      activeTab,
-      country,
-      familyLibrary.familyName,
-      handleRequestRemoveFromWishlist,
-      mergeHltbUpdates,
-      mergeMetacriticUpdates,
-    ]
-  );
-
-  const handleOpenWishlistCardDetails = useCallback(
-    (game: WishlistGame) => {
-      handleOpenDetails(game);
-    },
-    [handleOpenDetails]
-  );
-
   const handleGameWishlistedFromHotDeals = useCallback((game: WishlistGame) => {
     setGames((prev) => {
       if (prev.some((g) => g.appId === game.appId)) return prev;
@@ -1175,9 +1124,54 @@ export const WishlistPage: React.FC = () => {
   }, [activeTab, hotDealsFilters, hotDealsSort, hotDealsIncludeFamily, filters, sortMode,
     organizer, country, itadConfigured, saveOrganizer, applySelection]);
 
+  const discoverDetails = useRef<DiscoverDetails | null>(null);
+  const detailGames = useRef<WishlistGame[]>([]);
+  const collectionsAction = useRef(openCollections);
+  collectionsAction.current = openCollections;
+  detailGames.current = activeTab === "calendar"
+    ? calendarSubTab === "recent" ? recentGames : calendarSections.flatMap(section => section.items)
+    : filteredGames;
+
+  const handleOpenDetails = useCallback((game: WishlistGame) => {
+    const discover = activeTab === "hot_deals" ? discoverDetails.current : null;
+    const results = discover?.games ?? detailGames.current;
+    const returnToCard = (appId: number) => {
+      const current = discover ? discoverDetails.current?.games ?? [] : detailGames.current;
+      const index = current.findIndex(item => item.appId === appId);
+      if (index < 0) return;
+      if (discover) discoverDetails.current?.reveal(index);
+      else if (activeTab === "wishlist") setVisibleLimit(limit => Math.max(limit, Math.ceil((index + 1) / PAGE_SIZE) * PAGE_SIZE));
+      // Wait for Decky's modal to relinquish focus and for paginated rows to mount.
+      window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+        const card = scrollContainerRef.current?.querySelector<HTMLElement>(`[data-dwb-appid="${appId}"]`);
+        if (!card) return;
+        card.scrollIntoView({ block: "nearest" });
+        focusGamepadElement(cardNavRefs.current.get(appId), card);
+      }));
+    };
+    showModal(
+      <GameDetailModal
+        game={game} games={results} country={country} familyName={familyLibrary.familyName}
+        onReturn={returnToCard}
+        onAdd={discover?.add} onIgnore={discover?.ignore}
+        onCollections={activeTab === "wishlist" ? item => collectionsAction.current(item) : undefined}
+        onRequestRemoveFromWishlist={activeTab === "hot_deals" ? undefined : handleRequestRemoveFromWishlist}
+        onHltbLoaded={(appId, hltb) => {
+          mergeHltbUpdates({ [String(appId)]: hltb });
+          discover?.onHltbLoaded(appId, hltb);
+        }}
+        onMetacriticLoaded={(appId, mc) => {
+          mergeMetacriticUpdates({ [String(appId)]: mc });
+          discover?.onMetacriticLoaded(appId, mc);
+        }}
+      />
+    );
+  }, [activeTab, country, familyLibrary.familyName, handleRequestRemoveFromWishlist,
+    mergeHltbUpdates, mergeMetacriticUpdates]);
+
   const pickRandom = () => {
     const discover = activeTab === "hot_deals";
-    const pool = discover ? filterHotDeals(hotDealsUnexcludedRef.current, hotDealsFilters) : filteredGames;
+    const pool = discover ? discoverDetails.current?.games ?? [] : filteredGames;
     const game = randomGame(pool);
     if (game && !(discover && (hotDealsSummary.loading || hotDealsSummary.needsItadKey))) {
       handleOpenDetails(game);
@@ -1624,6 +1618,7 @@ export const WishlistPage: React.FC = () => {
           includeFamilyGames={hotDealsIncludeFamily}
           hasActiveFilters={hasActiveHotDealsFilters}
           onResetFilters={resetHotDealsFilters}
+          detailsRef={discoverDetails}
           unexcludedItemsRef={hotDealsUnexcludedRef}
           onSummaryChange={setHotDealsSummary}
           scrollContainerRef={scrollContainerRef}
@@ -1816,7 +1811,7 @@ export const WishlistPage: React.FC = () => {
                   country={country}
                   hltbDisplay={settings.hltbDisplay}
                   view={view}
-                  onOpenDetails={handleOpenWishlistCardDetails}
+                  onOpenDetails={handleOpenDetails}
                   nowEpochSec={nowEpochSec}
                   onOpenStore={handleOpenSteamStoreForGame}
                   onCollections={openCollections}

@@ -85,7 +85,7 @@ async function mount(t, { tab = "wishlist", ready = false, length = "any", stale
       },
     },
   };
-  modules["@decky/ui"] = new Proxy({ showModal: element => element }, {
+  modules["@decky/ui"] = new Proxy({ GamepadButton: { BUMPER_LEFT: 5, BUMPER_RIGHT: 6, TRIGGER_LEFT: 7, TRIGGER_RIGHT: 8 }, showModal: element => element }, {
     get: (target, key) => target[key] ?? "div",
   });
   modules["./ViewModal"] = load("ViewModal.tsx", modules);
@@ -469,4 +469,39 @@ test("price insights switches ranges and stores without repeating the history re
   const markup = renderToStaticMarkup(chart());
   assert.match(markup, /<svg/);
   assert.match(markup, /£11.00/);
+});
+
+test("Details follows the supplied order, keeps the tab and returns the last game", async t => {
+  const view = await mount(t, { ready: true, count: 3 });
+  const previous = window.requestAnimationFrame;
+  window.requestAnimationFrame = cb => cb();
+  t.after(() => { window.requestAnimationFrame = previous; });
+  let tree, returned;
+  const games = [view.games[2], view.games[0], view.games[1]];
+  function Modal() {
+    tree = view.GameDetailModal({ game: games[1], games, country: "US", onReturn: id => { returned = id; } });
+    return null;
+  }
+  await view.render(React.createElement(Modal));
+  const panel = () => React.Children.toArray(tree.props.children).find(c => c.props.onButtonDown);
+  const press = (button, is_repeat = false) => act(async () => {
+    panel().props.onButtonDown({ detail: { button, is_repeat }, preventDefault() {}, stopPropagation() {} });
+  });
+  const requests = () => view.pending.filter(p => p.method === "get_game_deals");
+  await press(6);
+  await press(8, true);
+  await press(7);
+  await press(7);
+  assert.deepEqual(requests().map(p => p.args[0]), [1, 3]);
+  await press(8);
+  await press(8);
+  await press(8);
+  await act(async () => requests()[0].resolve({ itadConfigured: true, deals: [], itadId: "old" }));
+  const content = React.Children.toArray(panel().props.children).find(c => c.props.className === "dwb-details-content");
+  const insights = React.Children.toArray(content.props.children)[0].props;
+  assert.equal(insights.tab, "All Deals");
+  assert.equal(insights.game.appId, 2);
+  assert.notEqual(insights.id, "old");
+  tree.props.onCancel();
+  assert.equal(returned, 2);
 });

@@ -2,6 +2,7 @@ import type {
   CalendarSection,
   DealMetrics,
   GameDealsResponse,
+  ItadPriceSummary,
   HltbData,
   HltbDisplayMode,
   LengthFilter,
@@ -159,16 +160,24 @@ function getSearchHaystack(game: WishlistGame): string {
   return cached;
 }
 
-// Reconcile the details response with the Steam listing. Discover cards can
-// arrive with only a third-party offer, and the overview may predate a sale.
-export function detailPrices(game: WishlistGame, response: GameDealsResponse | null, now: number) {
-  const region = COUNTRY_TO_CURRENCY[game.country];
+function isSteam(offer: ItadPriceSummary) {
+  return offer.shopId === 61 || offer.shopName.trim().toLowerCase() === "steam";
+}
+
+function activeOffers(game: WishlistGame, response: GameDealsResponse | null, now: number) {
+  const region = COUNTRY_TO_CURRENCY[game.country] || game.itad?.current?.currency;
   const live = response?.itadConfigured && !response.itadError;
-  const offers = (live ? response.deals : [game.itad?.current]).filter(o =>
-    o && o.priceCents != null && (!region || region === o.currency) &&
-    (offerExpiry(o.expiry) ?? Infinity) > now);
-  const steam = offers.find(o => o?.shopId === 61);
-  const other = offers.find(o => o && o.shopId !== 61 && o.shopName.toLowerCase() !== "steam") ?? null;
+  return (live ? response.deals ?? [] : [game.itad?.current])
+    .filter((o): o is ItadPriceSummary => !!o && o.priceCents != null && o.priceCents >= 0 &&
+      (!region || region === o.currency) && (offerExpiry(o.expiry) ?? Infinity) > now)
+    .sort((a, b) => a.priceCents! - b.priceCents!);
+}
+
+// Reconcile the refreshed offers with the Steam listing, keeping Steam on ties.
+export function detailPrices(game: WishlistGame, response: GameDealsResponse | null, now: number,
+  offers = activeOffers(game, response, now)) {
+  const steam = offers.find(isSteam);
+  const other = offers.find(o => !isSteam(o)) ?? null;
   const steamPrice = steam?.priceCents ?? game.priceCents;
   const useSteam = steam && !game.isFree;
   const prior = game.itad?.current;
@@ -195,6 +204,46 @@ export function detailPrices(game: WishlistGame, response: GameDealsResponse | n
     },
   };
   return snapshot;
+}
+
+export interface StoreOffer {
+  shop: string;
+  steam: boolean;
+  price: number;
+  regular: number | null;
+  cut: number;
+  expiry: number | null;
+  platform: string;
+  voucher: string | null;
+  url: string | null;
+}
+
+export function detailOffers(game: WishlistGame, response: GameDealsResponse | null, now: number) {
+  const offers = activeOffers(game, response, now);
+  const snapshot = detailPrices(game, response, now, offers);
+  const metrics = computeDealMetrics(snapshot, now);
+  const rows: StoreOffer[] = [];
+  if (metrics.steamCents != null) {
+    rows.push({ shop: "Steam", steam: true, price: metrics.steamCents, regular: snapshot.originalPriceCents,
+      cut: snapshot.discountPct, expiry: snapshot.discountPct ? snapshot.discountEndDate : null,
+      platform: "Steam", voucher: null, url: null });
+  }
+  for (const offer of offers) {
+    if (isSteam(offer)) continue;
+    rows.push({
+      shop: offer.shopName, steam: false, price: offer.priceCents!, regular: offer.regularCents,
+      cut: offer.cut, expiry: offer.cut ? offerExpiry(offer.expiry) : null,
+      platform: offer.drm?.map(d => d === "Steam" ? "Steam key" : d).join(" · ") || "DRM unspecified",
+      voucher: offer.voucher, url: offer.url && /^https?:\/\//i.test(offer.url) ? offer.url : null,
+    });
+  }
+  rows.sort((a, b) => a.price - b.price);
+  return { rows, snapshot, metrics };
+}
+
+export function rangePosition(low: number | undefined, current: number, regular: number | null) {
+  if (low == null || regular == null || regular <= low || current > regular) return null;
+  return 100 * Math.max(0, current - low) / (regular - low);
 }
 
 export function offerExpiry(value?: string | null): number | null {

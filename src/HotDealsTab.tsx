@@ -22,7 +22,7 @@ import {
   type SteamIgnoreReason,
 } from "./steamClient";
 import type {
-  HltbData,
+  DiscoverDetails,
   HltbDisplayMode,
   HotDealsResponse,
   HotDealsSortMode,
@@ -78,16 +78,8 @@ interface HotDealsTabProps {
   unexcludedItemsRef?: React.MutableRefObject<WishlistGame[]>;
   onSummaryChange?: (summary: HotDealsSummary) => void;
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
-  onOpenDetails: (
-    game: WishlistGame,
-    callbacks?: {
-      onHltbLoaded?: (appId: number, hltb: HltbData) => void;
-      onMetacriticLoaded?: (
-        appId: number,
-        mc: { score: number | null; url: string | null; loaded: boolean }
-      ) => void;
-    }
-  ) => void;
+  detailsRef?: React.MutableRefObject<DiscoverDetails | null>;
+  onOpenDetails: (game: WishlistGame) => void;
   onGameWishlisted: (game: WishlistGame) => void;
 }
 
@@ -108,6 +100,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
   unexcludedItemsRef,
   onSummaryChange,
   scrollContainerRef,
+  detailsRef,
   onOpenDetails,
   onGameWishlisted,
 }) => {
@@ -695,12 +688,9 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
       if (scrollContainerRef.current) {
         uiStateCache.hotDealsScrollTop = scrollContainerRef.current.scrollTop;
       }
-      onOpenDetails(game, {
-        onHltbLoaded: (aid, hltb) => mergeHltbUpdates({ [String(aid)]: hltb }),
-        onMetacriticLoaded: (aid, mc) => mergeMetacriticUpdates({ [String(aid)]: mc }),
-      });
+      onOpenDetails(game);
     },
-    [onOpenDetails, mergeHltbUpdates, mergeMetacriticUpdates, scrollContainerRef]
+    [onOpenDetails, scrollContainerRef]
   );
 
   const handleOpenCardStorePage = useCallback(
@@ -720,6 +710,22 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
     },
     [handleQuickWishlist]
   );
+
+  useLayoutEffect(() => {
+    if (!detailsRef) return;
+    detailsRef.current = {
+      games: visibleDeals,
+      reveal: index => {
+        uiStateCache.hotDealsLastAppId = visibleDeals[index]?.appId ?? null;
+        setDisplayLimit(limit => Math.max(limit, Math.ceil((index + 1) / HOT_DEALS_RENDER_STEP) * HOT_DEALS_RENDER_STEP));
+      },
+      add: handleQuickWishlistAction,
+      ignore: handleQuickIgnore,
+      onHltbLoaded: (aid, hltb) => mergeHltbUpdates({ [String(aid)]: hltb }),
+      onMetacriticLoaded: (aid, mc) => mergeMetacriticUpdates({ [String(aid)]: mc }),
+    };
+    return () => { detailsRef.current = null; };
+  }, [detailsRef, visibleDeals, handleQuickWishlistAction, handleQuickIgnore, mergeHltbUpdates, mergeMetacriticUpdates]);
 
   const hasBufferedMore = visibleDeals.length > displayedDeals.length;
 

@@ -195,6 +195,15 @@ export interface DealMetrics {
   ratioToLow: number | null;
 }
 
+export interface DiscoverDetails {
+  games: WishlistGame[];
+  reveal: (index: number) => void;
+  add: (game: WishlistGame) => void;
+  ignore: (game: WishlistGame) => void;
+  onHltbLoaded: (appId: number, data: HltbData) => void;
+  onMetacriticLoaded: (appId: number, data: { score: number | null; url: string | null; loaded: boolean }) => void;
+}
+
 export interface GameDealsResponse {
   appId: number;
   itadId: string | null;

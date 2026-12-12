@@ -16,7 +16,7 @@ import {
   computeDealMetrics,
   bestBuyScore,
   countdown,
-  detailPrices,
+  detailPrices, detailOffers, rangePosition,
   computeLoadMoreScrollTop,
   countActiveModalFilters,
   countMatchingHotDeals,
@@ -1081,4 +1081,27 @@ test("Best Buys considers priority, reviews, Deck, urgency, family access and pr
     assert.ok(bestBuyScore(top, now) > bestBuyScore(other, now));
     assert.equal(filterAndSortWishlist([other, top], createResetFilters(), "best_buys", now)[0], top);
   }
+});
+
+test("details compares active regional offers and keeps Steam first on ties", () => {
+  const game = makeGame({ country: "US", priceCents: 1500 });
+  const steam = { shopName: "Steam", shopId: 61, currency: "USD", priceCents: 1000, regularCents: 2000, cut: 50 };
+  const store = { ...steam, shopId: 2, shopName: "Retailer", voucher: "SAVE", drm: ["Steam"], url: "javascript:bad" };
+  const { rows } = detailOffers(game, { itadConfigured: true, deals: [
+    store, steam, steam, { ...store, priceCents: 10, currency: "GBP" },
+    { ...store, priceCents: 20, expiry: new Date(100000).toISOString() },
+  ] }, 100);
+  assert.deepEqual(rows.map(r => [r.shop, r.price]), [["Steam", 1000], ["Retailer", 1000]]);
+  assert.equal(rows[1].voucher, "SAVE");
+  assert.equal(rows[1].platform, "Steam key");
+  assert.equal(rows[1].url, null);
+  assert.equal(detailOffers(game, null, 100).rows[0].price, 1500);
+});
+
+test("price marker handles new lows and missing or invalid ranges", () => {
+  assert.equal(rangePosition(500, 750, 1500), 25);
+  assert.equal(rangePosition(500, 450, 1500), 0);
+  assert.equal(rangePosition(500, 500, 500), null);
+  assert.equal(rangePosition(undefined, 500, 1000), null);
+  assert.equal(rangePosition(100, 500, null), null);
 });

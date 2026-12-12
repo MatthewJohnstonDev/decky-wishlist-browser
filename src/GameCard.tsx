@@ -75,7 +75,7 @@ interface ActionMenuProps {
   closeModal?: () => void;
 }
 
-function ActionMenu({ title, actions, closeModal }: ActionMenuProps) {
+export function ActionMenu({ title, actions, closeModal }: ActionMenuProps) {
   return (
     <ModalRoot closeModal={closeModal} onCancel={closeModal}>
       <DialogHeader>{title}</DialogHeader>
@@ -171,6 +171,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
         onClick={handleActivate}
         {...({
           "data-dcc-ignore": "true",
+          "data-dwb-appid": appId,
           ...(registerCardNav ? { navRef: handleNavRef } : {}),
         } as Record<string, unknown>)}
       >
