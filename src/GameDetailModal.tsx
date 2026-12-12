@@ -16,13 +16,16 @@ import {
   getControllerSupportLabel,
 } from "./DeckCompatIcon";
 import { ItadIcon } from "./ItadIcon";
+import { fetchHltb, fetchMetacritic } from "./metadata";
 import type { GameDealsResponse, HltbData, ItadPriceSummary, WishlistGame } from "./types";
 import { fetchAppFamilyCopyCount, openSteamStorePage, openWebUrl } from "./steamClient";
 import {
   computeDealMetrics,
+  formatHltbPill,
   formatPrice,
   formatReviewCount,
   getDeckCompatInfo,
+  getMetacriticColor,
   getReviewColor,
 } from "./utils";
 
@@ -122,6 +125,8 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
 }) => {
   const [dealsResp, setDealsResp] = useState<GameDealsResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [hltb, setHltb] = useState(game.hltb);
+  const [mcScore, setMcScore] = useState(game.metacriticScore);
   const [familyCopies, setFamilyCopies] = useState<number>(() => game.familyCopies ?? 0);
 
   useEffect(() => {
@@ -143,26 +148,41 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
 
   useEffect(() => {
     let cancelled = false;
+    setHltb(game.hltb);
+    setMcScore(game.metacriticScore);
+    if (!game.isComingSoon && game.name && (!game.hltb || game.hltb.stale)) {
+      void fetchHltb([game]).then((results) => {
+        const entry = results[game.appId];
+        if (cancelled || !entry) return;
+        setHltb(entry);
+        onHltbLoaded?.(game.appId, entry);
+      });
+    }
+    if (!game.isComingSoon && !game.metacriticLoaded) {
+      void fetchMetacritic([game]).then((results) => {
+        const entry = results[game.appId];
+        if (cancelled || !entry?.loaded) return;
+        setMcScore(entry.score);
+        onMetacriticLoaded?.(game.appId, entry);
+      });
+    }
+    return () => { cancelled = true; };
+  }, [game, onHltbLoaded, onMetacriticLoaded]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setDealsResp(null);
     setLoading(true);
-    call<[number, string, string], GameDealsResponse>(
+    call<[number, string, string, boolean], GameDealsResponse>(
       "get_game_deals",
       game.appId,
       country,
-      game.name
+      game.name,
+      false
     )
       .then((res) => {
         if (cancelled) return;
         setDealsResp(res);
-        if (res?.hltb && onHltbLoaded) {
-          onHltbLoaded(game.appId, res.hltb);
-        }
-        if (res?.metacriticLoaded && onMetacriticLoaded) {
-          onMetacriticLoaded(game.appId, {
-            score: res.metacriticScore ?? null,
-            url: res.metacriticUrl ?? null,
-            loaded: true,
-          });
-        }
       })
       .catch(() => {
         // Non-fatal; show existing overview data
@@ -177,6 +197,7 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
   }, [game.appId, game.name, country]);
 
   const deckInfo = getDeckCompatInfo(game.deckCategory);
+  const playtimes = formatHltbPill(hltb, "all") || formatHltbPill(hltb, "main");
   const dealMetrics = computeDealMetrics(game);
   const lowest = game.itad?.lowest ?? null;
   const itadUrl =
@@ -321,6 +342,11 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                   {game.reviewPercent}% ({formatReviewCount(game.reviewCount)})
                 </span>
               )}
+              {mcScore != null && (
+                <span style={{ color: getMetacriticColor(mcScore), fontWeight: 600 }}>
+                  Metacritic {mcScore}
+                </span>
+              )}
               {game.isComingSoon && (
                 <span
                   style={{
@@ -365,6 +391,11 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
             </div>
           )}
 
+          {playtimes && (
+            <div style={{ fontSize: "12px", color: "#b8e1fb", marginBottom: "8px" }}>
+              HowLongToBeat · {playtimes}
+            </div>
+          )}
           {game.shortDescription && (
             <div
               style={{

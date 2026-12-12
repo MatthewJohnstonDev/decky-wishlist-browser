@@ -220,6 +220,11 @@ class CacheStore:
                 )
             except sqlite3.OperationalError:
                 pass
+            for table in ("store_items", "itad_ids", "itad_reverse_ids", "itad_overview", "metacritic_cache"):
+                conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_time ON {table}(fetched_at)")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_hltb_schema_time ON hltb_cache(schema_version, fetched_at)"
+            )
             conn.commit()
             self._db_conn = conn
 
@@ -231,6 +236,37 @@ class CacheStore:
                 except Exception:
                     pass
                 self._db_conn = None
+
+    def prune_expired(self) -> None:
+        """Run at most once a day on startup. Keep ignored labels and stale HLTB fallbacks."""
+        if self.read_kv("last_prune", 24 * 3600) is not None:
+            return
+        now = time.time()
+        with self._db_lock:
+            db = self._db_conn
+            if db is None:
+                return
+            with db:
+                db.execute(
+                    "DELETE FROM store_items WHERE fetched_at < ? "
+                    "AND app_id NOT IN (SELECT app_id FROM ignored_apps)",
+                    (now - STORE_CACHE_TTL_SECONDS,),
+                )
+                for table, ttl in (
+                    ("itad_ids", ITAD_ID_CACHE_TTL_SECONDS),
+                    ("itad_reverse_ids", ITAD_ID_CACHE_TTL_SECONDS),
+                    ("itad_overview", ITAD_OVERVIEW_TTL_SECONDS),
+                    ("metacritic_cache", METACRITIC_CACHE_TTL_SECONDS),
+                ):
+                    db.execute(f"DELETE FROM {table} WHERE fetched_at < ?", (now - ttl,))
+                db.execute(
+                    "DELETE FROM hltb_cache WHERE schema_version != ? OR fetched_at < ?",
+                    (HLTB_SCHEMA_VERSION, now - 2 * HLTB_CACHE_TTL_SECONDS),
+                )
+                db.execute(
+                    "INSERT OR REPLACE INTO kv_cache(key, value, fetched_at) VALUES ('last_prune', '1', ?)",
+                    (now,),
+                )
 
     def preload_l1_sync(self) -> Optional[Tuple[str, Optional[str], float]]:
         """Warm L1 in-memory caches from SQLite on startup so first RPC avoids disk I/O.

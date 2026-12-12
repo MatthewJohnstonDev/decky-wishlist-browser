@@ -22,6 +22,7 @@ import {
   FaTimes,
 } from "react-icons/fa";
 import { FiltersModal } from "./FiltersModal";
+import { useCardMetadata, useMetadataUpdates } from "./metadata";
 import { GameCard } from "./GameCard";
 import { GameDetailModal } from "./GameDetailModal";
 import { HOT_DEALS_SORT_OPTIONS, HotDealsTab, type HotDealsSummary } from "./HotDealsTab";
@@ -73,8 +74,6 @@ import {
 } from "./utils";
 
 const PAGE_SIZE = 30;
-const HLTB_BATCH_SIZE = 15;
-const MC_BATCH_SIZE = 16;
 
 const DEFAULT_SETTINGS: WishlistSettings = {
   itadApiKey: "",
@@ -270,6 +269,7 @@ export const WishlistPage: React.FC = () => {
   const [games, setGames] = useState<WishlistGame[]>(() => uiStateCache.games);
   const [loading, setLoading] = useState(() => uiStateCache.games.length === 0);
   const [refreshing, setRefreshing] = useState(false);
+  const [metadataReady, setMetadataReady] = useState(false);
   const [country, setCountry] = useState(() => uiStateCache.country);
   const [itadConfigured, setItadConfigured] = useState(() => uiStateCache.itadConfigured);
   const [itadError, setItadError] = useState<string | null>(() => uiStateCache.itadError);
@@ -298,6 +298,8 @@ export const WishlistPage: React.FC = () => {
     loadedCount: uiStateCache.hotDealsItems.length,
     excludedCount: uiStateCache.hotDealsExcludedCount,
     mcLoadedCount: 0,
+    checkingPlaytimes: false,
+    checkingRatings: false,
     loading: uiStateCache.hotDealsItems.length === 0,
     needsItadKey: false,
   }));
@@ -320,8 +322,6 @@ export const WishlistPage: React.FC = () => {
   } | null>(null);
   const pendingRemoveFocusAppIdRef = useRef<number | null>(null);
   const removingAppIdsRef = useRef<Set<number>>(new Set());
-  const hltbInflightRef = useRef<Set<number>>(new Set());
-  const mcInflightRef = useRef<Set<number>>(new Set());
   const familyEnrichedAppIdsRef = useRef<Set<number>>(new Set());
   const loadGenRef = useRef(0);
   const [nowEpochSec, setNowEpochSec] = useState<number>(() => Date.now() / 1000);
@@ -335,8 +335,6 @@ export const WishlistPage: React.FC = () => {
       setLoading(true);
     }
     setStatusMessage(null);
-    hltbInflightRef.current.clear();
-    mcInflightRef.current.clear();
 
     // Fetch Steam Family library in parallel without blocking wishlist display
     fetchSteamFamilyLibrary(forceRefresh)
@@ -453,6 +451,7 @@ export const WishlistPage: React.FC = () => {
       if (gen === loadGenRef.current) {
         setLoading(false);
         setRefreshing(false);
+        setMetadataReady(true);
       }
     }
   }, []);
@@ -623,8 +622,10 @@ export const WishlistPage: React.FC = () => {
   );
 
   const filteredGames = useMemo(
-    () => filterAndSortWishlist(gamesWithFamily, filters, sortMode, nowEpochSec),
-    [gamesWithFamily, filters, sortMode, nowEpochSec]
+    () => activeTab === "wishlist"
+      ? filterAndSortWishlist(gamesWithFamily, filters, sortMode, nowEpochSec)
+      : [],
+    [activeTab, gamesWithFamily, filters, sortMode, nowEpochSec]
   );
 
   const visibleGames = useMemo(
@@ -783,152 +784,28 @@ export const WishlistPage: React.FC = () => {
     openSteamStorePage(game.appId);
   }, []);
 
-  const mergeHltbUpdates = useCallback((updates: Record<string, HltbData>) => {
-    setGames((prev) =>
-      prev.map((g) => {
-        const next = updates[String(g.appId)];
-        return next ? { ...g, hltb: next } : g;
-      })
-    );
-  }, []);
+  const { mergeHltbUpdates, mergeMetacriticUpdates } = useMetadataUpdates(setGames);
 
-  const mergeMetacriticUpdates = useCallback(
-    (updates: Record<string, { score: number | null; url: string | null; loaded: boolean }>) => {
-      setGames((prev) =>
-        prev.map((g) => {
-          const next = updates[String(g.appId)];
-          return next
-            ? {
-                ...g,
-                metacriticScore: next.score,
-                metacriticUrl: next.url,
-                metacriticLoaded: next.loaded,
-              }
-            : g;
-        })
-      );
-    },
-    []
-  );
-
-  const activeWishlistCards =
-    activeTab === "calendar" && calendarSubTab === "recent" ? recentGames : visibleGames;
-
-  // Polite background HLTB fetching for visible cards lacking HLTB data
-  useEffect(() => {
-    if (!settings.autoFetchHltb || settings.hltbDisplay === "off" || loading) {
-      return;
-    }
-
-    const candidates = activeWishlistCards
-      .filter(
-        (g) =>
-          g.appId > 0 &&
-          g.name &&
-          g.hltb === null &&
-          !g.isComingSoon &&
-          !hltbInflightRef.current.has(g.appId)
-      )
-      .slice(0, HLTB_BATCH_SIZE);
-
-    if (candidates.length === 0) return;
-
-    let cancelled = false;
-    const gen = loadGenRef.current;
-    for (const c of candidates) {
-      hltbInflightRef.current.add(c.appId);
-    }
-
-    const payload = candidates.map((c) => ({ appId: c.appId, name: c.name }));
-    call<[{ appId: number; name: string }[]], { results: Record<string, HltbData> }>(
-      "fetch_hltb_batch",
-      payload
-    )
-      .then((res) => {
-        if (cancelled || gen !== loadGenRef.current) return;
-        if (res && res.results && Object.keys(res.results).length > 0) {
-          mergeHltbUpdates(res.results);
-        }
-      })
-      .catch(() => {
-        // Ignore non-fatal background HLTB error
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [activeWishlistCards, settings.autoFetchHltb, settings.hltbDisplay, loading, mergeHltbUpdates]);
-
-  const mcTrackableReleasedGames = useMemo(
-    () => releasedGames.filter((g) => g.appId > 0),
-    [releasedGames]
-  );
+  const onWishlist = activeTab === "wishlist";
+  const onRecent = activeTab === "calendar" && calendarSubTab === "recent";
+  const scanHltb = onWishlist && (filters.lengthFilter !== "any" || sortMode === "hltb_asc");
+  const scanMc = onWishlist && (filters.minMetacritic > 0 || sortMode === "metacritic");
+  const { hltbRunning, mcRunning } = useCardMetadata({
+    generation: loadGenRef,
+    enabled: metadataReady && !loading && !refreshing && (onWishlist || onRecent),
+    visible: onRecent ? recentGames : visibleGames,
+    nextRow: filteredGames.slice(visibleLimit, visibleLimit + settings.cardsPerRow),
+    all: releasedGames,
+    autoHltb: settings.autoFetchHltb && (settings.hltbDisplay !== "off" || scanHltb),
+    scanHltb,
+    scanMc,
+    mergeHltb: mergeHltbUpdates,
+    mergeMc: mergeMetacriticUpdates,
+  });
   const mcLoadedReleasedCount = useMemo(
-    () => mcTrackableReleasedGames.filter((g) => g.metacriticLoaded).length,
-    [mcTrackableReleasedGames]
+    () => scanMc ? releasedGames.filter((g) => g.metacriticLoaded).length : 0,
+    [scanMc, releasedGames]
   );
-
-  // Polite background Metacritic fetching: visible games first, full list when MC filter/sort is active
-  useEffect(() => {
-    if (loading || games.length === 0) {
-      return;
-    }
-
-    const visibleCandidates = activeWishlistCards
-      .filter(
-        (g) =>
-          g.appId > 0 &&
-          !g.isComingSoon &&
-          !g.metacriticLoaded &&
-          !mcInflightRef.current.has(g.appId)
-      )
-      .map((g) => g.appId);
-
-    const needsFullScan = filters.minMetacritic > 0 || sortMode === "metacritic";
-    const fullScanCandidates = needsFullScan
-      ? mcTrackableReleasedGames
-          .filter((g) => !g.metacriticLoaded && !mcInflightRef.current.has(g.appId))
-          .map((g) => g.appId)
-      : [];
-
-    const batchIds = (visibleCandidates.length > 0 ? visibleCandidates : fullScanCandidates).slice(
-      0,
-      MC_BATCH_SIZE
-    );
-    if (batchIds.length === 0) return;
-
-    let cancelled = false;
-    const gen = loadGenRef.current;
-    for (const id of batchIds) {
-      mcInflightRef.current.add(id);
-    }
-
-    call<
-      [number[]],
-      { results: Record<string, { score: number | null; url: string | null; loaded: boolean }> }
-    >("fetch_metacritic_batch", batchIds)
-      .then((res) => {
-        if (cancelled || gen !== loadGenRef.current) return;
-        if (res && res.results && Object.keys(res.results).length > 0) {
-          mergeMetacriticUpdates(res.results);
-        }
-      })
-      .catch(() => {
-        // Ignore non-fatal background Metacritic error
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    activeWishlistCards,
-    mcTrackableReleasedGames,
-    games.length,
-    filters.minMetacritic,
-    sortMode,
-    loading,
-    mergeMetacriticUpdates,
-  ]);
 
   const handleOpenSearch = () => {
     if (activeTab === "hot_deals") {
@@ -1291,8 +1168,8 @@ export const WishlistPage: React.FC = () => {
                   ? ` · ${hotDealsSummary.excludedCount} hidden`
                   : ""}
                 {` · ${country}`}
-                {hotDealsFilters.minMetacritic > 0 &&
-                hotDealsSummary.mcLoadedCount < hotDealsSummary.loadedCount
+                {hotDealsSummary.checkingPlaytimes ? " · Checking playtimes" : ""}
+                {hotDealsSummary.checkingRatings
                   ? ` · Scanning MC ${hotDealsSummary.mcLoadedCount}/${hotDealsSummary.loadedCount}`
                   : ""}
               </span>
@@ -1312,9 +1189,9 @@ export const WishlistPage: React.FC = () => {
                 {itadConfigured ? ` · ${summary.historicalLowCount} at all-time low` : ""}
                 {summary.inFamilyCount > 0 ? ` · ${summary.inFamilyCount} in family` : ""}
                 {` · ${country}`}
-                {(filters.minMetacritic > 0 || sortMode === "metacritic") &&
-                mcLoadedReleasedCount < mcTrackableReleasedGames.length
-                  ? ` · Scanning MC ${mcLoadedReleasedCount}/${mcTrackableReleasedGames.length}`
+                {scanHltb && hltbRunning ? " · Checking playtimes" : ""}
+                {scanMc && mcRunning
+                  ? ` · Scanning MC ${mcLoadedReleasedCount}/${releasedGames.length}`
                   : ""}
               </span>
             )
@@ -1731,7 +1608,9 @@ export const WishlistPage: React.FC = () => {
           ) : (
             <>
               <div style={{ fontSize: "16px", fontWeight: 700, marginBottom: "8px" }}>
-                No games match the current filters
+                {(scanHltb && hltbRunning) || (scanMc && mcRunning)
+                  ? "Checking games against your filters..."
+                  : "No games match the current filters"}
               </div>
               <div style={{ fontSize: "13px", color: "#8f98a0", marginBottom: "16px" }}>
                 {releasedGames.length} released games are on your wishlist

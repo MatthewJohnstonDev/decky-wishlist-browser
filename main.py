@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import json
+import sqlite3
 import sys
 import threading
 import time
@@ -117,6 +118,7 @@ from py_modules.steam import (  # noqa: E402
     to_int,
     validate_settings,
 )
+from py_modules.workers import ServicePool  # noqa: E402
 
 # Backward-compatible aliases for callers/tests importing internals from main
 _to_int = to_int
@@ -138,6 +140,9 @@ class Plugin:
         self._io_pool = concurrent.futures.ThreadPoolExecutor(
             max_workers=12, thread_name_prefix="dwb-io"
         )
+        self._store_pool = ServicePool(self._io_pool, STORE_BROWSE_WORKERS)
+        self._itad_pool = ServicePool(self._io_pool, ITAD_CHUNK_WORKERS)
+        self._mc_pool = ServicePool(self._io_pool, MC_BATCH_WORKERS)
         self._steam_rate_limit_state: List[float] = [0.0]
         self._inflight_wishlist: Dict[Tuple[Any, ...], asyncio.Task[Dict[str, Any]]] = {}
         self._last_error: Optional[str] = None
@@ -151,7 +156,7 @@ class Plugin:
         self._cache = CacheStore(self.db_path)
         self._hltb = HltbClient(
             cache=self._cache,
-            io_pool=self._io_pool,
+            io_pool=ServicePool(self._io_pool, HLTB_BATCH_WORKERS),
             http_get_text=self._http_get_text,
             http_post_json=self._http_post_json,
         )
@@ -212,6 +217,10 @@ class Plugin:
             self._save_settings_to_disk()
 
     def _preload_l1_cache_sync(self) -> None:
+        try:
+            self._cache.prune_expired()
+        except sqlite3.Error as exc:
+            decky.logger.warning(f"Cache maintenance skipped: {exc}")
         hltb_cfg = self._cache.preload_l1_sync()
         if hltb_cfg is not None:
             self._hltb.set_preloaded_config(hltb_cfg)
@@ -303,7 +312,7 @@ class Plugin:
         return lookup_steam_ids_from_itad_sync(
             itad_ids,
             cache=self._cache,
-            io_pool=self._io_pool,
+            io_pool=self._itad_pool,
             http_post_json=self._http_post_json,
         )
 
@@ -315,7 +324,7 @@ class Plugin:
             country,
             force_refresh,
             cache=self._cache,
-            io_pool=self._io_pool,
+            io_pool=self._store_pool,
             http_get_json=self._http_get_json,
         )
 
@@ -336,7 +345,7 @@ class Plugin:
             shops,
             drm_filter,
             cache=self._cache,
-            io_pool=self._io_pool,
+            io_pool=self._itad_pool,
             http_post_json=self._http_post_json,
         )
 
@@ -577,7 +586,9 @@ class Plugin:
 
             hltb_entry: Optional[Dict[str, Any]] = None
             if aid in hltb_cached:
-                hltb_entry, _ = hltb_cached[aid]
+                hltb_entry, fresh = hltb_cached[aid]
+                if not fresh:
+                    hltb_entry = {**hltb_entry, "stale": True}
                 if hltb_entry.get("status") == "ok":
                     hltb_cached_count += 1
 
@@ -632,14 +643,14 @@ class Plugin:
             fetch_metacritic_batch_sync,
             app_ids,
             cache=self._cache,
-            io_pool=self._io_pool,
+            io_pool=self._mc_pool,
             http_get_json=self._http_get_json,
             rate_limit_state=self._steam_rate_limit_state,
         )
         return {"results": results}
 
     async def get_game_deals(
-        self, app_id: int, country: str = "US", game_name: str = ""
+        self, app_id: int, country: str = "US", game_name: str = "", include_metadata: bool = True
     ) -> Dict[str, Any]:
         aid = to_int(app_id, 0) or 0
         with self._settings_lock:
@@ -661,15 +672,15 @@ class Plugin:
             drm_filter,
             cache_scope,
             cache=self._cache,
-            io_pool=self._io_pool,
+            io_pool=self._itad_pool,
             http_post_json=self._http_post_json,
         )
         hltb_task = (
             self.fetch_hltb_batch([{"appId": aid, "name": game_name}])
-            if (aid > 0 and game_name)
+            if (include_metadata and aid > 0 and game_name)
             else None
         )
-        mc_task = self.fetch_metacritic_batch([aid]) if aid > 0 else None
+        mc_task = self.fetch_metacritic_batch([aid]) if include_metadata and aid > 0 else None
 
         async def _empty_res() -> Dict[str, Any]:
             return {"results": {}}
@@ -775,7 +786,9 @@ class Plugin:
                 f"?key={urllib.parse.quote(itad_key)}"
             )
             try:
-                raw_resp = await asyncio.to_thread(self._http_post_json, url, req_payload)
+                raw_resp = await asyncio.to_thread(
+                    self._itad_pool.run, self._http_post_json, url, req_payload
+                )
                 parsed_deals = parse_itad_deals_response(raw_resp)
                 with self._cache._mem_lock:
                     self._cache.itad_hot_deals_cache[cache_key] = (parsed_deals, now)
@@ -947,7 +960,9 @@ class Plugin:
 
             hltb_entry: Optional[Dict[str, Any]] = None
             if aid in hltb_cached:
-                hltb_entry, _ = hltb_cached[aid]
+                hltb_entry, fresh = hltb_cached[aid]
+                if not fresh:
+                    hltb_entry = {**hltb_entry, "stale": True}
 
             mc_entry = mc_cached.get(aid)
             combined.append(
@@ -1012,7 +1027,7 @@ class Plugin:
                     missing_ids,
                     effective_country,
                     cache=self._cache,
-                    io_pool=self._io_pool,
+                    io_pool=self._store_pool,
                     http_get_json=self._http_get_json,
                 )
                 for aid, store in fetched.items():
@@ -1037,6 +1052,7 @@ class Plugin:
     async def get_itad_shops(self, country: str = "US") -> List[Dict[str, Any]]:
         effective_country = normalize_country(country, fallback="US")
         return await asyncio.to_thread(
+            self._itad_pool.run,
             fetch_itad_shops_sync,
             effective_country,
             cache=self._cache,
@@ -1051,6 +1067,7 @@ class Plugin:
         if not key_to_test:
             return {"ok": False, "message": "Enter an IsThereAnyDeal API key first."}
         return await asyncio.to_thread(
+            self._itad_pool.run,
             test_itad_key_sync,
             key_to_test,
             http_post_json=self._http_post_json,

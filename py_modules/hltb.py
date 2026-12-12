@@ -13,6 +13,7 @@ import decky
 
 from py_modules.cache import CacheStore, HLTB_CONFIG_TTL_SECONDS, HLTB_TOKEN_TTL_SECONDS
 from py_modules.steam import RATE_LIMIT_COOLDOWN_SECONDS, to_float, to_int
+from py_modules.workers import ServicePool
 
 HLTB_BATCH_WORKERS = 4
 
@@ -127,7 +128,7 @@ class HltbClient:
     def __init__(
         self,
         cache: CacheStore,
-        io_pool: concurrent.futures.ThreadPoolExecutor,
+        io_pool: ServicePool,
         http_get_text: Callable[..., str],
         http_post_json: Callable[..., Any],
     ) -> None:
@@ -198,30 +199,35 @@ class HltbClient:
                     except Exception:
                         return ""
 
-                for wave_start in range(0, len(prioritized), 5):
-                    wave = prioritized[wave_start : wave_start + 5]
-                    futures = [self._io_pool.submit(_fetch_chunk, c) for c in wave]
-                    for fut in futures:
-                        js = fut.result()
-                        if not js:
-                            continue
-                        init_match = HLTB_INIT_RE.search(js)
-                        if init_match:
-                            discovered_init = init_match.group(1)
+                # A 403/404 can require rediscovery inside a search worker. Never
+                # queue discovery behind the searches that are waiting for it.
+                with concurrent.futures.ThreadPoolExecutor(
+                    max_workers=HLTB_BATCH_WORKERS, thread_name_prefix="dwb-discovery"
+                ) as discovery:
+                    for wave_start in range(0, len(prioritized), HLTB_BATCH_WORKERS):
+                        wave = prioritized[wave_start : wave_start + HLTB_BATCH_WORKERS]
+                        futures = [discovery.submit(_fetch_chunk, c) for c in wave]
+                        for fut in futures:
+                            js = fut.result()
+                            if not js:
+                                continue
+                            init_match = HLTB_INIT_RE.search(js)
+                            if init_match:
+                                discovered_init = init_match.group(1)
 
-                        api_match = HLTB_API_RE.search(js)
-                        if api_match:
-                            candidate = api_match.group(1).rstrip("/")
-                            if not candidate.endswith("/init"):
-                                discovered_search = candidate
+                            api_match = HLTB_API_RE.search(js)
+                            if api_match:
+                                candidate = api_match.group(1).rstrip("/")
+                                if not candidate.endswith("/init"):
+                                    discovered_search = candidate
 
-                        if discovered_search is None and discovered_init is not None:
-                            discovered_search = discovered_init[: -len("/init")]
+                            if discovered_search is None and discovered_init is not None:
+                                discovered_search = discovered_init[: -len("/init")]
 
+                            if discovered_search is not None and discovered_init is not None:
+                                break
                         if discovered_search is not None and discovered_init is not None:
                             break
-                    if discovered_search is not None and discovered_init is not None:
-                        break
             except Exception as exc:
                 decky.logger.info(f"HLTB config discovery fallback to default: {exc}")
 
@@ -342,6 +348,7 @@ class HltbClient:
                 best = select_best_hltb_match((res or {}).get("data"), app_id, game_name)
                 return parse_hltb_entry(best)
             except urllib.error.HTTPError as exc:
+                exc.close()
                 if exc.code in (403, 404) and attempt == 0:
                     self._config = None
                     self._token = None
@@ -395,11 +402,13 @@ class HltbClient:
             cached = cached_map.get(aid)
             try:
                 parsed = run_query(aid, name)
+                if parsed.get("status") == "error" and cached is not None:
+                    return aid, name, {**cached[0], "stale": True}, False
                 return aid, name, parsed, True
             except Exception as exc:
                 decky.logger.info(f"HLTB lookup failed for '{name}': {exc}")
                 if cached is not None:
-                    return aid, name, cached[0], False
+                    return aid, name, {**cached[0], "stale": True}, False
                 err_entry = {
                     "status": "error",
                     "gameName": None,
@@ -412,26 +421,15 @@ class HltbClient:
                 return aid, name, err_entry, True
 
         to_write: List[Tuple[int, str, Dict[str, Any]]] = []
-        if len(to_fetch) == 1:
-            aid, name, entry, should_write = _worker(to_fetch[0][0], to_fetch[0][1])
+        # Initialise once, before a cold batch can occupy the search workers.
+        if len(to_fetch) > 1 and time.time() >= self._rate_limit_until:
+            self.discover_config_sync()
+        futures = [self._io_pool.submit(_worker, aid, name) for aid, name in to_fetch]
+        for fut in futures:
+            aid, name, entry, should_write = fut.result()
             out[str(aid)] = entry
             if should_write:
                 to_write.append((aid, name, entry))
-        else:
-            sem = threading.Semaphore(HLTB_BATCH_WORKERS)
-
-            def _bounded_worker(aid: int, name: str) -> Tuple[int, str, Dict[str, Any], bool]:
-                with sem:
-                    return _worker(aid, name)
-
-            futures = [
-                self._io_pool.submit(_bounded_worker, aid, name) for aid, name in to_fetch
-            ]
-            for fut in futures:
-                aid, name, entry, should_write = fut.result()
-                out[str(aid)] = entry
-                if should_write:
-                    to_write.append((aid, name, entry))
 
         if to_write:
             self._cache.write_hltb_batch(to_write)

@@ -7,6 +7,7 @@ import {
   showModal,
   Spinner,
 } from "@decky/ui";
+import { useBatchQueue, useCardMetadata, useMetadataUpdates } from "./metadata";
 import { GameCard } from "./GameCard";
 import { IgnoreReasonModal } from "./IgnoreReasonModal";
 import {
@@ -39,8 +40,6 @@ import {
 
 const HOT_DEALS_PAGE_LIMIT = 100;
 const HOT_DEALS_RENDER_STEP = 30;
-const HLTB_BATCH_SIZE = 15;
-const MC_BATCH_SIZE = 16;
 const INTEREST_BATCH_SIZE = 12;
 
 export const HOT_DEALS_SORT_OPTIONS: { data: HotDealsSortMode; label: string }[] = [
@@ -54,6 +53,8 @@ export interface HotDealsSummary {
   loadedCount: number;
   excludedCount: number;
   mcLoadedCount: number;
+  checkingPlaytimes: boolean;
+  checkingRatings: boolean;
   loading: boolean;
   needsItadKey: boolean;
 }
@@ -130,11 +131,13 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
     savedScrollTop: number;
   } | null>(null);
   const pendingFocusAppIdRef = useRef<number | null>(null);
-  const hltbInflightRef = useRef<Set<number>>(new Set());
-  const mcInflightRef = useRef<Set<number>>(new Set());
-  const interestCheckedRef = useRef<Set<number>>(new Set());
+  const datasetRef = useRef(0);
   const fetchGenRef = useRef(0);
   const prevRefreshNonceRef = useRef(refreshNonce);
+
+  useEffect(() => () => {
+    fetchGenRef.current += 1;
+  }, []);
 
   const wishlistIdSet = useMemo(() => new Set(wishlistAppIds), [wishlistAppIds]);
   const familyAppIds = useMemo(
@@ -165,37 +168,13 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
     ]
   );
 
-  const mergeHltbUpdates = useCallback((updates: Record<string, HltbData>) => {
-    setItems((prev) => {
-      const next = prev.map((g) => {
-        const hit = updates[String(g.appId)];
-        return hit ? { ...g, hltb: hit } : g;
-      });
-      uiStateCache.hotDealsItems = next;
-      return next;
-    });
-  }, []);
+  const { mergeHltbUpdates, mergeMetacriticUpdates } = useMetadataUpdates(setItems);
 
-  const mergeMetacriticUpdates = useCallback(
-    (updates: Record<string, { score: number | null; url: string | null; loaded: boolean }>) => {
-      setItems((prev) => {
-        const next = prev.map((g) => {
-          const hit = updates[String(g.appId)];
-          return hit
-            ? {
-                ...g,
-                metacriticScore: hit.score,
-                metacriticUrl: hit.url,
-                metacriticLoaded: hit.loaded,
-              }
-            : g;
-        });
-        uiStateCache.hotDealsItems = next;
-        return next;
-      });
-    },
-    []
-  );
+  useEffect(() => {
+    if (uiStateCache.hotDealsRequestKey === requestKey && !loading) {
+      uiStateCache.hotDealsItems = items;
+    }
+  }, [items, requestKey, loading]);
 
   const fetchDealsPage = useCallback(
     async (opts: { offset: number; append: boolean; forceRefresh: boolean }) => {
@@ -206,9 +185,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
         setLoading(true);
         setStatusMessage(null);
         setNeedsItadKey(false);
-        hltbInflightRef.current.clear();
-        mcInflightRef.current.clear();
-        interestCheckedRef.current.clear();
+        datasetRef.current += 1;
       }
 
       try {
@@ -380,6 +357,54 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
     [displayedDeals, cardsPerRow]
   );
 
+  // Check every displayed card even when a batch excludes nothing. Pagination
+  // extends this dataset, whereas a sort change or full refresh replaces it.
+  useBatchQueue(
+    datasetRef, loading ? [] : displayedDeals, [], INTEREST_BATCH_SIZE,
+    () => true,
+    (batch) => Promise.all(batch.map(async ({ appId }) => ({
+      appId,
+      state: await fetchSteamUserGameInterestState(appId).catch(() => null),
+    }))),
+    (results) => {
+      const excluded = new Set<number>();
+      for (const { appId, state } of results) {
+        if (!state || !items.some((g) => g.appId === appId)) continue;
+        const familyCopy = (familyLibrary.copiesByAppId[appId] ?? 0) > 0;
+        if (state.owned || state.wishlist || state.ignored ||
+            (state.temporarilyOwned && !(includeFamilyGames && familyCopy))) {
+          excluded.add(appId);
+        }
+      }
+      if (!excluded.size) return;
+      setItems((prev) => {
+        const next = prev.filter((g) => !excluded.has(g.appId));
+        uiStateCache.hotDealsItems = next;
+        return next;
+      });
+      setExcludedCount((prev) => {
+        const next = prev + excluded.size;
+        uiStateCache.hotDealsExcludedCount = next;
+        return next;
+      });
+    }
+  );
+
+  const { hltbRunning, mcRunning } = useCardMetadata({
+    generation: datasetRef,
+    enabled: !loading,
+    visible: displayedDeals,
+    nextRow: visibleDeals.slice(displayLimit, displayLimit + cardsPerRow),
+    all: unexcludedItems,
+    autoHltb: settings.autoFetchHltb && (hltbDisplay !== "off" || filters.lengthFilter !== "any"),
+    scanHltb: filters.lengthFilter !== "any",
+    scanMc: filters.minMetacritic > 0,
+    mergeHltb: mergeHltbUpdates,
+    mergeMc: mergeMetacriticUpdates,
+  });
+  const checkingPlaytimes = hltbRunning && filters.lengthFilter !== "any";
+  const checkingRatings = mcRunning && filters.minMetacritic > 0;
+
   const mcLoadedCount = useMemo(
     () => unexcludedItems.filter((g) => g.metacriticLoaded).length,
     [unexcludedItems]
@@ -397,6 +422,8 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
       loadedCount: unexcludedItems.length,
       excludedCount,
       mcLoadedCount,
+      checkingPlaytimes,
+      checkingRatings,
       loading,
       needsItadKey,
     });
@@ -406,6 +433,8 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
     unexcludedItems.length,
     excludedCount,
     mcLoadedCount,
+    checkingPlaytimes,
+    checkingRatings,
     loading,
     needsItadKey,
   ]);
@@ -456,170 +485,6 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
       window.clearTimeout(timer);
     };
   }, [loading, visibleDeals.length, scrollContainerRef]);
-
-  // Verify authoritative Steam owned / wishlisted / ignored status via Steam CM
-  // (`Store.GetUserGameInterestState#1`) to catch Steam-ignored games even when
-  // dynamicStore hasn't hydrated yet.
-  useEffect(() => {
-    if (loading || displayedDeals.length === 0) return;
-
-    const batch = displayedDeals
-      .filter((g) => g.appId > 0 && !interestCheckedRef.current.has(g.appId))
-      .slice(0, INTEREST_BATCH_SIZE);
-    if (batch.length === 0) return;
-
-    let cancelled = false;
-    const gen = fetchGenRef.current;
-    for (const g of batch) {
-      interestCheckedRef.current.add(g.appId);
-    }
-
-    Promise.all(
-      batch.map(async (g) => ({
-        appId: g.appId,
-        state: await fetchSteamUserGameInterestState(g.appId),
-      }))
-    )
-      .then((results) => {
-        if (cancelled || gen !== fetchGenRef.current) return;
-        const newlyExcluded = new Set<number>();
-        for (const { appId, state } of results) {
-          if (!state) continue;
-          const isFamilyCopy = (familyLibrary.copiesByAppId[appId] ?? 0) > 0;
-          const excludeTempOwned = !includeFamilyGames || !isFamilyCopy;
-          if (
-            state.owned ||
-            state.wishlist ||
-            state.ignored ||
-            (excludeTempOwned && state.temporarilyOwned)
-          ) {
-            newlyExcluded.add(appId);
-          }
-        }
-        if (newlyExcluded.size > 0) {
-          setItems((prev) => {
-            const next = prev.filter((g) => !newlyExcluded.has(g.appId));
-            uiStateCache.hotDealsItems = next;
-            return next;
-          });
-          setExcludedCount((prev) => {
-            const next = prev + newlyExcluded.size;
-            uiStateCache.hotDealsExcludedCount = next;
-            return next;
-          });
-        }
-      })
-      .catch(() => {
-        // Non-fatal interest state check error
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [displayedDeals, loading, includeFamilyGames, familyLibrary.copiesByAppId]);
-
-  // Polite background Metacritic fetching: visible cards first, full loaded list when MC filter is active.
-  useEffect(() => {
-    if (loading || unexcludedItems.length === 0) return;
-
-    const visibleCandidates = displayedDeals
-      .filter(
-        (g) =>
-          g.appId > 0 &&
-          !g.isComingSoon &&
-          !g.metacriticLoaded &&
-          !mcInflightRef.current.has(g.appId)
-      )
-      .map((g) => g.appId);
-
-    const fullScanCandidates =
-      filters.minMetacritic > 0
-        ? unexcludedItems
-            .filter(
-              (g) =>
-                g.appId > 0 &&
-                !g.isComingSoon &&
-                !g.metacriticLoaded &&
-                !mcInflightRef.current.has(g.appId)
-            )
-            .map((g) => g.appId)
-        : [];
-
-    const batchIds = (visibleCandidates.length > 0 ? visibleCandidates : fullScanCandidates).slice(
-      0,
-      MC_BATCH_SIZE
-    );
-    if (batchIds.length === 0) return;
-
-    let cancelled = false;
-    const gen = fetchGenRef.current;
-    for (const id of batchIds) {
-      mcInflightRef.current.add(id);
-    }
-
-    call<
-      [number[]],
-      { results: Record<string, { score: number | null; url: string | null; loaded: boolean }> }
-    >("fetch_metacritic_batch", batchIds)
-      .then((res) => {
-        if (cancelled || gen !== fetchGenRef.current) return;
-        if (res && res.results && Object.keys(res.results).length > 0) {
-          mergeMetacriticUpdates(res.results);
-        }
-      })
-      .catch(() => {
-        // Non-fatal background Metacritic error
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [displayedDeals, unexcludedItems, filters.minMetacritic, loading, mergeMetacriticUpdates]);
-
-  // Polite background HLTB fetching for visible Hot Deals cards
-  useEffect(() => {
-    if (!settings.autoFetchHltb || hltbDisplay === "off" || loading || displayedDeals.length === 0) {
-      return;
-    }
-
-    const candidates = displayedDeals
-      .filter(
-        (g) =>
-          g.appId > 0 &&
-          g.name &&
-          g.hltb === null &&
-          !g.isComingSoon &&
-          !hltbInflightRef.current.has(g.appId)
-      )
-      .slice(0, HLTB_BATCH_SIZE);
-
-    if (candidates.length === 0) return;
-
-    let cancelled = false;
-    const gen = fetchGenRef.current;
-    for (const c of candidates) {
-      hltbInflightRef.current.add(c.appId);
-    }
-
-    const payload = candidates.map((c) => ({ appId: c.appId, name: c.name }));
-    call<[{ appId: number; name: string }[]], { results: Record<string, HltbData> }>(
-      "fetch_hltb_batch",
-      payload
-    )
-      .then((res) => {
-        if (cancelled || gen !== fetchGenRef.current) return;
-        if (res && res.results && Object.keys(res.results).length > 0) {
-          mergeHltbUpdates(res.results);
-        }
-      })
-      .catch(() => {
-        // Non-fatal background HLTB error
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [displayedDeals, settings.autoFetchHltb, hltbDisplay, loading, mergeHltbUpdates]);
 
   // Keep focus on the next remaining card after quick-wishlisting or quick-ignoring a card.
   useLayoutEffect(() => {
@@ -930,7 +795,9 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
           }}
         >
           <div style={{ fontSize: "16px", fontWeight: 700, marginBottom: "8px", color: "#ffffff" }}>
-            No deals match the current filters
+            {checkingPlaytimes || checkingRatings
+              ? "Checking deals against your filters..."
+              : "No deals match the current filters"}
           </div>
           <div style={{ fontSize: "13px", color: "#8f98a0", marginBottom: "16px" }}>
             {unexcludedItems.length} games loaded (owned, ignored, wishlisted, and DLC are

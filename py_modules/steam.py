@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-import concurrent.futures
 import html
 import json
 import re
-import threading
 import time
 import urllib.error
 import urllib.parse
@@ -13,6 +11,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import decky
 
 from py_modules.cache import CacheStore, WISHLIST_MEM_TTL_SECONDS
+from py_modules.workers import ServicePool
 
 RATE_LIMIT_COOLDOWN_SECONDS = 120
 STORE_BROWSE_WORKERS = 6
@@ -533,7 +532,7 @@ def fetch_store_browse_batch_sync(
     country: str,
     *,
     cache: CacheStore,
-    io_pool: concurrent.futures.ThreadPoolExecutor,
+    io_pool: ServicePool,
     http_get_json: Callable[[str], Any],
 ) -> Dict[int, Dict[str, Any]]:
     if not app_ids:
@@ -541,25 +540,15 @@ def fetch_store_browse_batch_sync(
     chunks = [app_ids[idx : idx + 50] for idx in range(0, len(app_ids), 50)]
     all_parsed: List[Dict[str, Any]] = []
 
-    if len(chunks) == 1:
-        all_parsed = fetch_store_browse_chunk_sync(
-            chunks[0], country, http_get_json=http_get_json
-        )
-    else:
-        futures = [
-            io_pool.submit(
-                fetch_store_browse_chunk_sync,
-                chunk,
-                country,
-                http_get_json=http_get_json,
-            )
-            for chunk in chunks
-        ]
-        for fut in futures:
-            try:
-                all_parsed.extend(fut.result())
-            except Exception as exc:
-                decky.logger.warning(f"IStoreBrowseService worker failed: {exc}")
+    futures = [
+        io_pool.submit(fetch_store_browse_chunk_sync, chunk, country, http_get_json=http_get_json)
+        for chunk in chunks
+    ]
+    for fut in futures:
+        try:
+            all_parsed.extend(fut.result())
+        except Exception as exc:
+            decky.logger.warning(f"IStoreBrowseService worker failed: {exc}")
 
     if all_parsed:
         cache.write_store(all_parsed, country)
@@ -573,7 +562,7 @@ def resolve_store_for_ids_sync(
     force_refresh: bool,
     *,
     cache: CacheStore,
-    io_pool: concurrent.futures.ThreadPoolExecutor,
+    io_pool: ServicePool,
     http_get_json: Callable[[str], Any],
 ) -> Dict[int, Dict[str, Any]]:
     if not app_ids:
@@ -630,7 +619,7 @@ def fetch_metacritic_batch_sync(
     app_ids: List[int],
     *,
     cache: CacheStore,
-    io_pool: concurrent.futures.ThreadPoolExecutor,
+    io_pool: ServicePool,
     http_get_json: Callable[[str], Any],
     rate_limit_state: List[float],
 ) -> Dict[str, Dict[str, Any]]:
@@ -658,37 +647,18 @@ def fetch_metacritic_batch_sync(
         return out
 
     to_write: List[Tuple[int, Optional[int], Optional[str]]] = []
-    if len(to_fetch) == 1:
-        parsed, should_write = fetch_metacritic_sync(
-            to_fetch[0],
-            cache=cache,
-            http_get_json=http_get_json,
-            rate_limit_state=rate_limit_state,
-            write_cache=False,
+    futures = [
+        io_pool.submit(
+            fetch_metacritic_sync, aid, cache=cache, http_get_json=http_get_json,
+            rate_limit_state=rate_limit_state, write_cache=False,
         )
-        out[str(to_fetch[0])] = parsed
+        for aid in to_fetch
+    ]
+    for aid, future in zip(to_fetch, futures):
+        parsed, should_write = future.result()
+        out[str(aid)] = parsed
         if should_write:
-            to_write.append((to_fetch[0], parsed["score"], parsed["url"]))
-    else:
-        sem = threading.Semaphore(MC_BATCH_WORKERS)
-
-        def _bounded_mc(aid: int) -> Tuple[int, Dict[str, Any], bool]:
-            with sem:
-                parsed, should_write = fetch_metacritic_sync(
-                    aid,
-                    cache=cache,
-                    http_get_json=http_get_json,
-                    rate_limit_state=rate_limit_state,
-                    write_cache=False,
-                )
-                return aid, parsed, should_write
-
-        futures = [io_pool.submit(_bounded_mc, aid) for aid in to_fetch]
-        for fut in futures:
-            aid, parsed, should_write = fut.result()
-            out[str(aid)] = parsed
-            if should_write:
-                to_write.append((aid, parsed["score"], parsed["url"]))
+            to_write.append((aid, parsed["score"], parsed["url"]))
 
     if to_write:
         cache.write_metacritic_batch(to_write)

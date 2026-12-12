@@ -21,11 +21,13 @@ Browse your Steam Wishlist, discover new PC game deals, and track upcoming relea
 - **HowLongToBeat Integration**: Automatically fetches and caches Main Story, Main + Extras, and Completionist playtimes in SQLite.
 - **IsThereAnyDeal Integration**: With an optional free ITAD API key, unlocks the **Discover** tab plus all-time historical lows, a **visual Price-Range Bar** (**All-Time Low → Now → Regular**), bundle counts, and live store-by-store offers — with configurable **ITAD Storefronts** and **Key / DRM Platform** filtering (`Steam Keys Only`, `Steam & GOG / DRM-Free`, or `All`) inside QAM **Settings**.
 - **Zero-Typing ITAD Key Setup**: Enter your ITAD API key via on-screen keyboard, scan a **QR code from your phone/PC** on the same Wi-Fi (backed by a temporary auto-expiring LAN setup server), or **import from a `.txt` file** on your Steam Deck.
-- **v1.12 Performance Architecture**:
+- **Performance**:
   - **Persistent HTTP/HTTPS Keep-Alive Pooling** with transparent `gzip`/`deflate` decompression and automatic stale-socket retry.
-  - **Parallel Chunked Fetchers** across Steam StoreBrowse, ITAD lookups/overviews, HLTB, and Metacritic batches, overlapping Store + ITAD lookups with the wishlist fetch.
-  - **Two-Tier Cache (SQLite + Bounded L1 RAM)** preloaded on plugin startup, plus in-flight request coalescing and QAM background pre-warming.
-  - **Memoized Card Rendering** (`React.memo` `GameCard` + precomputed deal metrics) for smooth 60 FPS D-pad scrolling across large wishlists.
+  - **Background lookups** prioritise the active tab and can prefetch one more row while the browser is idle. Steam, ITAD, HLTB and Metacritic each have concurrency limits. Wishlist and detail lookups skip ITAD requests when no key is configured.
+  - **Filters and sorting** check the rest of the loaded list when they need missing playtimes or Metacritic scores. Turn off Auto-Fetch HLTB Times to limit automatic playtime checks to cached data.
+  - **Game details** show cached data immediately. Prices, playtimes and ratings update independently and share pending lookups with the cards.
+  - **Indexed SQLite and bounded memory caches** warm up on startup. Startup maintenance runs at most once a day and keeps ignored-game labels and recent expired HLTB results for offline use.
+  - **Memoized game cards** reuse unchanged data as other games receive updates.
 
 ## Installation
 1. Download the plugin archive (`decky-wishlist-browser.zip`) from the **[Releases](https://github.com/MatthewJohnstonDev/decky-wishlist-browser/releases)** page (under **Assets**, not "Source code (zip)").

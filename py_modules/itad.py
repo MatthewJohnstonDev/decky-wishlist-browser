@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import concurrent.futures
 import threading
 import time
 import urllib.error
@@ -21,6 +20,7 @@ from py_modules.steam import (
     to_float,
     to_int,
 )
+from py_modules.workers import ServicePool
 
 ITAD_CHUNK_WORKERS = 4
 
@@ -330,7 +330,7 @@ def lookup_itad_ids_sync(
     app_ids: List[int],
     *,
     cache: CacheStore,
-    io_pool: concurrent.futures.ThreadPoolExecutor,
+    io_pool: ServicePool,
     http_post_json: Callable[[str, Any], Any],
 ) -> Dict[int, Optional[str]]:
     if not app_ids:
@@ -343,20 +343,17 @@ def lookup_itad_ids_sync(
 
     chunks = [missing[idx : idx + 200] for idx in range(0, len(missing), 200)]
     fetched_all: Dict[int, Optional[str]] = {}
-    if len(chunks) == 1:
-        fetched_all = lookup_itad_ids_chunk_sync(chunks[0], http_post_json=http_post_json)
-    else:
-        futures = [
-            io_pool.submit(
-                lookup_itad_ids_chunk_sync, chunk, http_post_json=http_post_json
-            )
-            for chunk in chunks
-        ]
-        for fut in futures:
-            try:
-                fetched_all.update(fut.result())
-            except Exception as exc:
-                decky.logger.info(f"ITAD lookup worker failed: {exc}")
+    futures = [
+        io_pool.submit(
+            lookup_itad_ids_chunk_sync, chunk, http_post_json=http_post_json
+        )
+        for chunk in chunks
+    ]
+    for fut in futures:
+        try:
+            fetched_all.update(fut.result())
+        except Exception as exc:
+            decky.logger.info(f"ITAD lookup worker failed: {exc}")
 
     if fetched_all:
         cache.write_itad_ids(fetched_all)
@@ -389,7 +386,7 @@ def lookup_steam_ids_from_itad_sync(
     itad_ids: List[str],
     *,
     cache: CacheStore,
-    io_pool: concurrent.futures.ThreadPoolExecutor,
+    io_pool: ServicePool,
     http_post_json: Callable[[str, Any], Any],
 ) -> Dict[str, List[int]]:
     clean_ids: List[str] = []
@@ -410,20 +407,17 @@ def lookup_steam_ids_from_itad_sync(
 
     chunks = [missing[idx : idx + 200] for idx in range(0, len(missing), 200)]
     fetched_rev: Dict[str, List[int]] = {}
-    if len(chunks) == 1:
-        fetched_rev = lookup_steam_ids_chunk_sync(chunks[0], http_post_json=http_post_json)
-    else:
-        futures = [
-            io_pool.submit(
-                lookup_steam_ids_chunk_sync, chunk, http_post_json=http_post_json
-            )
-            for chunk in chunks
-        ]
-        for fut in futures:
-            try:
-                fetched_rev.update(fut.result())
-            except Exception as exc:
-                decky.logger.info(f"ITAD reverse Steam ID worker failed: {exc}")
+    futures = [
+        io_pool.submit(
+            lookup_steam_ids_chunk_sync, chunk, http_post_json=http_post_json
+        )
+        for chunk in chunks
+    ]
+    for fut in futures:
+        try:
+            fetched_rev.update(fut.result())
+        except Exception as exc:
+            decky.logger.info(f"ITAD reverse Steam ID worker failed: {exc}")
 
     if fetched_rev:
         cache.write_itad_reverse_ids(fetched_rev)
@@ -445,7 +439,7 @@ def fetch_itad_overview_sync(
     force_refresh: bool,
     *,
     cache: CacheStore,
-    io_pool: concurrent.futures.ThreadPoolExecutor,
+    io_pool: ServicePool,
     http_post_json: Callable[[str, Any], Any],
     shops: Optional[List[int]] = None,
     drm_filter: str = "all",
@@ -512,6 +506,7 @@ def fetch_itad_overview_sync(
                     }
             return chunk_parsed, None
         except urllib.error.HTTPError as exc:
+            exc.close()
             if exc.code in (401, 403):
                 abort_event.set()
                 return {}, "Invalid IsThereAnyDeal API key (HTTP 401/403)."
@@ -526,17 +521,13 @@ def fetch_itad_overview_sync(
     itad_error: Optional[str] = None
     new_entries: Dict[int, Dict[str, Any]] = {}
 
-    if len(chunks) == 1:
-        chunk_parsed, itad_error = _fetch_chunk(chunks[0])
-        new_entries.update(chunk_parsed)
-    else:
-        futures = [io_pool.submit(_fetch_chunk, chunk) for chunk in chunks]
-        for fut in futures:
-            chunk_parsed, err = fut.result()
-            if chunk_parsed:
-                new_entries.update(chunk_parsed)
-            if err and not itad_error:
-                itad_error = err
+    futures = [io_pool.submit(_fetch_chunk, chunk) for chunk in chunks]
+    for fut in futures:
+        chunk_parsed, err = fut.result()
+        if chunk_parsed:
+            new_entries.update(chunk_parsed)
+        if err and not itad_error:
+            itad_error = err
 
     if new_entries:
         cache.write_itad_overview(new_entries, cache_scope)
@@ -554,10 +545,10 @@ def resolve_itad_for_ids_sync(
     drm_filter: str,
     *,
     cache: CacheStore,
-    io_pool: concurrent.futures.ThreadPoolExecutor,
+    io_pool: ServicePool,
     http_post_json: Callable[[str, Any], Any],
 ) -> Tuple[Dict[int, Optional[str]], Dict[int, Dict[str, Any]], Optional[str]]:
-    if not app_ids:
+    if not api_key or not app_ids:
         return {}, {}, None
     try:
         itad_id_map = lookup_itad_ids_sync(
@@ -566,7 +557,7 @@ def resolve_itad_for_ids_sync(
             io_pool=io_pool,
             http_post_json=http_post_json,
         )
-        if api_key and itad_id_map:
+        if itad_id_map:
             itad_overview_map, itad_error = fetch_itad_overview_sync(
                 itad_id_map,
                 country,
@@ -593,10 +584,10 @@ def fetch_game_itad_deals_sync(
     cache_scope: str,
     *,
     cache: CacheStore,
-    io_pool: concurrent.futures.ThreadPoolExecutor,
+    io_pool: ServicePool,
     http_post_json: Callable[[str, Any], Any],
 ) -> Tuple[Optional[str], Optional[str], List[Dict[str, Any]], Optional[str]]:
-    if aid <= 0:
+    if not itad_key or aid <= 0:
         return None, None, [], None
 
     id_map = lookup_itad_ids_sync(
@@ -611,7 +602,7 @@ def fetch_game_itad_deals_sync(
     deals: List[Dict[str, Any]] = []
     itad_error: Optional[str] = None
 
-    if itad_key and itad_id:
+    if itad_id:
         now = time.time()
         with cache._mem_lock:
             cached_prices = cache.game_prices_mem.get((aid, cache_scope))
@@ -631,7 +622,7 @@ def fetch_game_itad_deals_sync(
                 f"?country={urllib.parse.quote(effective_country)}{shops_qs}&key={urllib.parse.quote(itad_key)}"
             )
             try:
-                raw_prices = http_post_json(url, [itad_id])
+                raw_prices = io_pool.run(http_post_json, url, [itad_id])
                 deals = parse_itad_prices_response(raw_prices)
                 if drm_filter != "all":
                     deals = [d for d in deals if matches_itad_drm_filter(d, drm_filter)]

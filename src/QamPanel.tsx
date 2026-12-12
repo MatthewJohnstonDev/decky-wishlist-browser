@@ -182,7 +182,7 @@ export const QamPanel: React.FC = () => {
       uiStateCache.pendingWishlistPrefetch = { requestKey, promise };
       try {
         const resp = await promise;
-        if (resp && resp.status === "ok") {
+        if (uiStateCache.pendingWishlistPrefetch?.promise === promise && resp?.status === "ok") {
           applyWishlistResponseToCache(resp, requestKey, detectedCountry);
         }
       } finally {
@@ -710,7 +710,7 @@ export const QamPanel: React.FC = () => {
           <PanelSectionRow>
             <ToggleField
               label="Auto-Fetch HLTB Times"
-              description="Fetch HowLongToBeat times lazily for visible wishlist cards."
+              description="Check visible games first. Length filters and playtime sorting also check the rest of the list."
               checked={settings.autoFetchHltb}
               onChange={(val) => updateSettings({ autoFetchHltb: val })}
             />

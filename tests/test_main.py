@@ -3,6 +3,8 @@ import io
 import json
 import sys
 import tempfile
+import threading
+import time
 import types
 import unittest
 import urllib.error
@@ -280,6 +282,130 @@ class PluginEndToEndTest(unittest.TestCase):
         asyncio.run(self.plugin._unload())
         self.tmpdir.cleanup()
 
+    def test_no_itad_key_skips_id_resolution_and_price_only_skips_metadata(self):
+        with mock.patch.object(self.plugin, "_http_post_json") as post, \
+                mock.patch.object(self.plugin, "_http_get_json", return_value={}) as get, \
+                mock.patch.object(self.plugin, "_query_hltb_sync") as hltb:
+            result = asyncio.run(self.plugin.get_wishlist("", "US", list(range(1, 1001))))
+            self.assertEqual(result["totalCount"], 1000)
+            self.assertTrue(all(game["itadId"] is None for game in result["items"]))
+            get.reset_mock()
+            details = asyncio.run(self.plugin.get_game_deals(1, "US", "Test", False))
+            self.assertEqual(details["itadUrl"], "https://isthereanydeal.com/steam/app/1/")
+            self.assertFalse(details["itadConfigured"])
+            post.assert_not_called()
+            get.assert_not_called()
+            hltb.assert_not_called()
+
+    def test_cold_hltb_batch_and_forced_rediscovery_do_not_wait_on_search_workers(self):
+        client = self.plugin._hltb
+        games = [{"appId": i, "name": f"Game {i}"} for i in range(1, 16)]
+        scripts = []
+
+        def get(url, **kwargs):
+            if url.endswith(".js"):
+                scripts.append(threading.current_thread().name)
+                return 'fetch("/api/search/test/init")'
+            if "/init?" in url:
+                return '{"token":"sample"}'
+            return '<script src="/_next/static/chunks/layout.js"></script>'
+
+        attempts = []
+
+        def post(url, body, **kwargs):
+            attempts.append(url)
+            if len(attempts) == 1:
+                raise urllib.error.HTTPError(url, 403, "expired", {}, None)
+            return {"data": []}
+
+        # Reject nested submissions even if a spare worker happens to be free.
+        submit = self.plugin._io_pool.submit
+        nested = []
+
+        def checked_submit(*args, **kwargs):
+            if threading.current_thread().name.startswith("dwb-io"):
+                nested.append(args[0])
+                raise AssertionError("Search worker attempted a nested submission")
+            return submit(*args, **kwargs)
+
+        with mock.patch.object(client, "_http_get_text", side_effect=get), \
+                mock.patch.object(client, "_http_post_json", side_effect=post), \
+                mock.patch.object(self.plugin._io_pool, "submit", side_effect=checked_submit):
+            batch = asyncio.run(self.plugin.fetch_hltb_batch(games))
+        self.assertEqual(len(batch["results"]), 15)
+        self.assertEqual(nested, [])
+        self.assertEqual(len(attempts), 16)
+        self.assertEqual(len(scripts), 2)
+        self.assertTrue(all(url.endswith("/api/search/test") for url in attempts))
+
+    def test_service_limits_apply_across_concurrent_batches(self):
+        ids = list(range(1, 1201))
+        lock = threading.Lock()
+        active = peak = 0
+
+        def request(*args, **kwargs):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            time.sleep(0.01)
+            with lock:
+                active -= 1
+            return {}
+
+        async def concurrent_browse():
+            await asyncio.gather(*(
+                asyncio.to_thread(self.plugin._resolve_store_for_ids_sync, ids, "US", True)
+                for _ in range(2)
+            ))
+
+        with mock.patch.object(self.plugin, "_http_get_json", side_effect=request):
+            asyncio.run(concurrent_browse())
+        self.assertGreater(peak, 1)
+        self.assertLessEqual(peak, main.STORE_BROWSE_WORKERS)
+        peak = 0
+        with mock.patch.object(self.plugin, "_http_post_json", side_effect=request):
+            self.plugin._resolve_itad_for_ids_sync(ids, "US", "key", False, [], "all")
+        self.assertGreater(peak, 1)
+        self.assertLessEqual(peak, main.ITAD_CHUNK_WORKERS)
+
+    def test_cache_pruning_indexes_and_stale_hltb_refresh(self):
+        cache = self.plugin._cache
+        db = cache._db_conn
+        cache.write_store([{"appId": i, "name": f"Game {i}"} for i in (1, 2)], "US")
+        cache.ignore_app(2)
+        cache.write_hltb_batch([(1, "Game 1", {"status": "ok", "mainHours": 10})])
+        stale = time.time() - main.HLTB_CACHE_TTL_SECONDS - 1
+        with db:
+            db.execute("UPDATE store_items SET fetched_at = ?", (stale,))
+            db.execute("UPDATE hltb_cache SET fetched_at = ?", (stale,))
+        cache.hltb_mem.clear()
+        cache.store_mem.clear()
+        cache.prune_expired()
+        self.assertEqual(cache.read_any_cached_store_names([1, 2]), {2: "Game 2"})
+        self.assertEqual(cache.read_ignored_app_ids(), {2})
+        self.assertIsNotNone(cache.read_kv("last_prune", 60))
+        for table in ("store_items", "itad_ids", "itad_reverse_ids", "itad_overview",
+                      "metacritic_cache", "hltb_cache"):
+            indexes = db.execute(f"PRAGMA index_list({table})").fetchall()
+            self.assertTrue(any(
+                "fetched_at" in [col[2] for col in db.execute(f"PRAGMA index_info({row[1]})")]
+                for row in indexes
+            ), table)
+        with mock.patch.object(self.plugin, "_http_get_json", return_value={}):
+            result = asyncio.run(self.plugin.get_wishlist("", "US", [1]))
+        self.assertTrue(result["items"][0]["hltb"]["stale"])
+        self.assertNotIn("stale", cache.hltb_mem[1][0])
+        with mock.patch.object(self.plugin, "_query_hltb_sync", return_value={"status": "error"}):
+            result = asyncio.run(self.plugin.fetch_hltb_batch([{"appId": 1, "name": "Game 1"}]))
+        self.assertEqual(result["results"]["1"]["mainHours"], 10)
+        self.assertTrue(result["results"]["1"]["stale"])
+        with mock.patch.object(self.plugin, "_query_hltb_sync", return_value={"status": "ok", "mainHours": 8}):
+            asyncio.run(self.plugin.fetch_hltb_batch([{"appId": 1, "name": "Game 1"}]))
+        refreshed, fresh = cache.read_hltb_batch([1])[1]
+        self.assertTrue(fresh)
+        self.assertEqual(refreshed["mainHours"], 8)
+
     def test_wishlist_fetch_caching_and_itad_integration(self):
         asyncio.run(self.plugin.save_settings({"itadApiKey": "valid-key"}))
         calls = {"store": 0, "itad_lookup": 0, "itad_overview": 0}
@@ -442,7 +568,8 @@ class PluginEndToEndTest(unittest.TestCase):
             )
             self.assertEqual(batch["results"]["504230"]["mainHours"], 8.0)
 
-            deals = asyncio.run(self.plugin.get_game_deals(504230, "US", "Celeste"))
+            with mock.patch.object(self.plugin, "_http_get_json", return_value={}):
+                deals = asyncio.run(self.plugin.get_game_deals(504230, "US", "Celeste"))
             self.assertEqual(deals["deals"][0]["priceCents"], 499)
             self.assertEqual(deals["hltb"]["mainHours"], 8.0)
             # Second HLTB read should hit cache
@@ -588,7 +715,7 @@ class PluginEndToEndTest(unittest.TestCase):
             ]
 
         with mock.patch.object(self.plugin, "_http_post_json", side_effect=fake_post):
-            deals = asyncio.run(self.plugin.get_game_deals(504230, "US", ""))
+            deals = asyncio.run(self.plugin.get_game_deals(504230, "US", "", False))
         self.assertTrue(any("shops=6%2C61" in u for u in requested_urls))
         self.assertEqual(len(deals["deals"]), 1)
         self.assertEqual(deals["deals"][0]["shopName"], "Steam")
@@ -984,14 +1111,14 @@ class PluginEndToEndTest(unittest.TestCase):
             self.assertEqual(first, second)
             self.assertEqual(calls["reverse"], 1)
 
-            d1 = asyncio.run(self.plugin.get_game_deals(2000, "US", ""))
-            d2 = asyncio.run(self.plugin.get_game_deals(2000, "US", ""))
+            d1 = asyncio.run(self.plugin.get_game_deals(2000, "US", "", False))
+            d2 = asyncio.run(self.plugin.get_game_deals(2000, "US", "", False))
             self.assertEqual(d1["deals"][0]["priceCents"], 599)
             self.assertEqual(d2["deals"][0]["priceCents"], 599)
             self.assertEqual(calls["prices"], 1)
 
             asyncio.run(self.plugin.clear_cache())
-            d3 = asyncio.run(self.plugin.get_game_deals(2000, "US", ""))
+            d3 = asyncio.run(self.plugin.get_game_deals(2000, "US", "", False))
             self.assertEqual(d3["deals"][0]["priceCents"], 599)
             self.assertEqual(calls["prices"], 2)
 

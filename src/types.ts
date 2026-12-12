@@ -57,6 +57,7 @@ export interface HltbData {
   completionistHours: number | null;
   allStylesHours: number | null;
   cached?: boolean;
+  stale?: boolean;
 }
 
 export interface ItadPriceSummary {
