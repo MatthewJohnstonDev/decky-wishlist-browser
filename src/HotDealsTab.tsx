@@ -62,6 +62,7 @@ export interface HotDealsSummary {
 }
 
 interface HotDealsTabProps {
+  detailsOpen?: boolean;
   restoreCardFocus?: boolean;
   wishlistAppIds: number[];
   familyLibrary: SteamFamilyLibrary;
@@ -85,6 +86,7 @@ interface HotDealsTabProps {
 }
 
 export const HotDealsTab: React.FC<HotDealsTabProps> = ({
+  detailsOpen = false,
   restoreCardFocus = true,
   wishlistAppIds,
   familyLibrary,
@@ -364,7 +366,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
   // Check every displayed card even when a batch excludes nothing. Pagination
   // extends this dataset, whereas a sort change or full refresh replaces it.
   useBatchQueue(
-    datasetRef, loading ? [] : displayedDeals, [], INTEREST_BATCH_SIZE,
+    datasetRef, loading || detailsOpen ? [] : displayedDeals, [], INTEREST_BATCH_SIZE,
     () => true,
     (batch) => Promise.all(batch.map(async ({ appId }) => ({
       appId,
@@ -396,7 +398,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
 
   const { hltbRunning, mcRunning } = useCardMetadata({
     generation: datasetRef,
-    enabled: !loading,
+    enabled: !loading && !detailsOpen,
     visible: displayedDeals,
     nextRow: visibleDeals.slice(displayLimit, displayLimit + cardsPerRow),
     all: unexcludedItems,

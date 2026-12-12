@@ -1,5 +1,6 @@
 import { focusGamepadElement } from "./gamepadFocus";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
+import { DetailCache, useDetailData } from "./detailCache";
 import { call } from "@decky/api";
 import { DialogButton, Focusable } from "@decky/ui";
 import { historyStats, rangeStart, rateDeal, DAY, type Change, type Scope } from "./priceHistory";
@@ -112,35 +113,30 @@ interface Props {
 
 export function usePriceHistory({ game, id, country, tab = "Price History",
   now = Date.now() / 1000, configured, loading }: Props) {
-  const [history, setHistory] = useState<{ id: string; country: string; result: Response }>();
+  const [history] = useState(() => new DetailCache<Response>(8, 120_000, r => !r.error));
   const historyId = configured === false ? null : id;
-  const result = history && history.id === historyId && history.country === country ? history.result : undefined;
-  useEffect(() => {
-    let cancelled = false;
-    if (!historyId) return;
-    const setResult = (result: Response) => setHistory({ id: historyId, country, result });
-    const fetchHistory = () => {
-      call<[string, string], Response>("get_price_history", historyId, country)
-        .then(r => { if (!cancelled) setResult(r); })
-        .catch(() => { if (!cancelled) setResult({ error: "Price history unavailable. Try again later." }); });
-    };
-    // Skip games passed over quickly while paging through the overview.
-    const timer = tab !== "Price History" ? setTimeout(fetchHistory, 400) : undefined;
-    if (!timer) fetchHistory();
-    return () => { cancelled = true; clearTimeout(timer); };
-  }, [historyId, country]);
+  const fetchHistory = useCallback(() => call<[string, string], Response>("get_price_history", historyId!, country),
+    [historyId, country]);
+  const chart = tab === "Price History";
+  const response = useDetailData(history, historyId ? country + ":" + historyId : null, fetchHistory, chart ? 0 : 400);
+  const result = response === null ? { error: "Price history unavailable. Try again later." } : response;
 
   const deal = computeDealMetrics(game, now);
   const currency = deal.currency?.length === 3 ? deal.currency : result?.changes?.[0]?.currency || deal.currency;
   const money = (value: number) => formatPrice(value, currency);
-  const all = useMemo(() => historyStats(result?.changes ?? [], currency, "Both", 0, now),
-    [result, currency, now]);
+  const changes = result?.changes;
+  const all = useMemo(() => chart ? historyStats(changes ?? [], currency, "Both", 0, now) : null,
+    [chart, changes, currency, now]);
+  // The header needs just the minimum, without allocating and sorting chart series.
+  const minimum = useMemo(() => all ? all.low : changes?.reduce<Change | undefined>((low, item) =>
+    item.currency === currency && item.time >= 0 && item.time <= now && (!low || item.price <= low.price)
+      ? item : low, undefined), [all, changes, currency, now]);
   const recorded = game.itad?.lowest;
   const known = recorded && recorded.currency === currency ? recorded.priceCents : null;
-  const low = known == null ? all.low?.price : Math.min(known, all.low?.price ?? Infinity);
+  const low = known == null ? minimum?.price : Math.min(known, minimum?.price ?? Infinity);
   const overviewDate = recorded?.timestamp && recorded.currency === currency && known === low
     ? Date.parse(recorded.timestamp) / 1000 : NaN;
-  const last = Math.max(all.low && all.low.price === low ? all.low.time : 0,
+  const last = Math.max(minimum && minimum.price === low ? minimum.time : 0,
     Number.isFinite(overviewDate) ? overviewDate : 0);
   const pending = loading || (historyId && !result);
   return { result, deal, currency, money, all, low, last, pending, now };
@@ -154,11 +150,11 @@ export function HeaderPrice({ game, listing = game, best, loading, history }: Pr
   return (
     <div className="dwb-header-price">
       <div>
-        <strong title={best?.shop}>{loading ? "…" : best ? money(best.price) : game.isComingSoon ? "Price TBA" : "—"}</strong>
-        {!loading && best && regular != null && regular > best.price &&
+        <strong title={best?.shop}>{best ? money(best.price) : loading ? "…" : game.isComingSoon ? "Price TBA" : "—"}</strong>
+        {best && regular != null && regular > best.price &&
           <s title="Regular Steam price">{formatPrice(regular, listing.country, listing.formattedOriginalPrice)}</s>}
       </div>
-      <span>All-time low <b>{pending ? "…" : low == null ? "—" : money(low)}</b></span>
+      <span>All-time low <b>{low != null ? money(low) : pending ? "…" : "—"}</b></span>
     </div>
   );
 }
@@ -169,9 +165,9 @@ export function PriceInsights({ game, id, country, tab = "Price History", best, 
   const { result, deal, currency, money, all, low, last, pending, now } = history;
   const { bestPriceCents: price, steamCents } = deal;
   const start = rangeStart(now, months);
-  const data = useMemo(() => historyStats(result?.changes ?? [], currency, scope, start, now),
-    [result, scope, currency, start, now]);
-  if (tab !== "Price History") return null;
+  const data = useMemo(() => !all || (!start && scope === "Both") ? all :
+    historyStats(result?.changes ?? [], currency, scope, start, now), [all, result, scope, currency, start, now]);
+  if (tab !== "Price History" || !all || !data) return null;
   const rating = pending ? null : rateDeal(price, low, all.average);
   const difference = price != null && low != null ? price - low : null;
   const position = price == null ? null : rangePosition(low, price, best?.regular ?? null);

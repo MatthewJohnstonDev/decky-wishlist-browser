@@ -1,15 +1,16 @@
 import { focusGamepadElement } from "./gamepadFocus";
 import { PriceAlertsModal } from "./PriceAlertsModal";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { call, toaster } from "@decky/api";
 import { DialogButton, DialogButtonPrimary, Focusable, GamepadButton, showModal } from "@decky/ui";
 import { FaChevronLeft, FaChevronRight, FaSteam, FaStore, FaArrowLeft, FaUsers } from "react-icons/fa";
 import { SiEa, SiEpicgames, SiGogdotcom, SiHumblebundle, SiItchdotio, SiUbisoft } from "react-icons/si";
 import { ControllerSupportIcon, DeckCompatIcon, getControllerSupportLabel } from "./DeckCompatIcon";
 import { ActionMenu } from "./GameCard";
-import { GameOverview } from "./GameOverview";
+import { GameOverview, type Profile } from "./GameOverview";
+import { DetailCache, useDetailData } from "./detailCache";
 import { HeaderPrice, PriceInsights, usePriceHistory } from "./PriceInsights";
-import { fetchHltb, fetchMetacritic } from "./metadata";
+import { fetchHltb, fetchMetacritic, type Metacritic } from "./metadata";
 import type { GameDealsResponse, HltbData, WishlistGame } from "./types";
 import { fetchAppFamilyCopyCount, openSteamStorePage, openWebUrl } from "./steamClient";
 import { countdown, detailOffers, formatCalendarDate, formatPrice,
@@ -41,11 +42,11 @@ function useTrailerPreference(key: string) {
     try { return window.localStorage.getItem(key) !== "false"; }
     catch { return true; }
   });
-  const toggle = () => {
+  const toggle = useCallback(() => {
     setEnabled(!enabled);
     try { window.localStorage.setItem(key, String(!enabled)); }
     catch { toaster.toast({ title: "Trailer settings", body: "Preference only saved for this session." }); }
-  };
+  }, [enabled, key]);
   return [enabled, toggle] as const;
 }
 
@@ -59,10 +60,7 @@ interface GameDetailsPageProps {
   country: string;
   familyName?: string;
   onHltbLoaded?: (appId: number, hltb: HltbData) => void;
-  onMetacriticLoaded?: (
-    appId: number,
-    mc: { score: number | null; url: string | null; loaded: boolean }
-  ) => void;
+  onMetacriticLoaded?: (appId: number, mc: Metacritic) => void;
   onRequestRemoveFromWishlist?: (game: WishlistGame) => void;
   onLeave: () => void;
 }
@@ -83,87 +81,44 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   const tab = tabs[tabIndex];
   const [sort, setSort] = useState(0);
   const [cinema, setCinema] = useState(false);
+  const toggleCinema = useCallback(() => setCinema(v => !v), []);
   const [autoplay, toggleAutoplay] = useTrailerPreference("dwb-muted-autoplay");
   const [sound, toggleSound] = useTrailerPreference("dwb-trailer-sound");
   const firstHero = Math.max(0, Math.min(index - 2, sequence.length - 5));
-  const [mcUrl, setMcUrl] = useState(game.metacriticUrl);
   const panel = useRef<HTMLDivElement>(null);
-  const [dealsResp, setDealsResp] = useState<GameDealsResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [hltb, setHltb] = useState(game.hltb);
-  const [mcScore, setMcScore] = useState(game.metacriticScore);
-  const [familyCopies, setFamilyCopies] = useState<number>(() => game.familyCopies ?? 0);
-
+  const [profiles] = useState(() => new DetailCache<Profile>(96, 120_000));
+  const [deals] = useState(() => new DetailCache<GameDealsResponse>(24, 60_000, r => !r.itadError));
+  const [family] = useState(() => new DetailCache<number>(48, 120_000));
+  const [times] = useState(() => new DetailCache<HltbData>(48, 120_000, r => r.status !== "error"));
+  const [ratings] = useState(() => new DetailCache<Metacritic>(48, 120_000, r => r.loaded));
+  const { appId, name, isComingSoon } = game;
+  // Join card lookups immediately on entry. While paging, skip secondary
+  // requests for titles passed over in quick succession.
+  const delay = appId === initial.appId ? 0 : 150;
+  const getCopies = useCallback(() => fetchAppFamilyCopyCount(appId), [appId]);
+  const copies = useDetailData(family, String(appId), getCopies, delay);
+  const familyCopies = Math.max(game.familyCopies ?? 0, copies ?? 0);
+  const getTimes = useCallback(async () => (await fetchHltb([{ appId, name }]))[appId], [appId, name]);
+  const getRating = useCallback(async () => (await fetchMetacritic([{ appId, name }]))[appId], [appId, name]);
+  const timesResult = useDetailData(times,
+    !isComingSoon && name && (!game.hltb || game.hltb.stale) ? String(appId) : null, getTimes, delay);
+  const rating = useDetailData(ratings, !isComingSoon && !game.metacriticLoaded ? String(appId) : null,
+    getRating, delay);
+  const hltb = timesResult ?? game.hltb;
+  const mcScore = rating?.loaded ? rating.score : game.metacriticScore;
+  const mcUrl = rating?.url || game.metacriticUrl;
   useEffect(() => {
-    let cancelled = false;
-    setFamilyCopies(game.familyCopies ?? 0);
-    fetchAppFamilyCopyCount(game.appId)
-      .then((count) => {
-        if (!cancelled && count > 0) {
-          setFamilyCopies((prev) => Math.max(prev, count));
-        }
-      })
-      .catch(() => {
-        // Ignore family lookup errors
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [game.appId, game.familyCopies]);
-
-  const { appId, name, isComingSoon, metacriticLoaded, metacriticUrl } = game;
-  const needsHltb = !game.hltb || game.hltb.stale;
+    if (timesResult) onHltbLoaded?.(appId, timesResult);
+  }, [appId, timesResult, onHltbLoaded]);
   useEffect(() => {
-    if (isComingSoon || !name || !needsHltb) return;
-    let cancelled = false;
-    void fetchHltb([{ appId, name }]).then(results => {
-      const entry = results[appId];
-      if (cancelled || !entry) return;
-      setHltb(entry);
-      onHltbLoaded?.(appId, entry);
-    });
-    return () => { cancelled = true; };
-  }, [appId, name, isComingSoon, needsHltb, onHltbLoaded]);
+    if (rating?.loaded) onMetacriticLoaded?.(appId, rating);
+  }, [appId, rating, onMetacriticLoaded]);
 
-  useEffect(() => {
-    if (isComingSoon || metacriticLoaded) return;
-    let cancelled = false;
-    void fetchMetacritic([{ appId, name }]).then(results => {
-      const entry = results[appId];
-      if (cancelled || !entry?.loaded) return;
-      setMcScore(entry.score);
-      setMcUrl(entry.url || metacriticUrl);
-      onMetacriticLoaded?.(appId, entry);
-    });
-    return () => { cancelled = true; };
-  }, [appId, name, isComingSoon, metacriticLoaded, metacriticUrl, onMetacriticLoaded]);
-
-  useEffect(() => {
-    let cancelled = false;
-    setDealsResp(null);
-    setLoading(true);
-    call<[number, string, string, boolean], GameDealsResponse>(
-      "get_game_deals",
-      game.appId,
-      country,
-      game.name,
-      false
-    )
-      .then((res) => {
-        if (cancelled) return;
-        setDealsResp(res);
-      })
-      .catch(() => {
-        // Non-fatal; show existing overview data
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [game.appId, game.name, country]);
+  const getOffers = useCallback(() => call<[number, string, string, boolean], GameDealsResponse>(
+    "get_game_deals", appId, country, name, false
+  ), [appId, country, name]);
+  const dealsResp = useDetailData(deals, country + ":" + appId, getOffers, tab === "Overview" ? delay : 0);
+  const loading = dealsResp === undefined;
 
   const deckInfo = getDeckCompatInfo(game.deckCategory);
   const [now, setNow] = useState(() => Date.now() / 1000);
@@ -172,14 +127,18 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     return () => clearInterval(timer);
   }, []);
 
-  const { snapshot, rows, metrics } = detailOffers(game, dealsResp, now);
+  const { snapshot, rows, metrics } = useMemo(() => detailOffers(game, dealsResp ?? null, now),
+    [game, dealsResp, now]);
   const best = rows[0];
   const id = dealsResp?.itadId ?? game.itad?.itadId ?? game.itadId;
   const itadUrl = dealsResp?.itadUrl || game.itad?.itadUrl || `https://isthereanydeal.com/steam/app/${game.appId}/`;
-  const offerKeys = new Map(rows.map((offer, i) => [offer, offer.shop + ":" + i]));
-  const offers = [...rows];
-  if (sort === 1) offers.sort((a, b) => b.cut - a.cut);
-  if (sort === 2) offers.sort((a, b) => (a.expiry ?? Infinity) - (b.expiry ?? Infinity));
+  const offers = useMemo(() => {
+    if (tab !== "All Deals") return [];
+    const items = rows.map((offer, i) => ({ offer, key: offer.shop + ":" + i }));
+    if (sort === 1) items.sort((a, b) => b.offer.cut - a.offer.cut);
+    if (sort === 2) items.sort((a, b) => (a.offer.expiry ?? Infinity) - (b.offer.expiry ?? Infinity));
+    return items;
+  }, [rows, sort, tab]);
   const money = (price: number) => formatPrice(price, metrics.currency);
   const controller = getControllerSupportLabel(game.controllerSupport);
   const release = formatCalendarDate(game.releaseDate, game.releaseText);
@@ -224,14 +183,14 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     return true;
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!panel.current) return;
+    // Reset the old game's scroll offset before the new content is painted.
+    const selected = panel.current.querySelector<HTMLElement>(".dwb-detail-tabs .is-selected");
+    if (!selected) return;
+    revealControl(panel.current, selected);
+    if (selected.matches(".gpfocus, .dwb-highlight, :focus")) return;
     const frame = window.requestAnimationFrame(() => {
-      const root = panel.current;
-      if (!root) return;
-      const selected = root.querySelector<HTMLElement>(".dwb-detail-tabs .is-selected");
-      if (!selected) return;
-      revealControl(root, selected);
       focusGamepadElement(null, selected);
     });
     return () => window.cancelAnimationFrame(frame);
@@ -243,12 +202,6 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     if (!next || !step) return;
     setIndex(index + step);
     setCinema(false);
-    setDealsResp(null);
-    setLoading(true);
-    setMcUrl(next.metacriticUrl);
-    setMcScore(next.metacriticScore);
-    setFamilyCopies(next.familyCopies ?? 0);
-    setHltb(next.hltb);
   };
 
   return (
@@ -313,7 +266,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
               <div className="dwb-heading">
                 <div className="dwb-detail-name" title={game.name}>{game.name}</div>
                 {publisher && <span title={publisher}>{publisher}</span>}
-                {release && <span>{release}</span>}
+                {release && <span className="dwb-release" title={release}>{release}</span>}
               </div>
               <div className="dwb-detail-badges">
                 <span><DeckCompatIcon category={game.deckCategory} size={17} />{deckInfo.label}</span>
@@ -343,8 +296,9 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
 
             <Focusable className="dwb-details-content" flow-children="column">
               <PriceInsights key={game.appId} {...prices} history={history} />
-              {tab === "Overview" && <GameOverview key={"overview-" + game.appId} game={game} country={country}
-                hltb={hltb} cinema={cinema} toggleCinema={() => setCinema(v => !v)} autoplay={autoplay} sound={sound} toggleSound={toggleSound} />}
+              {tab === "Overview" && <GameOverview key={country + ":" + game.appId} game={game} country={country}
+                profiles={profiles} nextId={sequence[index + 1]?.appId} previousId={sequence[index - 1]?.appId}
+                hltb={hltb} cinema={cinema} toggleCinema={toggleCinema} autoplay={autoplay} sound={sound} toggleSound={toggleSound} />}
 
               {tab === "All Deals" && <>
                 <div className="dwb-deal-sort">
@@ -357,8 +311,8 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
                   <span>Store</span><span>Platform</span><span>Discount</span><span>Price</span><span>Ends in</span>
                 </div>
                 {offers.length === 0 && !loading && <p>No matching offers available.</p>}
-                {offers.map(offer => (
-                  <Focusable key={offerKeys.get(offer)} flow-children="row" className="dwb-retail-row"
+                {offers.map(({ offer, key }) => (
+                  <Focusable key={key} flow-children="row" className="dwb-retail-row"
                     focusClassName="dwb-highlight" onActivate={() => visit(offer)} onClick={() => visit(offer)}
                     onOKActionDescription={offer.steam || offer.url ? "Open store" : undefined}
                     onSecondaryActionDescription={offer.voucher ? "Copy voucher" : undefined}
@@ -379,8 +333,10 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
               </>}
             </Focusable>
             <Focusable flow-children="row" className="dwb-detail-actions">
-              {best && !best.steam && best.url &&
-                <DialogButtonPrimary onClick={() => visit(best)}><span title={best.shop}>Open {best.shop} · {money(best.price)}</span></DialogButtonPrimary>}
+              {best && !best.steam && best.url ?
+                <DialogButtonPrimary onClick={() => visit(best)}><span title={best.shop}>Open {best.shop} · {money(best.price)}</span></DialogButtonPrimary> :
+                <span className="dwb-offer-summary">{best ? best.shop + " · " + money(best.price) :
+                  loading ? "Checking offers…" : game.isComingSoon ? "Price TBA" : "No current offers"}</span>}
               <DialogButton onClick={() => visit()}>Steam Store</DialogButton>
               <DialogButton onClick={actions}>Game actions</DialogButton>
             </Focusable>

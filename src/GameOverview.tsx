@@ -1,5 +1,5 @@
 import { focusGamepadElement } from "./gamepadFocus";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { call } from "@decky/api";
 import { DialogButton, Focusable } from "@decky/ui";
 import { MediaPlayer, type MediaPlayerClass } from "dashjs";
@@ -7,9 +7,10 @@ import { FaChevronLeft, FaChevronRight, FaExpand, FaCompress, FaPlay, FaPause, F
 import type { WishlistGame, HltbData } from "./types";
 import { formatHltbHours, getDeckCompatInfo } from "./utils";
 import { openWebUrl } from "./steamClient";
+import { DetailCache, useDetailData } from "./detailCache";
 
 interface Trailer { name: string; poster?: string; sources: string[] }
-interface Profile {
+export interface Profile {
   description?: string;
   trailers?: Trailer[];
   screenshots?: string[];
@@ -24,6 +25,9 @@ interface Profile {
 interface Props {
   game: WishlistGame;
   country: string;
+  profiles: DetailCache<Profile>;
+  nextId?: number;
+  previousId?: number;
   hltb: HltbData | null;
   cinema: boolean;
   toggleCinema: () => void;
@@ -32,25 +36,42 @@ interface Props {
   toggleSound: () => void;
 }
 
-function useProfile(game: WishlistGame, country: string) {
-  const hasTags = Boolean(game.tags?.length);
-  const [data, setData] = useState<Profile>({});
-  const [loading, setLoading] = useState(true);
+type Source = "media" | "deck" | "tags" | "proton";
+
+function fetchProfile(id: number, country: string, source: Source) {
+  return call<[number, string, string], Profile>("get_game_profile", id, country, source);
+}
+
+function useSource({ profiles, game: { appId }, country }: Props, source: Source, enabled = true, delay = 0) {
+  const fetch = useCallback(() => fetchProfile(appId, country, source), [appId, country, source]);
+  return useDetailData(profiles, enabled ? `${country}:${appId}:${source}` : null, fetch, delay);
+}
+
+function useProfile(props: Props, showDeck: boolean) {
+  const { profiles, country, nextId, previousId } = props;
+  // Coalesce rapid jumps if prior lookups are still occupying the Steam pool.
+  // Warm and already in-flight listings always bypass the delay.
+  const media = useSource(props, "media", true, profiles.inFlight >= 3 ? 100 : 0);
+  const proton = useSource(props, "proton", true, 300);
+  const tags = useSource(props, "tags", !props.game.tags?.length, 300);
+  const deck = useSource(props, "deck", showDeck);
+
+  // Only warm the adjacent Steam listings, never the video streams. Wait
+  // until the current listing has arrived and stop on the next navigation.
   useEffect(() => {
+    if (!media || (!previousId && !nextId)) return;
     let active = true;
-    const timer = window.setTimeout(() => {
-      const sources = ["media", "deck", "proton"];
-      if (!hasTags) sources.push("tags");
-      for (const source of sources) {
-        call<[number, string, string], Profile>("get_game_profile", game.appId, country, source)
-          .then(value => { if (active) setData(prev => ({ ...prev, ...value })); })
-          .catch(() => {})
-          .finally(() => { if (active && source === "media") setLoading(false); });
+    const timer = window.setTimeout(async () => {
+      for (const id of [nextId, previousId]) {
+        if (!active || !id) continue;
+        await profiles.load(`${country}:${id}:media`, () => fetchProfile(id, country, "media"))
+          .catch(() => {});
       }
-    }, 300);
+    }, 350);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [game.appId, country, hasTags]);
-  return { data, loading };
+  }, [media, profiles, country, nextId, previousId]);
+  return { data: { ...media, ...tags, ...proton, ...deck }, loading: media === undefined,
+    checkingDeck: showDeck && deck === undefined };
 }
 
 function TrailerVideo({ movie, muted, playing, onPlaying, onFailure }: {
@@ -75,13 +96,15 @@ function TrailerVideo({ movie, muted, playing, onPlaying, onFailure }: {
       setReady(false);
       setSource(n => n + 1);
     };
-    const timer = window.setTimeout(fail, 15000);
+    // Try a fallback sooner when the first source stalls.
+    const timer = window.setTimeout(fail, source + 1 < movie.sources.length ? 6000 : 15000);
     const loaded = () => {
       if (!active) return;
       window.clearTimeout(timer);
       setReady(true);
     };
     video.addEventListener("error", fail);
+    video.addEventListener("loadeddata", loaded);
     video.addEventListener("canplay", loaded);
     try {
       const path = new URL(src).pathname;
@@ -89,6 +112,10 @@ function TrailerVideo({ movie, muted, playing, onPlaying, onFailure }: {
         if (!window.MediaSource) fail();
         else {
           player = MediaPlayer().create();
+          player.updateSettings({ streaming: {
+            abr: { initialBitrate: { video: 650 }, limitBitrateByPortal: true },
+            buffer: { bufferTimeDefault: 8, bufferTimeAtTopQuality: 12, bufferToKeep: 6 },
+          } });
           player.on(MediaPlayer.events.ERROR, fail);
           player.initialize(video, src, false);
         }
@@ -99,13 +126,14 @@ function TrailerVideo({ movie, muted, playing, onPlaying, onFailure }: {
       active = false;
       window.clearTimeout(timer);
       video.removeEventListener("error", fail);
+      video.removeEventListener("loadeddata", loaded);
       video.removeEventListener("canplay", loaded);
       video.pause();
       player?.destroy();
       video.removeAttribute("src");
       video.load();
     };
-  }, [src]);
+  }, [src, source, movie.sources.length]);
   useEffect(() => {
     const video = ref.current;
     if (!video || !ready) return;
@@ -183,30 +211,36 @@ function Gallery({ data, cinema, toggleCinema, autoplay, sound, toggleSound }: P
   </div>;
 }
 
-export function GameOverview(props: Props) {
-  const { game, country, hltb } = props;
-  const { data, loading } = useProfile(game, country);
+export const GameOverview = React.memo(function GameOverview(props: Props) {
+  const { game, hltb } = props;
   const [expanded, setExpanded] = useState(false);
   const [showDeck, setShowDeck] = useState(false);
+  const { data, loading, checkingDeck } = useProfile(props, showDeck);
   const box = useRef<HTMLDivElement>(null);
   const hasMedia = !!(data.trailers?.length || data.screenshots?.length);
   const description = data.description || game.shortDescription;
   const tags = [...new Set([...(data.genres ?? []), ...(game.tags ?? []), ...(data.tags ?? [])])];
   const tier = data.tier ? "ProtonDB · " + data.tier : "ProtonDB reports";
   useEffect(() => {
-    if (showDeck) box.current?.querySelector(".dwb-checks")?.scrollIntoView({ block: "nearest" });
-  }, [showDeck]);
+    if (showDeck && !checkingDeck) box.current?.querySelector(".dwb-checks")?.scrollIntoView({ block: "nearest" });
+  }, [showDeck, checkingDeck]);
   useEffect(() => {
     if (!props.cinema) return;
     const target = box.current?.querySelector<HTMLElement>(".dwb-expand");
     if (target) focusGamepadElement(null, target);
   }, [props.cinema]);
   return <div className="dwb-overview" ref={box}>
-    <div className={hasMedia || loading ? "dwb-showcase" : ""}>
-      {loading ? <div className="dwb-media-loading">Loading media…</div> :
-        hasMedia && <Gallery {...props} data={data} />}
-      <div className="dwb-synopsis">
-        {description && <Focusable className="dwb-about" focusClassName="dwb-highlight"
+    <div className="dwb-showcase">
+      {hasMedia ? <Gallery {...props} data={data} /> :
+        <div className="dwb-gallery">
+          <div className="dwb-media-loading">
+            {game.headerImage && <img src={game.headerImage} alt="" />}
+            {loading && <span className="dwb-play">Loading media…</span>}
+            {!loading && !game.headerImage && "No media available"}
+          </div>
+        </div>}
+      <div className={expanded ? "dwb-synopsis is-expanded" : "dwb-synopsis"}>
+        {(description || tags.length > 5 || (data.features?.length ?? 0) > 4) && <Focusable className="dwb-about" focusClassName="dwb-highlight"
           onActivate={() => setExpanded(v => !v)} onClick={() => setExpanded(v => !v)}
           onOKActionDescription={expanded ? "Collapse" : "Read more"}>
           <span className={expanded ? "" : "clamped"}>{description}</span>
@@ -232,8 +266,8 @@ export function GameOverview(props: Props) {
     {showDeck && <div className="dwb-checks">
       <strong>Valve · {getDeckCompatInfo(data.category ?? game.deckCategory).label}</strong>
       {data.checks?.map(c => <div key={c.text}>{c.passed ? "✓ " : "• "}{c.text}</div>)}
-      {!data.checks?.length && <div>No detailed Valve checks available.</div>}
+      {!data.checks?.length && <div>{checkingDeck ? "Loading Deck checks…" : "No detailed Valve checks available."}</div>}
       <small>{data.total ? data.total + " community reports. " : ""}ProtonDB tiers cover Linux overall. Open reports for Deck performance and settings.</small>
     </div>}
   </div>;
-}
+});

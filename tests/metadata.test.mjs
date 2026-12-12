@@ -14,10 +14,11 @@ import * as ui from "../src/uiStateCache.ts";
 import * as utils from "../src/utils.ts";
 
 // Exercise the actual page effects with React, without mounting Decky's native UI.
-globalThis.window = { HTMLIFrameElement: class {} };
+globalThis.window = { HTMLIFrameElement: class {}, setTimeout, clearTimeout };
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const defaults = structuredClone(ui.uiStateCache);
 const compiled = new Map();
+const detailCache = load("detailCache.ts", { react: React });
 function load(file, modules) {
   if (!compiled.has(file)) {
     const source = readFileSync(new URL("../src/" + file, import.meta.url), "utf8");
@@ -33,7 +34,8 @@ function load(file, modules) {
   }
   const exports = {};
   const stub = new Proxy({}, { get: () => "div" });
-  compiled.get(file)(exports, (key) => modules[key] ?? (key === "./types" ? types : stub));
+  compiled.get(file)(exports, (key) => modules[key] ?? (key === "./types" ? types :
+    key === "./detailCache" ? detailCache : stub));
   return exports;
 }
 
@@ -835,6 +837,7 @@ test("Details header shows only meaningful Steam discounts and leaves settled ra
   const render = (tab, extra = {}) => renderToStaticMarkup(React.createElement(Prices, { ...props, tab, ...extra }));
   const overview = render("Overview");
   assert.match(overview, /£10.50.*<s[^>]*>£25.00.*All-time low.*£10.00/);
+  assert.equal(render("Overview", { loading: true }), overview, "retain known prices during refresh");
   for (const originalPriceCents of [null, 1050, 900]) {
     assert.doesNotMatch(render("Overview", { listing: { originalPriceCents } }), /<s\b/);
   }
@@ -850,14 +853,19 @@ test("Details header shows only meaningful Steam discounts and leaves settled ra
   assert.equal(render("All Deals"), "");
 });
 
+function captureTimers(t) {
+  const timers = new Set();
+  const original = [window.setTimeout, window.clearTimeout];
+  window.setTimeout = (fn, delay) => { timers.add(fn); fn.delay = delay; return fn; };
+  window.clearTimeout = fn => timers.delete(fn);
+  t.after(() => { [window.setTimeout, window.clearTimeout] = original; });
+  return timers;
+}
+
 test("Overview ignores old media after switching games and works without ProtonDB", async t => {
   const view = await mount(t, { ready: true, count: 2 });
   const pending = [];
-  const timers = new Set();
-  const original = [window.setTimeout, window.clearTimeout];
-  window.setTimeout = fn => { timers.add(fn); return fn; };
-  window.clearTimeout = fn => timers.delete(fn);
-  t.after(() => { [window.setTimeout, window.clearTimeout] = original; });
+  const timers = captureTimers(t);
   const { GameOverview } = load("GameOverview.tsx", {
     react: React, "./utils": utils, "@decky/api": { call(method, id, country, source) {
       const request = Promise.withResolvers();
@@ -865,13 +873,15 @@ test("Overview ignores old media after switching games and works without ProtonD
       return request.promise;
     } },
   });
+  const profiles = new detailCache.DetailCache(16, 120000);
   let tree;
   function Overview({ game }) {
-    tree = GameOverview({ game, country: "GB", cinema: false, autoplay: false });
+    tree = GameOverview.type({ game, country: "GB", cinema: false, autoplay: false, profiles });
     return null;
   }
   const show = async game => {
     await view.render(React.createElement(Overview, { key: game.appId, game }));
+    assert.deepEqual(pending.filter(p => p.id === game.appId).map(p => p.source), ["media"]);
     for (const timer of timers) timer();
   };
   await show({ ...view.games[0], tags: ["Action"] });
@@ -880,6 +890,7 @@ test("Overview ignores old media after switching games and works without ProtonD
   assert.equal([...timers][0], firstTimer, "cloning tags should not restart the profile timer");
   await show(view.games[1]);
   assert.equal(pending.filter(p => p.source === "media").length, 2);
+  assert.equal(pending.filter(p => p.source === "deck").length, 0);
   await act(async () => {
     for (const p of pending.filter(p => p.id === 2)) {
       if (p.source === "proton") p.reject(new Error("offline"));
@@ -894,4 +905,128 @@ test("Overview ignores old media after switching games and works without ProtonD
   assert.deepEqual(gallery.props.data.screenshots, ["second"]);
   assert.deepEqual(gallery.props.data.genres, ["Indie"]);
   assert.equal(gallery.props.data.tier, undefined);
+});
+
+test("Details cache shares requests, retries failures and evicts old entries", async () => {
+  const cache = new detailCache.DetailCache(2, 60000);
+  const pending = Promise.withResolvers();
+  const first = cache.load("GB:1", () => pending.promise);
+  assert.equal(cache.load("GB:1", () => assert.fail("duplicate lookup")), first);
+  pending.resolve(42);
+  await first;
+  assert.equal(cache.peek("GB:1"), 42);
+  await assert.rejects(cache.load("US:1", async () => { throw new Error("offline"); }));
+  await cache.load("US:1", async () => 12);
+  assert.equal(cache.peek("US:1"), 12);
+  await cache.load("GB:2", async () => 10);
+  assert.equal(cache.peek("GB:1"), undefined);
+  const expired = new detailCache.DetailCache(1, 0);
+  await expired.load("key", async () => 1);
+  assert.equal(expired.peek("key"), undefined);
+});
+
+test("Overview joins adjacent media prefetch, reuses it on return and cancels obsolete work", async t => {
+  const view = await mount(t, { ready: true, count: 4 });
+  const timers = captureTimers(t);
+  const profiles = new detailCache.DetailCache(12, 120000);
+  const calls = [];
+  const second = Promise.withResolvers();
+  const { GameOverview } = load("GameOverview.tsx", {
+    react: React, "./utils": utils, "@decky/api": { call: async (_, id, country, source) => {
+      calls.push([id, country, source]);
+      if (source !== "media") return {};
+      if (id === 2) return second.promise;
+      return { screenshots: [country + id] };
+    } },
+  });
+  const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  const frames = [];
+  function Overview({ id, country }) {
+    const tree = GameOverview.type({ game: view.games[id - 1], profiles, country,
+      nextId: id + 1, previousId: id === 1 ? 4 : id - 1 });
+    frames.push(nodes(tree).find(n => n.type.name === "Gallery")?.props.data.screenshots[0]);
+    return null;
+  }
+  const show = (id, country = "GB") => view.render(React.createElement(Overview, { key: country + id, id, country }));
+  await show(1);
+  assert.deepEqual(calls, [[1, "GB", "media"]]);
+  await act(async () => { for (const fn of timers) void fn(); });
+  assert.equal(calls.at(-1)[0], 2);
+  await show(2);
+  assert.equal(frames.at(-1), undefined);
+  await act(async () => second.resolve({ screenshots: ["GB2"] }));
+  assert.equal(frames.at(-1), "GB2");
+  assert.deepEqual(calls.filter(c => c[2] === "media").map(c => c[0]), [1, 2]);
+  frames.length = 0;
+  await show(1);
+  assert.deepEqual(frames, ["GB1"], "no loading frame or extra render on a warm switch");
+  await show(1, "US");
+  assert.equal(frames.at(-1), "US1");
+  await view.unmount();
+  assert.equal(timers.size, 0);
+});
+
+test("Overview skips offers for games passed over and uses cached deals on return", async t => {
+  const view = await mount(t, { ready: true, count: 3 });
+  const timers = captureTimers(t);
+  let tree;
+  function Details() {
+    tree = view.GameDetailsPage({ game: view.games[0], games: view.games, country: "GB" });
+    return null;
+  }
+  const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  const click = label => act(async () => nodes(tree).find(n => n.props["aria-label"] === label).props.onClick());
+  const requests = () => view.pending.filter(p => p.method === "get_game_deals");
+  await view.render(React.createElement(Details));
+  await act(async () => requests()[0].resolve({ itadConfigured: false, deals: [] }));
+  await click("Next game");
+  await click("Next game");
+  await act(async () => { for (const fn of timers) fn(); });
+  assert.deepEqual(requests().map(p => p.args[0]), [1, 3]);
+  await click("Game 1");
+  assert.equal(nodes(tree).find(n => n.props.listing).props.loading, false);
+  assert.equal(requests().length, 2);
+});
+
+test("A stalled DASH trailer falls back, plays at first frame and releases the player", async t => {
+  const view = await mount(t, { ready: true, count: 1 });
+  const timers = captureTimers(t);
+  const original = [globalThis.document, window.MediaSource];
+  globalThis.document = new EventTarget();
+  window.MediaSource = class {};
+  t.after(() => { [globalThis.document, window.MediaSource] = original; });
+  let plays = 0, destroys = 0, settings, initialized;
+  const video = Object.assign(new EventTarget(), {
+    play: async () => { plays++; }, pause() {}, load() {}, removeAttribute() { delete this.src; },
+  });
+  const player = {
+    updateSettings(value) { settings = value; }, on() {},
+    initialize(_, url) { initialized = url; }, destroy() { destroys++; },
+  };
+  const MediaPlayer = Object.assign(() => ({ create: () => player }), { events: { ERROR: "error" } });
+  const { GameOverview } = load("GameOverview.tsx", { react: React, "./utils": utils, dashjs: { MediaPlayer } });
+  const profiles = new detailCache.DetailCache(4, 60000);
+  const sources = ["https://example.com/first.mpd", "https://example.com/second.webm"];
+  await profiles.load("GB:1:media", async () => ({ trailers: [{ name: "Trailer", sources }] }));
+  const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  function Preview() {
+    const tree = GameOverview.type({ game: view.games[0], profiles, country: "GB", autoplay: true });
+    const gallery = nodes(tree).find(n => n.type.name === "Gallery");
+    const trailer = nodes(gallery.type(gallery.props)).find(n => n.type.name === "TrailerVideo");
+    nodes(trailer.type(trailer.props)).find(n => n.type === "video").ref.current = video;
+    return null;
+  }
+  await view.render(React.createElement(Preview));
+  assert.equal(initialized, sources[0]);
+  assert.ok(settings.streaming.abr.limitBitrateByPortal);
+  const timeout = [...timers].find(fn => fn.delay === 6000);
+  await act(async () => timeout());
+  assert.equal(destroys, 1);
+  assert.equal(video.src, sources[1]);
+  await act(async () => { video.dispatchEvent(new Event("loadeddata")); });
+  assert.equal(plays, 1);
+  assert.ok(![...timers].some(fn => fn.delay === 15000));
+  await view.unmount();
+  assert.equal(video.src, undefined);
+  assert.equal(timers.size, 0);
 });

@@ -304,6 +304,7 @@ export const WishlistPage: React.FC = () => {
   const [loading, setLoading] = useState(() => uiStateCache.games.length === 0);
   const [refreshing, setRefreshing] = useState(false);
   const [metadataReady, setMetadataReady] = useState(false);
+  const [detailsPage, setDetailsPage] = useState<React.ReactElement | null>(null);
   const [country, setCountry] = useState(() => uiStateCache.country);
   const [itadConfigured, setItadConfigured] = useState(() => uiStateCache.itadConfigured);
   const [itadError, setItadError] = useState<string | null>(() => uiStateCache.itadError);
@@ -852,7 +853,7 @@ export const WishlistPage: React.FC = () => {
   const scanMc = onWishlist && (filters.minMetacritic > 0 || sortMode === "metacritic");
   const { hltbRunning, mcRunning } = useCardMetadata({
     generation: loadGenRef,
-    enabled: metadataReady && !loading && !refreshing && (onWishlist || onRecent),
+    enabled: !detailsPage && metadataReady && !loading && !refreshing && (onWishlist || onRecent),
     visible: onRecent ? recentGames : visibleGames,
     nextRow: filteredGames.slice(visibleLimit, visibleLimit + columns),
     all: scopedGames,
@@ -1123,7 +1124,6 @@ export const WishlistPage: React.FC = () => {
   }, [activeTab, hotDealsFilters, hotDealsSort, hotDealsIncludeFamily, filters, sortMode,
     organizer, country, itadConfigured, saveOrganizer, applySelection]);
 
-  const [detailsPage, setDetailsPage] = useState<React.ReactElement | null>(null);
   const discoverDetails = useRef<DiscoverDetails | null>(null);
   const detailGames = useRef<WishlistGame[]>([]);
   const collectionsAction = useRef(openCollections);
@@ -1620,6 +1620,7 @@ export const WishlistPage: React.FC = () => {
 
       {activeTab === "hot_deals" ? (
         <HotDealsTab
+          detailsOpen={!!detailsPage}
           restoreCardFocus={enteringBrowser.current}
           wishlistAppIds={wishlistAppIds}
           familyLibrary={familyLibrary}

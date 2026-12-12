@@ -3,7 +3,7 @@ import type { Dispatch, SetStateAction } from "react";
 import { call } from "@decky/api";
 import type { HltbData, WishlistGame } from "./types";
 
-type Metacritic = { score: number | null; url: string | null; loaded: boolean };
+export type Metacritic = { score: number | null; url: string | null; loaded: boolean };
 type Generation = { current: number };
 type Results<T> = Record<string, T>;
 
