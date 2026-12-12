@@ -50,6 +50,49 @@ export const DETAIL_CSS = `
 .dwb-detail-tabs > .is-selected { background:#375978; color:white; }
 .dwb-details-content { flex:1 1 0; min-width:0; overscroll-behavior:contain; min-height:0; overflow-y:auto; padding:.29em; scrollbar-width:thin; scrollbar-color:#50708b transparent; scroll-padding:0.43em; }
 .dwb-kicker { font-size:0.86em; color:#a8c6dc; text-transform:uppercase; font-weight:700; letter-spacing:.06em; }
+.dwb-showcase { display:grid; grid-template-columns:minmax(0,min(60%,59vh)) minmax(0,1fr); gap:1em; align-items:start; }
+.dwb-gallery,.dwb-synopsis { min-width:0; }
+.dwb-screen,.dwb-media-loading { display:grid; place-items:center; position:relative; aspect-ratio:16/9;
+  border-radius:.4em; overflow:hidden; background:#080f16; color:#c1d7ea; }
+.dwb-screen { cursor:pointer; }
+.dwb-screen video,.dwb-screen img { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; }
+.dwb-play { pointer-events:none; background:#0c182bd9; padding:.85em 1em; border-radius:.5em;
+  z-index:1; font-weight:600; color:white; }
+.dwb-play svg { display:block; font-size:1.5em; }
+.dwb-media-controls,.dwb-deck-links,.dwb-deal-strip { display:flex; gap:.45em; align-items:center; }
+.dwb-media-controls { margin-top:.4em; }
+.dwb-media-controls > span,.dwb-deal-strip > span:first-of-type { flex:1; min-width:0; white-space:nowrap;
+  overflow:hidden; text-overflow:ellipsis; font-size:.88em; }
+.dwb-details .dwb-media-controls button { flex:none; padding:.35em .65em !important; min-height:2em !important; }
+.dwb-media-controls svg { vertical-align:middle; }
+.dwb-synopsis .dwb-about { padding:.15em; display:block; font-size:.94em; }
+.dwb-synopsis .dwb-about .clamped { -webkit-line-clamp:5; }
+.dwb-synopsis .dwb-about b { display:block; margin-top:.2em; font-size:.9em; }
+.dwb-tags,.dwb-features { margin-top:.55em; font-size:.86em; line-height:1.4; overflow-wrap:anywhere; color:#a6d9fb; }
+.dwb-features { color:#b8cbd8; }
+.dwb-overview .dwb-hltb { padding:.48em .75em; margin:.55em 0; }
+.dwb-overview .dwb-hltb strong { font-size:1.12em; }
+.dwb-deck-links { font-size:.85em; flex-wrap:wrap; margin-top:.7em; }
+.dwb-details .dwb-deck-links button { flex:auto; padding:.38em .5em !important; }
+.dwb-checks { padding:.7em; line-height:1.6; font-size:.9em; background:#172b3c; }
+.dwb-deal-strip { margin-top:.6em; background:#09162399; padding:.65em .8em; border-radius:.4em;
+  gap:.65em; font-size:.94em; flex-wrap:wrap; }
+.dwb-deal-strip strong:first-child { color:white; font-size:1.2em; }
+.dwb-deal-strip b { padding:.1em .35em; background:#405f1e; color:#c5fa76; border-radius:.2em; }
+.dwb-history .dwb-comparison { margin-top:1em; }
+@media(max-width:720px) {
+  .dwb-showcase { grid-template-columns:minmax(0,1fr); }
+  .dwb-deal-strip > span:first-of-type { min-width:6em; }
+}
+.dwb-detail-page.dwb-cinema { background:#05090e; padding:0; }
+.dwb-cinema .dwb-details { max-width:none; }
+.dwb-detail-page.dwb-cinema :is(.dwb-detail-nav,.dwb-detail-info,.dwb-detail-tabs,.dwb-detail-actions,
+  .dwb-synopsis,.dwb-hltb,.dwb-deck-links,.dwb-checks,.dwb-deal-strip) { display:none !important; }
+.dwb-cinema :is(.dwb-detail-layout,.dwb-detail-pane,.dwb-details-content,.dwb-overview,.dwb-showcase,.dwb-gallery) {
+  display:flex; flex-direction:column; flex:1; min-height:0; }
+.dwb-cinema .dwb-showcase { align-items:stretch; }
+.dwb-cinema .dwb-screen { aspect-ratio:auto; flex:1; }
+.dwb-cinema .dwb-media-controls { padding:0 2em max(45px,5vh); }
 .dwb-comparison { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0.71em; }
 .dwb-comparison section { background:#09162399; padding:0.93em 1.14em; min-width:0; border-radius:.5em;
   overflow-wrap:anywhere; line-height:1.4; }

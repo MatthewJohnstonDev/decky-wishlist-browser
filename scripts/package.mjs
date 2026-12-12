@@ -64,6 +64,9 @@ if (fs.existsSync(zipPath)) {
   fs.rmSync(zipPath, { force: true });
 }
 
+fs.copyFileSync(path.join(projectRoot, "node_modules/dashjs/LICENSE.md"), path.join(pluginStageDir, "dashjs-LICENSE.md"));
+fs.copyFileSync(path.join(projectRoot, "node_modules/dashjs/dist/modern/esm/dash.all.min.js.LICENSE.txt"), path.join(pluginStageDir, "dashjs-notices.txt"));
+
 for (const relPath of [...REQUIRED_FILES, ...extraModuleFiles]) {
   const src = path.join(projectRoot, relPath);
   const dest = path.join(pluginStageDir, relPath);

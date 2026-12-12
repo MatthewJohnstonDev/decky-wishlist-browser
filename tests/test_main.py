@@ -329,6 +329,46 @@ class PluginEndToEndTest(unittest.TestCase):
             get()
             self.assertEqual(request.call_count, 4)
 
+    def test_game_profile_streams_features_and_cache(self):
+        base = "https://video.akamai.steamstatic.com/"
+        movie = {"name": "Demo", "highlight": True, "dash_av1": base + "a.mpd",
+                 "dash_h264": base + "b.mpd", "thumbnail": base + "cover.jpg"}
+        info = {"movies": [{"mp4": {"480": base + "clip.mp4"}}, movie,
+                           {"dash_h264": "https://fake.steamstatic.com.example.org/clip.mpd"}],
+                "screenshots": [{"path_full": base + "1.jpg"}, {"path_full": "file:///bad"}],
+                "categories": [{"id": 22, "description": "Steam Achievements"},
+                               {"id": 9, "description": "Co-op"}],
+                "genres": [{"description": "RPG"}], "short_description": "A &amp; B"}
+        with mock.patch.object(self.plugin, "_http_get_json", return_value={"42": {"data": info}}) as fetch:
+            data = asyncio.run(self.plugin.get_game_profile(42, "GB", "media"))
+            self.assertEqual(len(data["trailers"]), 2)
+            self.assertEqual(data["trailers"][0]["sources"], [base + "b.mpd", base + "a.mpd"])
+            self.assertEqual(data["screenshots"], [base + "1.jpg"])
+            self.assertEqual(data["features"][0], "Co-op")
+            self.assertEqual(data["description"], "A & B")
+            self.assertEqual(data["genres"], ["RPG"])
+            asyncio.run(self.plugin.get_game_profile(42, "GB", "media"))
+            self.assertEqual(fetch.call_count, 1)
+            asyncio.run(self.plugin.get_game_profile(42, "US", "media"))
+            self.assertEqual(fetch.call_count, 2)
+            asyncio.run(self.plugin.clear_cache())
+            asyncio.run(self.plugin.get_game_profile(42, "GB", "media"))
+            self.assertEqual(fetch.call_count, 3)
+
+    def test_profile_sources_fail_independently(self):
+        get = lambda source: asyncio.run(self.plugin.get_game_profile(42, "GB", source))
+        deck = {"results": {"resolved_category": 2, "resolved_items": [
+            {"loc_token": "#SteamDeckVerified_TestResult_LauncherInteractionIssues", "display_type": 2}]}}
+        with mock.patch.object(self.plugin, "_http_get_json", side_effect=[
+                OSError(), deck, {"tier": "gold", "total": 52}]):
+            self.assertEqual(get("media"), {})
+            self.assertIn("Launcher", get("deck")["checks"][0]["text"])
+            self.assertEqual(get("proton"), {"tier": "Gold", "total": 52})
+        with mock.patch.object(self.plugin, "_http_get_text", return_value='<a class="app_tag">Indie</a>'):
+            self.assertEqual(get("tags"), {"tags": ["Indie"]})
+        with self.assertRaises(ValueError):
+            asyncio.run(self.plugin.get_game_profile(-1, "GB", "media"))
+
     def test_alerts_only_query_watched_games_and_respect_filters(self):
         asyncio.run(self.plugin.save_settings({
             "country": "GB", "itadApiKey": "test-only", "itadShops": [35],

@@ -153,6 +153,18 @@ export function PriceInsights({ game, id, country, tab = "Price History", best,
     : !id && !loading ? "No IsThereAnyDeal match for this title." : result?.error;
   if (tab === "All Deals") return null;
   if (tab === "Overview") return (
+    <div className="dwb-deal-strip">
+      {best ? <>
+        <strong>{money(best.price)}</strong>
+        {best.cut > 0 && <b>−{best.cut}%</b>}
+        <span title={best.shop}>{best.shop}</span>
+        {rating && <strong style={{ color: rating.color }}>{rating.name}</strong>}
+        {difference != null && <span>{difference === 0 ? "At historical low" : money(Math.abs(difference)) + (difference > 0 ? " above low" : " below low")}</span>}
+        {difference == null && rating && <span>{rating.reason}</span>}
+      </> : loading ? "Checking prices…" : "No price available"}
+    </div>
+  );
+  const comparison = (
     <div className="dwb-comparison">
       <section>
         <div className="dwb-kicker">{loading ? "Checking prices…" : "Best available deal"}</div>
@@ -209,6 +221,7 @@ export function PriceInsights({ game, id, country, tab = "Price History", best,
           <HistoryChart key={scope + months} data={data} start={start} now={now} money={money} />
           <div style={{ fontSize: ".88em" }}>ITAD · {country} · {currency} · Daily lows from recorded changes · No DRM filter · Rating uses all history</div>
         </>}
+        {comparison}
     </Focusable>
   );
 }

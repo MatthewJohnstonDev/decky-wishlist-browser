@@ -718,3 +718,64 @@ test("history navigation follows wrapped controls and skips unavailable chart bu
   assert.equal(verticalTarget(panel, store, 1), earlier);
   assert.equal(verticalTarget(panel, earlier, 1), controls.at(-1));
 });
+
+test("Overview keeps the deal verdict compact and moves comparisons to History", async t => {
+  const { PriceInsights } = load("PriceInsights.tsx", {
+    react: React, "./utils": utils, "./priceHistory": priceHistory,
+    "@decky/ui": { Focusable: ({ children }) => children, DialogButton: "button" },
+  });
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const game = { country: "GB", priceCents: 1050, discountPct: 50,
+    itad: { lowest: { priceCents: 1000, currency: "GBP" } } };
+  const props = { game, id: null, country: "GB", best: { price: 1050, regular: 2100, cut: 50, shop: "Steam" } };
+  const render = tab => renderToStaticMarkup(React.createElement(PriceInsights, { ...props, tab }));
+  const overview = render("Overview");
+  assert.match(overview, /Excellent/);
+  assert.match(overview, /£0.50 above low/);
+  assert.doesNotMatch(overview, /Average sale|Price comparison/);
+  assert.match(render("Price History"), /Price comparison/);
+  assert.equal(render("All Deals"), "");
+});
+
+test("Overview ignores old media after switching games and works without ProtonDB", async t => {
+  const view = await mount(t, { ready: true, count: 2 });
+  const pending = [];
+  const timers = new Set();
+  const original = [window.setTimeout, window.clearTimeout];
+  window.setTimeout = fn => { timers.add(fn); return fn; };
+  window.clearTimeout = fn => timers.delete(fn);
+  t.after(() => { [window.setTimeout, window.clearTimeout] = original; });
+  const { GameOverview } = load("GameOverview.tsx", {
+    react: React, "./utils": utils, "@decky/api": { call(method, id, country, source) {
+      const request = Promise.withResolvers();
+      pending.push({ method, id, country, source, ...request });
+      return request.promise;
+    } },
+  });
+  let tree;
+  function Overview({ game }) {
+    tree = GameOverview({ game, country: "GB", cinema: false, autoplay: false });
+    return null;
+  }
+  const show = async game => {
+    await view.render(React.createElement(Overview, { key: game.appId, game }));
+    for (const timer of timers) timer();
+  };
+  await show(view.games[0]);
+  await show(view.games[1]);
+  assert.equal(pending.filter(p => p.source === "media").length, 2);
+  await act(async () => {
+    for (const p of pending.filter(p => p.id === 2)) {
+      if (p.source === "proton") p.reject(new Error("offline"));
+      else p.resolve(p.source === "media" ? { screenshots: ["second"], genres: ["Indie"] } : {});
+    }
+  });
+  await act(async () => {
+    for (const p of pending.filter(p => p.id === 1)) p.resolve({ screenshots: ["first"] });
+  });
+  const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  const gallery = nodes(tree).find(el => el.type.name === "Gallery");
+  assert.deepEqual(gallery.props.data.screenshots, ["second"]);
+  assert.deepEqual(gallery.props.data.genres, ["Indie"]);
+  assert.equal(gallery.props.data.tier, undefined);
+});

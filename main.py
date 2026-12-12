@@ -48,6 +48,7 @@ from py_modules.cache import (  # noqa: E402
     STORE_CACHE_TTL_SECONDS,
     WISHLIST_MEM_TTL_SECONDS,
 )
+from py_modules.game_profile import parse_deck, parse_media, parse_proton, parse_tags  # noqa: E402
 from py_modules.hltb import (  # noqa: E402
     HLTB_BATCH_WORKERS,
     HltbClient,
@@ -146,6 +147,7 @@ class Plugin:
         self._mc_pool = ServicePool(self._io_pool, MC_BATCH_WORKERS)
         self._steam_rate_limit_state: List[float] = [0.0]
         self._inflight_wishlist: Dict[Tuple[Any, ...], asyncio.Task[Dict[str, Any]]] = {}
+        self._profile_cache = BoundedLRUDict(512)
         self._last_error: Optional[str] = None
         self._settings: Dict[str, Any] = dict(DEFAULT_SETTINGS)
 
@@ -681,6 +683,41 @@ class Plugin:
         )
         return {"results": results}
 
+    async def get_game_profile(self, app_id: int, country: str, source: str) -> Dict[str, Any]:
+        if type(app_id) is not int or not 0 < app_id <= 4294967295:
+            raise ValueError("Invalid app ID")
+        region = normalize_country(country)
+        key = (app_id, region, source)
+        cached = self._profile_cache.get(key)
+        if cached and cached[0] > time.monotonic():
+            return cached[1]
+
+        def fetch():
+            steam = "https://store.steampowered.com"
+            if source == "media":
+                url = (f"{steam}/api/appdetails?appids={app_id}&cc={region}&l=english"
+                       "&filters=movies,screenshots,categories,genres,basic")
+                data = self._http_get_json(url)[str(app_id)]["data"]
+                return parse_media(data)
+            if source == "tags":
+                html = self._http_get_text(f"{steam}/app/{app_id}/?cc={region}&l=english")
+                return {"tags": parse_tags(html)}
+            if source == "deck":
+                url = f"{steam}/saleaction/ajaxgetdeckappcompatibilityreport?nAppID={app_id}&l=english"
+                return parse_deck(self._http_get_json(url))
+            if source == "proton":
+                return parse_proton(self._http_get_json(
+                    f"https://www.protondb.com/api/v1/reports/summaries/{app_id}.json"))
+            raise ValueError("Unknown profile source")
+
+        try:
+            data = await asyncio.to_thread(self._store_pool.run, fetch)
+        except Exception:
+            # Missing trailers, unavailable reports and delisted games are independent.
+            data = {}
+        self._profile_cache[key] = (time.monotonic() + (3600 if data else 120), data)
+        return data
+
     async def get_price_history(self, game_id: str, country: str = "US") -> Dict[str, Any]:
         with self._settings_lock:
             settings = dict(self._settings)
@@ -1120,6 +1157,7 @@ class Plugin:
         try:
             await asyncio.to_thread(self._cache.clear_caches)
             self._hltb.reset_cache()
+            self._profile_cache.clear()
             return {"ok": True, "message": "Cleared wishlist, ITAD, HLTB, and Metacritic caches."}
         except Exception as exc:
             decky.logger.error(f"Failed to clear cache: {exc}")

@@ -6,11 +6,12 @@ import { FaChevronLeft, FaChevronRight, FaSteam, FaStore, FaArrowLeft, FaUsers }
 import { SiEa, SiEpicgames, SiGogdotcom, SiHumblebundle, SiItchdotio, SiUbisoft } from "react-icons/si";
 import { ControllerSupportIcon, DeckCompatIcon, getControllerSupportLabel } from "./DeckCompatIcon";
 import { ActionMenu } from "./GameCard";
+import { GameOverview } from "./GameOverview";
 import { PriceInsights } from "./PriceInsights";
 import { fetchHltb, fetchMetacritic } from "./metadata";
 import type { GameDealsResponse, HltbData, WishlistGame } from "./types";
 import { fetchAppFamilyCopyCount, focusGamepadElement, openSteamStorePage, openWebUrl } from "./steamClient";
-import { countdown, detailOffers, formatCalendarDate, formatHltbHours, formatPrice,
+import { countdown, detailOffers, formatCalendarDate, formatPrice,
   formatReviewCount, getDeckCompatInfo, getMetacriticColor, getReviewColor, type StoreOffer } from "./utils";
 import { revealControl, verticalTarget } from "./detailNavigation";
 import { DETAIL_CSS } from "./detailStyles";
@@ -67,7 +68,11 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   const [tabIndex, setTabIndex] = useState(0);
   const tab = tabs[tabIndex];
   const [sort, setSort] = useState(0);
-  const [expanded, setExpanded] = useState(false);
+  const [cinema, setCinema] = useState(false);
+  const [autoplay, setAutoplay] = useState(() => {
+    try { return window.localStorage.getItem("dwb-muted-autoplay") === "true"; }
+    catch { return false; }
+  });
   const [mcUrl, setMcUrl] = useState(game.metacriticUrl);
   const panel = useRef<HTMLDivElement>(null);
   const [dealsResp, setDealsResp] = useState<GameDealsResponse | null>(null);
@@ -163,6 +168,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   const controller = getControllerSupportLabel(game.controllerSupport);
   const release = formatCalendarDate(game.releaseDate, game.releaseText);
   const close = () => onReturn(game.appId);
+  const back = () => cinema ? setCinema(false) : close();
   const visit = (offer?: StoreOffer) => {
     if (!offer || offer.steam) {
       close();
@@ -177,6 +183,11 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     const leave = (run: () => void) => () => { onLeave(); run(); };
     if (onAdd) list.push(["Add to Wishlist", leave(() => onAdd(game))]);
     list.push(["Price alert…", () => showModal(<PriceAlertsModal game={snapshot} />)]);
+    list.push([autoplay ? "Turn off muted autoplay" : "Turn on muted autoplay", () => {
+      setAutoplay(!autoplay);
+      try { window.localStorage.setItem("dwb-muted-autoplay", String(!autoplay)); }
+      catch { toaster.toast({ title: "Autoplay", body: "Preference only saved for this session." }); }
+    }]);
     if (onCollections) list.push(["Manage collections…", leave(() => onCollections(game))]);
     list.push(["Open IsThereAnyDeal", () => { close(); openWebUrl(itadUrl); }]);
     if (mcUrl) list.push(["Open Metacritic", () => { close(); openWebUrl(mcUrl); }]);
@@ -216,7 +227,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     const next = sequence[index + step];
     if (!next) return;
     setIndex(index + step);
-    setExpanded(false);
+    setCinema(false);
     setDealsResp(null);
     setLoading(true);
     setMcUrl(next.metacriticUrl);
@@ -226,14 +237,14 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   };
 
   return (
-    <main className="dwb-detail-page" aria-label="Deals & Details">
+    <main className={cinema ? "dwb-detail-page dwb-cinema" : "dwb-detail-page"} aria-label="Deals & Details">
       <style>{DETAIL_CSS}</style>
       <Focusable ref={panel} className="dwb-details" flow-children="column" data-dcc-ignore="true"
-        onCancelActionDescription="Back"
+        onCancelActionDescription={cinema ? "Exit fullscreen" : "Back"}
         onCancelButton={event => {
           event.stopPropagation();
           event.preventDefault();
-          close();
+          back();
         }}
         onKeyDown={event => {
           if ((event.key === "ArrowUp" || event.key === "ArrowDown") &&
@@ -243,7 +254,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
           } else if (event.key === "Escape") {
             event.stopPropagation();
             event.preventDefault();
-            close();
+            back();
           }
         }}
         onMenuActionDescription="Game actions" onMenuButton={actions}
@@ -261,6 +272,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
           event.stopPropagation();
           event.preventDefault();
           if (is_repeat) return;
+          setCinema(false);
           if (button === TRIGGER_LEFT || button === TRIGGER_RIGHT) move(button === TRIGGER_LEFT ? -1 : 1);
           else setTabIndex((tabIndex + (button === BUMPER_LEFT ? -1 : 1) + tabs.length) % tabs.length);
         }}>
@@ -302,23 +314,11 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
             </Focusable>
 
             <Focusable className="dwb-details-content" flow-children="column">
+              {tab === "Overview" && <GameOverview key={"overview-" + game.appId} game={game} country={country}
+                hltb={hltb} cinema={cinema} toggleCinema={() => setCinema(v => !v)} autoplay={autoplay} />}
               <PriceInsights key={game.appId} tab={tab} best={best} game={snapshot} now={now}
                 id={id} country={country} configured={dealsResp?.itadConfigured} loading={loading} />
-              {tab === "Overview" && <>
-                {!game.isComingSoon && <div className="dwb-hltb">
-                  <div className="dwb-kicker">HowLongToBeat</div>
-                  {[["Main story", hltb?.mainHours], ["Main + extras", hltb?.mainExtraHours],
-                    ["Completionist", hltb?.completionistHours]].map(([label, hours]) => (
-                    <div key={String(label)}>{label}<strong>{formatHltbHours(Number(hours)) || "—"}</strong></div>
-                  ))}
-                </div>}
-                {game.shortDescription && <Focusable focusClassName="dwb-highlight" className="dwb-about"
-                  onActivate={() => setExpanded(v => !v)} onClick={() => setExpanded(v => !v)}
-                  onOKActionDescription={expanded ? "Collapse" : "Read more"}>
-                  <span className={expanded ? "" : "clamped"}>{game.shortDescription}</span>
-                  <b>{expanded ? "Less" : "More"}</b>
-                </Focusable>}
-              </>}
+
               {tab === "All Deals" && <>
                 <div className="dwb-deal-sort">
                   <span>{loading ? "Checking offers…" : dealsResp?.itadError ||
@@ -353,7 +353,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
             </Focusable>
             <Focusable flow-children="row" className="dwb-detail-actions">
               {best && !best.steam && best.url &&
-                <DialogButtonPrimary onClick={() => visit(best)}><span title={best.shop}>Open {best.shop}</span></DialogButtonPrimary>}
+                <DialogButtonPrimary onClick={() => visit(best)}><span title={best.shop}>Open {best.shop} · {money(best.price)}</span></DialogButtonPrimary>}
               <DialogButton onClick={() => visit()}>Steam Store</DialogButton>
               <DialogButton onClick={actions}>Game actions</DialogButton>
             </Focusable>
