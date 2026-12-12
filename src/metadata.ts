@@ -8,9 +8,9 @@ type Generation = { current: number };
 type Results<T> = Record<string, T>;
 
 // A detail modal can join a batch already fetching its card, and vice versa.
-function sharedLookup<T>(request: (games: WishlistGame[]) => Promise<{ results: Results<T> }>) {
+function sharedLookup<T>(request: (games: Pick<WishlistGame, "appId" | "name">[]) => Promise<{ results: Results<T> }>) {
   const pending = new Map<number, Promise<Results<T>>>();
-  return async (games: WishlistGame[]): Promise<Results<T>> => {
+  return async (games: Pick<WishlistGame, "appId" | "name">[]): Promise<Results<T>> => {
     const missing = games.filter((g) => !pending.has(g.appId));
     if (missing.length) {
       const response = request(missing)

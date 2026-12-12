@@ -58,6 +58,20 @@ export interface WishlistSettings {
   itadDrmFilter: ItadDrmFilter;
 }
 
+export const DEFAULT_VIEW: CardView = { layout: "grid", fields: ["reviews", "playtime", "family", "low"] };
+export const DEFAULT_SETTINGS: WishlistSettings = {
+  itadApiKey: "",
+  country: "AUTO",
+  steamIdOverride: "",
+  hltbDisplay: "main",
+  autoFetchHltb: true,
+  cardsPerRow: 3,
+  cardView: DEFAULT_VIEW,
+  defaultSort: "discount",
+  itadShops: [],
+  itadDrmFilter: "all",
+};
+
 export interface HltbData {
   status: "ok" | "not_found" | "error";
   gameName: string | null;

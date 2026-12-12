@@ -1,3 +1,4 @@
+import { decodeSteamIgnoreListProtobuf, decodeSteamInterestStateProtobuf, encodeSteamAppIdProtobuf } from "../src/steamProtobuf.ts";
 import { smartPresets, toggleMembership, collectionGames, randomGame, removeItem, storageKey } from "../src/collections.ts";
 import { DAY, historyStats, rangeStart, rateDeal } from "../src/priceHistory.ts";
 import test from "node:test";
@@ -21,9 +22,6 @@ import {
   countActiveModalFilters,
   countMatchingHotDeals,
   countMatchingWishlist,
-  decodeSteamIgnoreListProtobuf,
-  decodeSteamInterestStateProtobuf,
-  encodeSteamAppIdProtobuf,
   filterAndSortWishlist,
   filterHotDeals,
   formatFamilyBadgeLabel,

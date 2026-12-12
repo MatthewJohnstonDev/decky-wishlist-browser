@@ -1,3 +1,5 @@
+import { focusGamepadElement } from "./gamepadFocus";
+import { DEFAULT_SETTINGS, DEFAULT_VIEW } from "./types";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { call, toaster } from "@decky/api";
 import {
@@ -29,7 +31,7 @@ import { CollectionsModal } from "./CollectionsModal";
 import { collectionGames, randomGame, readOrganizer, storageKey, type Organizer, type Selection } from "./collections";
 import { FiltersModal } from "./FiltersModal";
 import { useCardMetadata, useMetadataUpdates } from "./metadata";
-import { DEFAULT_VIEW, ViewModal } from "./ViewModal";
+import { ViewModal } from "./ViewModal";
 import { CARD_CSS, GameCard } from "./GameCard";
 import { browserDownOrRight } from "./browserNavigation";
 import { GameDetailsPage } from "./GameDetailsPage";
@@ -42,7 +44,6 @@ import {
   detectCurrentSteamId,
   enrichFamilyCopyCountsForApps,
   fetchSteamFamilyLibrary,
-  focusGamepadElement,
   openSteamStorePage,
   readClientFamilyLibrary,
   readClientWishlistAppIds,
@@ -82,18 +83,6 @@ import {
 } from "./utils";
 
 const PAGE_SIZE = 30;
-
-const DEFAULT_SETTINGS: WishlistSettings = {
-  itadApiKey: "",
-  country: "AUTO",
-  steamIdOverride: "",
-  hltbDisplay: "main",
-  autoFetchHltb: true,
-  cardsPerRow: 3,
-  defaultSort: "discount",
-  itadShops: [],
-  itadDrmFilter: "all",
-};
 
 const SORT_OPTIONS: { data: SortMode; label: string }[] = [
   { data: "discount", label: "Sort: Discount" },
@@ -356,6 +345,8 @@ export const WishlistPage: React.FC = () => {
   }));
   const hotDealsUnexcludedRef = useRef<WishlistGame[]>([]);
 
+  const enteringBrowser = useRef(true);
+  const bumperTarget = useRef<HTMLElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const initialScrollTopRef = useRef(
     uiStateCache.activeTab === "calendar"
@@ -517,6 +508,13 @@ export const WishlistPage: React.FC = () => {
       loadGenRef.current += 1;
     };
   }, [loadWishlist]);
+
+  useLayoutEffect(() => {
+    enteringBrowser.current = false;
+    const target = bumperTarget.current;
+    bumperTarget.current = null;
+    if (target?.isConnected) focusGamepadElement(null, target);
+  }, [activeTab]);
 
   useEffect(() => {
     uiStateCache.activeTab = activeTab;
@@ -1246,6 +1244,7 @@ export const WishlistPage: React.FC = () => {
               const index = (tabs.indexOf(activeTab) + step + tabs.length) % tabs.length;
               // Move focus before the previous tab's card tree unmounts.
               const tab = scrollContainerRef.current?.querySelectorAll<HTMLElement>(".dwb-tab-bar .dwb-tab-group:first-child > .dwb-chip")[index];
+              bumperTarget.current = tab ?? null;
               if (tab) focusGamepadElement(null, tab);
               setActiveTab(tabs[index]);
             }
@@ -1621,6 +1620,7 @@ export const WishlistPage: React.FC = () => {
 
       {activeTab === "hot_deals" ? (
         <HotDealsTab
+          restoreCardFocus={enteringBrowser.current}
           wishlistAppIds={wishlistAppIds}
           familyLibrary={familyLibrary}
           country={country}

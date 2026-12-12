@@ -3,18 +3,55 @@
 const controls = "button, .DialogButton, [role=button], .dwb-detail-tab, .dwb-about, .dwb-retail-row:not(.dwb-kicker)";
 const groups = ".dwb-media-controls, .dwb-deck-links, .dwb-detail-nav, .dwb-detail-tabs, .dwb-history-controls, .dwb-history-cursor, .dwb-detail-actions";
 
-export function verticalTarget(root: HTMLElement, source: EventTarget | null, step: -1 | 1) {
+function currentControl(root: HTMLElement, source: EventTarget | null) {
   const origin = (source as Element | null)?.closest?.<HTMLElement>(controls);
   const current = origin && root.contains(origin) ? origin :
     root.querySelector<HTMLElement>(".dwb-highlight, .gpfocus:is(button, .DialogButton, [role=button])") ??
     root.ownerDocument.activeElement?.closest<HTMLElement>(controls);
-  if (!current || !root.contains(current)) return null;
+  return current && root.contains(current) ? current : null;
+}
+
+// The media player and synopsis are siblings in the DOM, but only form
+// consecutive vertical rows when the responsive layout stacks them.
+function overviewColumns(root: HTMLElement) {
+  const media = root.querySelector?.<HTMLElement>(".dwb-media-controls");
+  const synopsis = root.querySelector?.<HTMLElement>(".dwb-synopsis");
+  if (!media || !synopsis || !synopsis.getClientRects().length ||
+      media.getBoundingClientRect().right > synopsis.getBoundingClientRect().left) return null;
+  return { media, synopsis };
+}
+
+export function horizontalTarget(root: HTMLElement, source: EventTarget | null, step: -1 | 1) {
+  const columns = overviewColumns(root);
+  if (!columns) return null;
+  const current = currentControl(root, source);
+  if (!current) return null;
+  const { media, synopsis } = columns;
+  const inMedia = media.contains(current);
+  if (!inMedia && !synopsis.contains(current)) return null;
+  const row = inMedia ? media : current.closest(".dwb-deck-links");
+  const buttons = row ? Array.from(row.querySelectorAll<HTMLElement>(controls)) : [current];
+  const neighbor = buttons[buttons.indexOf(current) + step];
+  if (neighbor) return neighbor;
+  if (inMedia && step === 1) return synopsis.querySelector<HTMLElement>(controls);
+  if (!inMedia && step === -1) {
+    const player = media.querySelectorAll<HTMLElement>(controls);
+    return player[player.length - 1] ?? null;
+  }
+  return current;
+}
+
+export function verticalTarget(root: HTMLElement, source: EventTarget | null, step: -1 | 1) {
+  const current = currentControl(root, source);
+  if (!current) return null;
+  const columns = overviewColumns(root);
+  const skip = columns?.media.contains(current) ? columns.synopsis : columns?.media;
 
   const rows: HTMLElement[][] = [];
   let lastGroup: Element | null = null;
   let lastTop = 0;
   for (const el of root.querySelectorAll<HTMLElement>(controls)) {
-    if (el.matches(":disabled, [aria-disabled=true], .Disabled") || !el.getClientRects().length) continue;
+    if (skip?.contains(el) || el.matches(":disabled, [aria-disabled=true], .Disabled") || !el.getClientRects().length) continue;
     const group = el.closest(groups);
     const { top, height } = el.getBoundingClientRect();
     if (!group || group !== lastGroup || Math.abs(top - lastTop) > height / 2) {

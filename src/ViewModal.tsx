@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { DialogBody, DialogButton, DialogFooter, DialogHeader, Focusable, ModalRoot } from "@decky/ui";
 import { FaCheck, FaList, FaThLarge } from "react-icons/fa";
-import type { CardField, CardView } from "./types";
+import { DEFAULT_VIEW, type CardField, type CardView } from "./types";
 
 const labels: Record<CardField, string> = {
   reviews: "Steam reviews",
@@ -15,10 +15,9 @@ const labels: Record<CardField, string> = {
 const fields = Object.keys(labels) as CardField[];
 const presets: Record<string, CardField[]> = {
   Compact: [],
-  Standard: ["reviews", "playtime", "family", "low"],
+  Standard: DEFAULT_VIEW.fields,
   Detailed: fields,
 };
-export const DEFAULT_VIEW: CardView = { layout: "grid", fields: presets.Standard };
 
 interface Props {
   initial: CardView;

@@ -1,3 +1,4 @@
+import { focusGamepadElement } from "./gamepadFocus";
 import { PriceAlertsModal } from "./PriceAlertsModal";
 import React, { useEffect, useRef, useState } from "react";
 import { call, toaster } from "@decky/api";
@@ -10,10 +11,10 @@ import { GameOverview } from "./GameOverview";
 import { PriceInsights } from "./PriceInsights";
 import { fetchHltb, fetchMetacritic } from "./metadata";
 import type { GameDealsResponse, HltbData, WishlistGame } from "./types";
-import { fetchAppFamilyCopyCount, focusGamepadElement, openSteamStorePage, openWebUrl } from "./steamClient";
+import { fetchAppFamilyCopyCount, openSteamStorePage, openWebUrl } from "./steamClient";
 import { countdown, detailOffers, formatCalendarDate, formatPrice,
   formatReviewCount, getDeckCompatInfo, getMetacriticColor, getReviewColor, type StoreOffer } from "./utils";
-import { revealControl, verticalTarget } from "./detailNavigation";
+import { horizontalTarget, revealControl, verticalTarget } from "./detailNavigation";
 import { DETAIL_CSS } from "./detailStyles";
 
 const tabs = ["Overview", "All Deals", "Price History"] as const;
@@ -33,6 +34,19 @@ async function copyVoucher(code: string) {
   } catch {
     toaster.toast({ title: "Clipboard unavailable", body: "Voucher code: " + code });
   }
+}
+
+function useTrailerPreference(key: string) {
+  const [enabled, setEnabled] = useState(() => {
+    try { return window.localStorage.getItem(key) !== "false"; }
+    catch { return true; }
+  });
+  const toggle = () => {
+    setEnabled(!enabled);
+    try { window.localStorage.setItem(key, String(!enabled)); }
+    catch { toaster.toast({ title: "Trailer settings", body: "Preference only saved for this session." }); }
+  };
+  return [enabled, toggle] as const;
 }
 
 interface GameDetailsPageProps {
@@ -69,10 +83,9 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   const tab = tabs[tabIndex];
   const [sort, setSort] = useState(0);
   const [cinema, setCinema] = useState(false);
-  const [autoplay, setAutoplay] = useState(() => {
-    try { return window.localStorage.getItem("dwb-muted-autoplay") === "true"; }
-    catch { return false; }
-  });
+  const [autoplay, toggleAutoplay] = useTrailerPreference("dwb-muted-autoplay");
+  const [sound, toggleSound] = useTrailerPreference("dwb-trailer-sound");
+  const firstHero = Math.max(0, Math.min(index - 2, sequence.length - 5));
   const [mcUrl, setMcUrl] = useState(game.metacriticUrl);
   const panel = useRef<HTMLDivElement>(null);
   const [dealsResp, setDealsResp] = useState<GameDealsResponse | null>(null);
@@ -98,29 +111,32 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     };
   }, [game.appId, game.familyCopies]);
 
+  const { appId, name, isComingSoon, metacriticLoaded, metacriticUrl } = game;
+  const needsHltb = !game.hltb || game.hltb.stale;
   useEffect(() => {
+    if (isComingSoon || !name || !needsHltb) return;
     let cancelled = false;
-    setHltb(game.hltb);
-    setMcScore(game.metacriticScore);
-    if (!game.isComingSoon && game.name && (!game.hltb || game.hltb.stale)) {
-      void fetchHltb([game]).then((results) => {
-        const entry = results[game.appId];
-        if (cancelled || !entry) return;
-        setHltb(entry);
-        onHltbLoaded?.(game.appId, entry);
-      });
-    }
-    if (!game.isComingSoon && !game.metacriticLoaded) {
-      void fetchMetacritic([game]).then((results) => {
-        const entry = results[game.appId];
-        if (cancelled || !entry?.loaded) return;
-        setMcScore(entry.score);
-        setMcUrl(entry.url || game.metacriticUrl);
-        onMetacriticLoaded?.(game.appId, entry);
-      });
-    }
+    void fetchHltb([{ appId, name }]).then(results => {
+      const entry = results[appId];
+      if (cancelled || !entry) return;
+      setHltb(entry);
+      onHltbLoaded?.(appId, entry);
+    });
     return () => { cancelled = true; };
-  }, [game, onHltbLoaded, onMetacriticLoaded]);
+  }, [appId, name, isComingSoon, needsHltb, onHltbLoaded]);
+
+  useEffect(() => {
+    if (isComingSoon || metacriticLoaded) return;
+    let cancelled = false;
+    void fetchMetacritic([{ appId, name }]).then(results => {
+      const entry = results[appId];
+      if (cancelled || !entry?.loaded) return;
+      setMcScore(entry.score);
+      setMcUrl(entry.url || metacriticUrl);
+      onMetacriticLoaded?.(appId, entry);
+    });
+    return () => { cancelled = true; };
+  }, [appId, name, isComingSoon, metacriticLoaded, metacriticUrl, onMetacriticLoaded]);
 
   useEffect(() => {
     let cancelled = false;
@@ -183,11 +199,8 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     const leave = (run: () => void) => () => { onLeave(); run(); };
     if (onAdd) list.push(["Add to Wishlist", leave(() => onAdd(game))]);
     list.push(["Price alert…", () => showModal(<PriceAlertsModal game={snapshot} />)]);
-    list.push([autoplay ? "Turn off muted autoplay" : "Turn on muted autoplay", () => {
-      setAutoplay(!autoplay);
-      try { window.localStorage.setItem("dwb-muted-autoplay", String(!autoplay)); }
-      catch { toaster.toast({ title: "Autoplay", body: "Preference only saved for this session." }); }
-    }]);
+    list.push([autoplay ? "Turn off trailer autoplay" : "Turn on trailer autoplay", toggleAutoplay]);
+    list.push([sound ? "Turn off trailer sound" : "Turn on trailer sound", toggleSound]);
     if (onCollections) list.push(["Manage collections…", leave(() => onCollections(game))]);
     list.push(["Open IsThereAnyDeal", () => { close(); openWebUrl(itadUrl); }]);
     if (mcUrl) list.push(["Open Metacritic", () => { close(); openWebUrl(mcUrl); }]);
@@ -198,10 +211,10 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     if (onRequestRemoveFromWishlist) list.push(["Remove from Wishlist…", leave(() => onRequestRemoveFromWishlist(game))]);
     showModal(<ActionMenu title={game.name} actions={list} />);
   };
-  const moveFocus = (source: EventTarget | null, step: -1 | 1) => {
+  const moveFocus = (source: EventTarget | null, step: -1 | 1, horizontal = false) => {
     const root = panel.current;
     if (!root) return false;
-    const target = verticalTarget(root, source, step);
+    const target = (horizontal ? horizontalTarget : verticalTarget)(root, source, step);
     if (!target) return false;
     if (!target.matches(".gpfocus, .dwb-highlight, :focus") && !focusGamepadElement(null, target)) return false;
     revealControl(root, target);
@@ -223,9 +236,10 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     return () => window.cancelAnimationFrame(frame);
   }, [index, tabIndex]);
 
+  const switchTab = (step: number) => setTabIndex(i => (i + step + tabs.length) % tabs.length);
   const move = (step: number) => {
     const next = sequence[index + step];
-    if (!next) return;
+    if (!next || !step) return;
     setIndex(index + step);
     setCinema(false);
     setDealsResp(null);
@@ -247,8 +261,9 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
           back();
         }}
         onKeyDown={event => {
-          if ((event.key === "ArrowUp" || event.key === "ArrowDown") &&
-              moveFocus(event.target, event.key === "ArrowUp" ? -1 : 1)) {
+          const horizontal = event.key === "ArrowLeft" || event.key === "ArrowRight";
+          if ((horizontal || event.key === "ArrowUp" || event.key === "ArrowDown") &&
+              moveFocus(event.target, event.key === "ArrowUp" || event.key === "ArrowLeft" ? -1 : 1, horizontal)) {
             event.preventDefault();
             event.stopPropagation();
           } else if (event.key === "Escape") {
@@ -260,8 +275,10 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
         onMenuActionDescription="Game actions" onMenuButton={actions}
         onButtonDown={event => {
           const { button, is_repeat } = event.detail;
-          if (button === GamepadButton.DIR_UP || button === GamepadButton.DIR_DOWN) {
-            if (moveFocus(event.target, button === GamepadButton.DIR_UP ? -1 : 1)) {
+          const horizontal = button === GamepadButton.DIR_LEFT || button === GamepadButton.DIR_RIGHT;
+          if (horizontal || button === GamepadButton.DIR_UP || button === GamepadButton.DIR_DOWN) {
+            const step = button === GamepadButton.DIR_UP || button === GamepadButton.DIR_LEFT ? -1 : 1;
+            if (moveFocus(event.target, step, horizontal)) {
               event.preventDefault();
               event.stopPropagation();
             }
@@ -274,13 +291,20 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
           if (is_repeat) return;
           setCinema(false);
           if (button === TRIGGER_LEFT || button === TRIGGER_RIGHT) move(button === TRIGGER_LEFT ? -1 : 1);
-          else setTabIndex((tabIndex + (button === BUMPER_LEFT ? -1 : 1) + tabs.length) % tabs.length);
+          else switchTab(button === BUMPER_LEFT ? -1 : 1);
         }}>
         <Focusable flow-children="row" className="dwb-detail-nav">
           <DialogButton onClick={close}><FaArrowLeft /> Back</DialogButton>
-          <DialogButton disabled={!index} onClick={() => move(-1)}><FaChevronLeft /> LT Previous</DialogButton>
-          <span>{index + 1} of {sequence.length}</span>
-          <DialogButton disabled={index === sequence.length - 1} onClick={() => move(1)}>Next RT <FaChevronRight /></DialogButton>
+          <DialogButton aria-label="Previous game" disabled={!index} onClick={() => move(-1)}><FaChevronLeft /> LT</DialogButton>
+          {sequence.slice(firstHero, firstHero + 5).map((item, offset) => (
+            <DialogButton key={item.appId} className="dwb-hero" aria-label={item.name}
+              aria-current={item.appId === game.appId}
+              onClick={() => move(firstHero + offset - index)}>
+              <img title={item.name} data-dcc-ignore="true" src={item.headerImage} alt={item.name} />
+            </DialogButton>
+          ))}
+          <DialogButton aria-label="Next game" disabled={index === sequence.length - 1} onClick={() => move(1)}>RT <FaChevronRight /></DialogButton>
+          <span>{index + 1} / {sequence.length}</span>
         </Focusable>
         <div className="dwb-detail-layout">
           <div className="dwb-detail-info">
@@ -302,22 +326,22 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
           </div>
           <div className="dwb-detail-pane">
             <Focusable className="dwb-detail-tabs" flow-children="row">
-              <span>LB</span>
+              <DialogButton aria-label="Previous tab" onClick={() => switchTab(-1)}>LB</DialogButton>
               {tabs.map((label, i) => (
                 <Focusable key={label} preferredFocus={i === tabIndex} focusClassName="dwb-highlight"
                   className={i === tabIndex ? "dwb-detail-tab is-selected" : "dwb-detail-tab"}
                   onActivate={() => setTabIndex(i)} onClick={() => setTabIndex(i)}>
-                  {label}{i === 1 && !loading && ` (${rows.length})`}
+                  {label}
                 </Focusable>
               ))}
-              <span>RB</span>
+              <DialogButton aria-label="Next tab" onClick={() => switchTab(1)}>RB</DialogButton>
             </Focusable>
 
             <Focusable className="dwb-details-content" flow-children="column">
-              {tab === "Overview" && <GameOverview key={"overview-" + game.appId} game={game} country={country}
-                hltb={hltb} cinema={cinema} toggleCinema={() => setCinema(v => !v)} autoplay={autoplay} />}
-              <PriceInsights key={game.appId} tab={tab} best={best} game={snapshot} now={now}
+              <PriceInsights key={game.appId} tab={tab} best={best} listing={game} game={snapshot} now={now}
                 id={id} country={country} configured={dealsResp?.itadConfigured} loading={loading} />
+              {tab === "Overview" && <GameOverview key={"overview-" + game.appId} game={game} country={country}
+                hltb={hltb} cinema={cinema} toggleCinema={() => setCinema(v => !v)} autoplay={autoplay} sound={sound} toggleSound={toggleSound} />}
 
               {tab === "All Deals" && <>
                 <div className="dwb-deal-sort">

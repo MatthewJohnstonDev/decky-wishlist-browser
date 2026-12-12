@@ -1,3 +1,4 @@
+import { focusGamepadElement } from "./gamepadFocus";
 import React, { useEffect, useRef, useState } from "react";
 import { call } from "@decky/api";
 import { DialogButton, Focusable } from "@decky/ui";
@@ -5,7 +6,7 @@ import { MediaPlayer, type MediaPlayerClass } from "dashjs";
 import { FaChevronLeft, FaChevronRight, FaExpand, FaCompress, FaPlay, FaPause, FaVolumeMute, FaVolumeUp } from "react-icons/fa";
 import type { WishlistGame, HltbData } from "./types";
 import { formatHltbHours, getDeckCompatInfo } from "./utils";
-import { focusGamepadElement, openWebUrl } from "./steamClient";
+import { openWebUrl } from "./steamClient";
 
 interface Trailer { name: string; poster?: string; sources: string[] }
 interface Profile {
@@ -27,16 +28,19 @@ interface Props {
   cinema: boolean;
   toggleCinema: () => void;
   autoplay: boolean;
+  sound: boolean;
+  toggleSound: () => void;
 }
 
 function useProfile(game: WishlistGame, country: string) {
+  const hasTags = Boolean(game.tags?.length);
   const [data, setData] = useState<Profile>({});
   const [loading, setLoading] = useState(true);
   useEffect(() => {
     let active = true;
     const timer = window.setTimeout(() => {
       const sources = ["media", "deck", "proton"];
-      if (!game.tags?.length) sources.push("tags");
+      if (!hasTags) sources.push("tags");
       for (const source of sources) {
         call<[number, string, string], Profile>("get_game_profile", game.appId, country, source)
           .then(value => { if (active) setData(prev => ({ ...prev, ...value })); })
@@ -45,7 +49,7 @@ function useProfile(game: WishlistGame, country: string) {
       }
     }, 300);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [game.appId, country, game.tags]);
+  }, [game.appId, country, hasTags]);
   return { data, loading };
 }
 
@@ -126,14 +130,14 @@ function TrailerVideo({ movie, muted, playing, onPlaying, onFailure }: {
   </>;
 }
 
-function Gallery({ data, cinema, toggleCinema, autoplay }: Pick<Props, "cinema" | "toggleCinema" | "autoplay"> & {data: Profile}) {
+function Gallery({ data, cinema, toggleCinema, autoplay, sound, toggleSound }: Props & {data: Profile}) {
   const movies = data.trailers ?? [];
   const shots = data.screenshots ?? [];
   const total = movies.length + shots.length;
   const [index, setIndex] = useState(0);
   const [started, setStarted] = useState(autoplay);
   const [playing, setPlaying] = useState(autoplay);
-  const [muted, setMuted] = useState(true);
+  const muted = !sound;
   const [error, setError] = useState(false);
   const active = movies[index];
   const image = error && shots.length ? shots[0] : active?.poster || shots[index - movies.length] || shots[0];
@@ -141,7 +145,6 @@ function Gallery({ data, cinema, toggleCinema, autoplay }: Pick<Props, "cinema" 
     setIndex((next + total) % total);
     setStarted(false);
     setPlaying(false);
-    setMuted(true);
     setError(false);
   };
   const play = () => {
@@ -151,7 +154,8 @@ function Gallery({ data, cinema, toggleCinema, autoplay }: Pick<Props, "cinema" 
     setPlaying(!playing);
   };
   useEffect(() => {
-    if (autoplay && active) { setMuted(true); setStarted(true); setPlaying(true); }
+    if (!autoplay) setPlaying(false);
+    else if (active) { setStarted(true); setPlaying(true); }
   }, [autoplay, active]);
   const caption = active ? active.name : "Screenshot " + (index - movies.length + 1) + " of " + shots.length;
   return <div className="dwb-gallery">
@@ -168,7 +172,7 @@ function Gallery({ data, cinema, toggleCinema, autoplay }: Pick<Props, "cinema" 
         {playing ? <FaPause /> : <FaPlay />}
       </DialogButton>}
       <span title={caption}>{caption}</span>
-      {active && <DialogButton aria-label={muted ? "Unmute" : "Mute"} onClick={() => setMuted(!muted)}>
+      {active && <DialogButton aria-label={muted ? "Unmute" : "Mute"} onClick={toggleSound}>
         {muted ? <FaVolumeMute /> : <FaVolumeUp />}
       </DialogButton>}
       <DialogButton className="dwb-expand" aria-label={cinema ? "Exit fullscreen" : "Fullscreen"} onClick={toggleCinema}>

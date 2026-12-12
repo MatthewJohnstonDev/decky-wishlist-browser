@@ -220,7 +220,7 @@ class HttpConnectionPool:
                 location = resp_headers.get("Location")
                 if location:
                     target_url = urllib.parse.urljoin(current_url, location)
-                    if "ITAD-API-Key" in req_headers:
+                    if any(name.lower() == "itad-api-key" for name in req_headers):
                         target_parts = urllib.parse.urlsplit(target_url)
                         if target_parts.scheme != "https" or target_parts.netloc != "api.isthereanydeal.com":
                             raise urllib.error.URLError("Unexpected ITAD redirect")

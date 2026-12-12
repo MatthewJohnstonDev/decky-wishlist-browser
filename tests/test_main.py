@@ -293,6 +293,52 @@ class PluginEndToEndTest(unittest.TestCase):
         asyncio.run(self.plugin._unload())
         self.tmpdir.cleanup()
 
+    def test_invalid_profile_source_rejected_before_lookup(self):
+        with mock.patch.object(self.plugin._store_pool, "run") as worker:
+            for source in ("unexpected", None, []):
+                with self.assertRaisesRegex(ValueError, "Unknown profile source"):
+                    asyncio.run(self.plugin.get_game_profile(42, "GB", source))
+            worker.assert_not_called()
+        self.assertFalse(self.plugin._profile_cache)
+
+    def test_settings_failed_writes_preserve_disk_and_memory(self):
+        original = asyncio.run(self.plugin.save_settings({"country": "GB", "itadApiKey": "original"}))
+        path = self.plugin.settings_path
+        for failure in ("fsync", "replace"):
+            with self.subTest(failure=failure), mock.patch.object(main.os, failure, side_effect=OSError("disk error")):
+                with self.assertRaises(OSError):
+                    asyncio.run(self.plugin.save_settings({"country": "US"}))
+                with self.assertRaises(OSError):
+                    asyncio.run(self.plugin.reset_settings())
+                with self.assertRaises(OSError):
+                    self.plugin._persist_key_from_lan_setup("replacement")
+                self.assertEqual(asyncio.run(self.plugin.get_settings()), original)
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8")), original)
+                self.assertFalse(list(path.parent.glob(".settings-*.tmp")))
+        asyncio.run(self.plugin.save_settings({"country": "CA"}))
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["country"], "CA")
+
+    def test_itad_key_verification_keeps_key_out_of_url_and_errors(self):
+        key = "private-test-value"
+        with mock.patch.object(self.plugin, "_http_post_json", return_value={"prices": []}) as post:
+            self.assertTrue(asyncio.run(self.plugin.test_itad_key(key))["ok"])
+            self.assertEqual(post.call_args.args[0], "https://api.isthereanydeal.com/games/overview/v2?country=US")
+            self.assertEqual(post.call_args.kwargs["headers"], {"ITAD-API-Key": key})
+            post.side_effect = ValueError("Invalid header " + key)
+            error = asyncio.run(self.plugin.test_itad_key(key))
+            self.assertFalse(error["ok"])
+            self.assertNotIn(key, error["message"])
+
+    def test_itad_redirect_guard_blocks_foreign_hosts_and_downgrades(self):
+        pool = self.plugin._http_pool
+        for url in ("https://example.org/", "http://api.isthereanydeal.com/"):
+            conn = mock.Mock()
+            conn.getresponse.return_value = mock.Mock(status=307, headers={"Location": url}, will_close=True)
+            with mock.patch.object(pool, "_borrow", return_value=(conn, False)) as borrow:
+                with self.assertRaisesRegex(urllib.error.URLError, "Unexpected ITAD redirect"):
+                    pool.post_json("https://api.isthereanydeal.com/deals/v2", {}, {"itad-api-key": "test"})
+                borrow.assert_called_once()
+
     def test_price_history_normalization_cache_and_scope(self):
         gid = "95f24493-7f9e-4398-a173-d15f7866dac5"
         def get(region="GB"):
@@ -573,6 +619,8 @@ class PluginEndToEndTest(unittest.TestCase):
                 calls["itad_lookup"] += 1
                 return {"app/1145360": "gid-hades"}
             if "/games/overview/v2" in url:
+                self.assertEqual(headers, {"ITAD-API-Key": "valid-key"})
+                self.assertNotIn("key=", url)
                 calls["itad_overview"] += 1
                 return {
                     "prices": [
@@ -809,10 +857,13 @@ class PluginEndToEndTest(unittest.TestCase):
         )
         requested_urls = []
 
-        def fake_post(url, _payload):
+        def fake_post(url, _payload, headers=None):
             requested_urls.append(url)
             if "/lookup/id/shop/61/v1" in url:
+                self.assertIsNone(headers)
                 return {"app/504230": "gid-celeste"}
+            self.assertEqual(headers, {"ITAD-API-Key": "shop-key"})
+            self.assertNotIn("key=", url)
             return [
                 {
                     "id": "gid-celeste",
@@ -886,8 +937,10 @@ class PluginEndToEndTest(unittest.TestCase):
         asyncio.run(self.plugin.save_settings({"itadApiKey": "valid-key"}))
         deals_calls = {"count": 0}
 
-        def fake_post(url, payload):
+        def fake_post(url, payload, headers=None):
             if "/deals/v2" in url:
+                self.assertEqual(headers, {"ITAD-API-Key": "valid-key"})
+                self.assertEqual(url, "https://api.isthereanydeal.com/deals/v2")
                 deals_calls["count"] += 1
                 return {
                     "nextOffset": 3,
@@ -1043,7 +1096,7 @@ class PluginEndToEndTest(unittest.TestCase):
             [217490, 49520],
         )
 
-        def fake_post(url, _payload):
+        def fake_post(url, _payload, headers=None):
             if "/deals/v2" in url:
                 return {
                     "nextOffset": 3,
@@ -1203,7 +1256,7 @@ class PluginEndToEndTest(unittest.TestCase):
         asyncio.run(self.plugin.save_settings({"itadApiKey": "valid-key"}))
         calls = {"reverse": 0, "prices": 0}
 
-        def fake_post(url, payload):
+        def fake_post(url, payload, headers=None):
             if "/lookup/shop/61/id/v1" in url:
                 calls["reverse"] += 1
                 return {gid: [f"app/{2000 + i}"] for i, gid in enumerate(payload)}

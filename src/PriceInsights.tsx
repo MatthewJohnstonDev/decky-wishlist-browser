@@ -1,5 +1,5 @@
+import { focusGamepadElement } from "./gamepadFocus";
 import React, { useEffect, useMemo, useState } from "react";
-import { focusGamepadElement } from "./steamClient";
 import { call } from "@decky/api";
 import { DialogButton, Focusable } from "@decky/ui";
 import { historyStats, rangeStart, rateDeal, DAY, type Change, type Scope } from "./priceHistory";
@@ -100,6 +100,7 @@ function HistoryChart({ data, start, now, money }: ChartProps) {
 
 interface Props {
   game: WishlistGame;
+  listing?: WishlistGame;
   id: string | null;
   country: string;
   tab?: "Overview" | "All Deals" | "Price History";
@@ -109,16 +110,17 @@ interface Props {
   loading?: boolean;
 }
 
-export function PriceInsights({ game, id, country, tab = "Price History", best,
+export function PriceInsights({ game, listing = game, id, country, tab = "Price History", best,
   now = Date.now() / 1000, configured, loading }: Props) {
   const [months, setMonths] = useState(12);
   const [scope, setScope] = useState<Scope>("Both");
-  const [result, setResult] = useState<Response>();
+  const [history, setHistory] = useState<{ id: string; country: string; result: Response }>();
   const historyId = configured === false ? null : id;
+  const result = history && history.id === historyId && history.country === country ? history.result : undefined;
   useEffect(() => {
     let cancelled = false;
-    setResult(undefined);
     if (!historyId) return;
+    const setResult = (result: Response) => setHistory({ id: historyId, country, result });
     const fetchHistory = () => {
       call<[string, string], Response>("get_price_history", historyId, country)
         .then(r => { if (!cancelled) setResult(r); })
@@ -146,7 +148,9 @@ export function PriceInsights({ game, id, country, tab = "Price History", best,
     ? Date.parse(recorded.timestamp) / 1000 : NaN;
   const last = Math.max(all.low && all.low.price === low ? all.low.time : 0,
     Number.isFinite(overviewDate) ? overviewDate : 0);
-  const rating = rateDeal(price, low, all.average);
+  const pending = loading || (historyId && !result);
+  const rating = pending ? null : rateDeal(price, low, all.average);
+  const regular = listing.originalPriceCents ?? (listing.discountPct === 0 ? listing.priceCents : null);
   const difference = price != null && low != null ? price - low : null;
   const position = price == null ? null : rangePosition(low, price, best?.regular ?? null);
   const unavailable = configured === false ? "Add an IsThereAnyDeal key in Decky settings for price history."
@@ -154,14 +158,11 @@ export function PriceInsights({ game, id, country, tab = "Price History", best,
   if (tab === "All Deals") return null;
   if (tab === "Overview") return (
     <div className="dwb-deal-strip">
-      {best ? <>
-        <strong>{money(best.price)}</strong>
-        {best.cut > 0 && <b>−{best.cut}%</b>}
-        <span title={best.shop}>{best.shop}</span>
-        {rating && <strong style={{ color: rating.color }}>{rating.name}</strong>}
-        {difference != null && <span>{difference === 0 ? "At historical low" : money(Math.abs(difference)) + (difference > 0 ? " above low" : " below low")}</span>}
-        {difference == null && rating && <span>{rating.reason}</span>}
-      </> : loading ? "Checking prices…" : "No price available"}
+      <div><span title={best?.shop}>Current{best && " · " + best.shop}</span>
+        <strong>{loading ? "…" : best ? money(best.price) : "—"}</strong></div>
+      <div><span>Best ever</span><strong>{pending ? "…" : low == null ? "—" : money(low)}</strong></div>
+      <div><span>Steam regular</span>
+        <strong>{formatPrice(regular, listing.country, listing.formattedOriginalPrice) || "—"}</strong></div>
     </div>
   );
   const comparison = (

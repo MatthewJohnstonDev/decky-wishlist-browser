@@ -1,4 +1,5 @@
 import { PriceAlertsModal } from "./PriceAlertsModal";
+import { DEFAULT_SETTINGS } from "./types";
 import React, { useEffect, useState } from "react";
 import { call, openFilePicker, toaster } from "@decky/api";
 import {
@@ -38,18 +39,6 @@ import {
   uiStateCache,
   WISHLIST_CACHE_TTL_MS,
 } from "./uiStateCache";
-
-const DEFAULT_SETTINGS: WishlistSettings = {
-  itadApiKey: "",
-  country: "AUTO",
-  steamIdOverride: "",
-  hltbDisplay: "main",
-  autoFetchHltb: true,
-  cardsPerRow: 3,
-  defaultSort: "discount",
-  itadShops: [],
-  itadDrmFilter: "all",
-};
 
 const DEFAULT_SORT_OPTIONS: { data: SortMode; label: string }[] = [
   { data: "discount", label: "Biggest Discount" },

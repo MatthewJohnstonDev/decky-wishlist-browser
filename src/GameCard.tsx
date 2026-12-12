@@ -3,7 +3,7 @@ import React, { useCallback, useLayoutEffect, useRef } from "react";
 import { DialogBody, DialogButton, DialogHeader, Focusable, ModalRoot, showModal } from "@decky/ui";
 import { FaClock, FaSteam, FaUsers } from "react-icons/fa";
 import { DeckCompatBadge } from "./DeckCompatIcon";
-import { DEFAULT_VIEW } from "./ViewModal";
+import { DEFAULT_VIEW } from "./types";
 import type { CardView, HltbDisplayMode, WishlistGame } from "./types";
 import {
   computeDealMetrics,
@@ -57,8 +57,8 @@ function GameActionsHint() {
         const actions = menu;
         const oldActions = actions.style.order;
         const oldDisplay = display.style.order;
-        actions.style.order = reversed ? "2" : "-2";
-        display.style.order = reversed ? "1" : "-1";
+        actions.style.order = reversed ? "-1" : "1";
+        display.style.order = reversed ? "-2" : "2";
         return () => {
           actions.style.order = oldActions;
           display.style.order = oldDisplay;
@@ -205,13 +205,13 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
         </div>
         <div className="dwb-meta">
           {fields.includes("reviews") && game.reviewPercent != null && (
-            <span style={{ color: getReviewColor(game.reviewPercent) }}>
-              {game.reviewPercent}% ({formatReviewCount(game.reviewCount)})
+            <span className="dwb-reviews" title={game.reviewCount + " reviews"} style={{ color: getReviewColor(game.reviewPercent) }}>
+              {game.reviewPercent}%{!!game.reviewCount && <span> ({formatReviewCount(game.reviewCount)})</span>}
             </span>
           )}
-          {playtime && <span><FaClock size={11} /> {playtime}</span>}
+          {playtime && <span title={playtime}><FaClock size={11} /> {playtime}</span>}
           {fields.includes("family") && !!game.familyCopies && (
-            <span><FaUsers /> {formatFamilyBadgeLabel(game.familyCopies)}</span>
+            <span title={formatFamilyBadgeLabel(game.familyCopies)}><FaUsers /> <span className="dwb-family-text">{formatFamilyBadgeLabel(game.familyCopies)}</span></span>
           )}
           {lowest && lowest.priceCents !== null && (
             <span style={{ color: deal.isHistoricalLow ? "#ffda70" : undefined }}>
@@ -220,7 +220,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
             </span>
           )}
           {fields.includes("metacritic") && game.metacriticScore != null && (
-            <span style={{ color: getMetacriticColor(game.metacriticScore) }}>MC {game.metacriticScore}</span>
+            <span className="dwb-mc" style={{ color: getMetacriticColor(game.metacriticScore) }}>MC {game.metacriticScore}</span>
           )}
         </div>
       </Focusable>
@@ -247,7 +247,16 @@ export const CARD_CSS = `
   .dwb-price b + strong { color:#c5f862; }
   .dwb-price s { color:#a6b2bf; }
   .dwb-shop { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .dwb-meta { flex-wrap:wrap; margin:0 12px; border-top:1px solid #ffffff1c; padding:8px 0 10px; color:#a5d9fa; }
+  .dwb-meta { container-type:inline-size; flex-wrap:nowrap; white-space:nowrap; min-width:0; margin:0 12px; border-top:1px solid #ffffff1c; padding:8px 0 10px; color:#a5d9fa; }
+  .dwb-meta > span { min-width:0; overflow:hidden; text-overflow:ellipsis; line-height:18px; }
+  .dwb-meta > :is(.dwb-mc,.dwb-reviews) { flex:none; }
+  @container (max-width:340px) {
+    .dwb-meta:has(> :nth-child(4)) .dwb-reviews span, .dwb-family-text { display:none; }
+  }
+  @container (max-width:255px) {
+    .dwb-reviews span { display:none; }
+    .dwb-meta > span { font-size:12px; }
+  }
   .dwb-meta:empty { display:none; }
   .dwb-card.dwb-list { display:grid; grid-template-columns:154px minmax(0, 1fr) 32% 25%;
     align-items:center; min-height:76px; }

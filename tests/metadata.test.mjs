@@ -1,5 +1,6 @@
-import { verticalTarget, revealControl } from "../src/detailNavigation.ts";
+import { horizontalTarget, verticalTarget, revealControl } from "../src/detailNavigation.ts";
 import { browserDownOrRight } from "../src/browserNavigation.ts";
+import * as types from "../src/types.ts";
 import * as alerts from "../src/alerts.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -32,7 +33,7 @@ function load(file, modules) {
   }
   const exports = {};
   const stub = new Proxy({}, { get: () => "div" });
-  compiled.get(file)(exports, (key) => modules[key] ?? stub);
+  compiled.get(file)(exports, (key) => modules[key] ?? (key === "./types" ? types : stub));
   return exports;
 }
 
@@ -55,6 +56,7 @@ async function mount(t, { tab = "wishlist", ready = false, length = "any", stale
   }));
   const pending = [];
   const checked = [];
+  let lastModal;
   const modules = {
     react: React,
     "./utils": utils,
@@ -88,7 +90,7 @@ async function mount(t, { tab = "wishlist", ready = false, length = "any", stale
       },
     },
   };
-  modules["@decky/ui"] = new Proxy({ GamepadButton: { BUMPER_LEFT: 5, BUMPER_RIGHT: 6, TRIGGER_LEFT: 7, TRIGGER_RIGHT: 8 }, showModal: element => element }, {
+  modules["@decky/ui"] = new Proxy({ GamepadButton: { BUMPER_LEFT: 5, BUMPER_RIGHT: 6, TRIGGER_LEFT: 7, TRIGGER_RIGHT: 8 }, showModal: element => lastModal = element }, {
     get: (target, key) => target[key] ?? "div",
   });
   modules["./ViewModal"] = load("ViewModal.tsx", modules);
@@ -136,7 +138,7 @@ async function mount(t, { tab = "wishlist", ready = false, length = "any", stale
     return ids.length;
   }
   return {
-    get page() { return page; }, pending, checked, finish, games, render, props, GameDetailsPage, unmount,
+    get page() { return page; }, get modal() { return lastModal; }, pending, checked, finish, games, render, props, GameDetailsPage, unmount,
     items: () => discover ? cache.hotDealsItems : cache.games,
   };
 }
@@ -283,7 +285,7 @@ test("Menu and Y stay together in native footer rows and reset on blur", () => {
       view: { layout: "grid", fields: [] } }).props.onMenuActionDescription;
     assert.equal(hint.type().props.children, "Game actions");
     assert.deepEqual([actions.style.order, display.style.order],
-      direction === "row" ? ["-2", "-1"] : ["2", "1"]);
+      direction === "row" ? ["1", "2"] : ["-1", "-2"]);
     cleanup();
     assert.equal(actions.style.order, "");
     assert.equal(display.style.order, "");
@@ -475,6 +477,59 @@ test("price insights switches ranges and stores without repeating the history re
   const markup = renderToStaticMarkup(chart());
   assert.match(markup, /<svg/);
   assert.match(markup, /£11.00/);
+});
+
+test("Bumper entry to Discover does not restore a cached card over the tab", async t => {
+  const view = await mount(t, { ready: true });
+  ui.uiStateCache.hotDealsLastAppId = 2;
+  const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  const press = button => act(async () => nodes(view.page).find(n => n.props.onOptionsButton)
+    .props.onButtonDown({ detail: { button }, stopPropagation() {}, preventDefault() {} }));
+  for (const button of [6, 6, 5]) {
+    await press(button);
+    if (ui.uiStateCache.activeTab === "hot_deals") {
+      assert.equal(nodes(view.page).find(n => n.props.restoreCardFocus !== undefined).props.restoreCardFocus, false);
+    }
+  }
+  assert.equal(ui.uiStateCache.activeTab, "hot_deals");
+});
+
+test("Details gallery, on-screen bumpers and independent trailer preferences", async t => {
+  const view = await mount(t, { ready: true, count: 8 });
+  const saved = new Map();
+  const previous = window.localStorage;
+  window.localStorage = { getItem: k => saved.get(k), setItem: (k, v) => saved.set(k, v) };
+  t.after(() => { window.localStorage = previous; });
+  let tree;
+  function Details() {
+    tree = view.GameDetailsPage({ game: view.games[3], games: view.games, country: "US" });
+    return null;
+  }
+  const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  const find = key => nodes(tree).find(n => n.props[key] !== undefined).props;
+  const click = label => act(async () => nodes(tree).find(n => n.props["aria-label"] === label).props.onClick());
+  const heroes = () => nodes(tree).filter(n => n.props.className === "dwb-hero");
+  await view.render(React.createElement(Details));
+  assert.equal(heroes().length, 5);
+  assert.equal(heroes()[2].props["aria-current"], true);
+  await click("Game 6");
+  assert.equal(find("autoplay").game.appId, 6);
+  assert.equal(find("autoplay").autoplay, true);
+  assert.equal(find("sound").sound, true);
+  await act(async () => find("sound").toggleSound());
+  assert.equal(find("sound").sound, false);
+  assert.equal(find("autoplay").autoplay, true);
+  find("onMenuButton").onMenuButton();
+  await act(async () => view.modal.props.actions.find(([label]) => label === "Turn off trailer autoplay")[1]());
+  await click("Next tab");
+  assert.equal(find("listing").tab, "All Deals");
+  await click("Next tab");
+  assert.equal(find("listing").tab, "Price History");
+  await click("Previous tab");
+  await click("Previous tab");
+  await view.render(React.createElement(Details, { key: "reopen" }));
+  assert.equal(find("autoplay").autoplay, false);
+  assert.equal(find("sound").sound, false);
 });
 
 test("Details follows the supplied order, keeps the tab and returns the last game", async t => {
@@ -706,6 +761,45 @@ test("Details moves one visible row at a time and returns to the active tab acro
   assert.equal(content.scrollTop, 0);
 });
 
+test("Overview keeps vertical focus in its column as trailer controls arrive", () => {
+  const tab = navControl("tabs", 0, 0, { selected: true });
+  const about = navControl(null, 400, 80);
+  const deck = navControl("links", 400, 200);
+  const proton = navControl("links", 510, 200);
+  const play = navControl("media", 0, 300);
+  const next = navControl("media", 220, 300);
+  const action = navControl("footer", 0, 420);
+  const group = items => ({
+    contains: el => items.includes(el), querySelectorAll: () => items,
+    querySelector: () => items[0], getClientRects: () => [{}],
+  });
+  const links = group([deck, proton]);
+  for (const el of [deck, proton]) {
+    el.closest = selector => selector.includes(".dwb-detail-tab,") ? el : links;
+  }
+  const media = { ...group([play, next]), getBoundingClientRect: () => ({ right: 350 }) };
+  const synopsis = { ...group([about, deck, proton]), getBoundingClientRect: () => ({ left: 400 }) };
+  const panel = group([tab, about, deck, proton, action]);
+  panel.querySelector = () => null;
+  assert.equal(verticalTarget(panel, tab, 1), about);
+  const loaded = group([tab, play, next, about, deck, proton, action]);
+  loaded.querySelector = selector => selector === ".dwb-media-controls" ? media : synopsis;
+  assert.equal(verticalTarget(loaded, tab, 1), about);
+  assert.equal(verticalTarget(loaded, about, -1), tab);
+  assert.equal(verticalTarget(loaded, about, 1), deck);
+  assert.equal(verticalTarget(loaded, play, -1), tab);
+  assert.equal(verticalTarget(loaded, play, 1), action);
+  assert.equal(horizontalTarget(loaded, about, -1), next);
+  assert.equal(horizontalTarget(loaded, next, -1), play);
+  assert.equal(horizontalTarget(loaded, next, 1), about);
+  assert.equal(horizontalTarget(loaded, proton, -1), deck);
+  assert.equal(horizontalTarget(loaded, deck, -1), next);
+  synopsis.getBoundingClientRect = () => ({ left: 0 });
+  assert.equal(verticalTarget(loaded, tab, 1), play);
+  assert.equal(verticalTarget(loaded, about, -1), next);
+  assert.equal(horizontalTarget(loaded, about, -1), null);
+});
+
 test("history navigation follows wrapped controls and skips unavailable chart buttons", () => {
   const range = navControl("controls", 150, 100);
   const store = navControl("controls", 140, 150);
@@ -719,7 +813,7 @@ test("history navigation follows wrapped controls and skips unavailable chart bu
   assert.equal(verticalTarget(panel, earlier, 1), controls.at(-1));
 });
 
-test("Overview keeps the deal verdict compact and moves comparisons to History", async t => {
+test("Overview uses the Steam list price and leaves settled ratings in History", async t => {
   const { PriceInsights } = load("PriceInsights.tsx", {
     react: React, "./utils": utils, "./priceHistory": priceHistory,
     "@decky/ui": { Focusable: ({ children }) => children, DialogButton: "button" },
@@ -727,11 +821,16 @@ test("Overview keeps the deal verdict compact and moves comparisons to History",
   const { renderToStaticMarkup } = await import("react-dom/server");
   const game = { country: "GB", priceCents: 1050, discountPct: 50,
     itad: { lowest: { priceCents: 1000, currency: "GBP" } } };
-  const props = { game, id: null, country: "GB", best: { price: 1050, regular: 2100, cut: 50, shop: "Steam" } };
+  const props = { game, listing: { country: "GB", originalPriceCents: 2500 }, id: null, country: "GB", best: { price: 1050, regular: 2100, cut: 50, shop: "Steam" } };
   const render = tab => renderToStaticMarkup(React.createElement(PriceInsights, { ...props, tab }));
   const overview = render("Overview");
-  assert.match(overview, /Excellent/);
-  assert.match(overview, /£0.50 above low/);
+  assert.match(overview, /Current · Steam.*£10.50.*Best ever.*£10.00.*Steam regular.*£25.00/);
+  assert.doesNotMatch(overview, /Excellent|£21.00/);
+  assert.match(render("Price History"), /Excellent/);
+  for (const wait of [{loading:true}, {id:"pending"}]) {
+    const history = renderToStaticMarkup(React.createElement(PriceInsights, { ...props, ...wait, tab:"Price History" }));
+    assert.doesNotMatch(history, /Excellent/);
+  }
   assert.doesNotMatch(overview, /Average sale|Price comparison/);
   assert.match(render("Price History"), /Price comparison/);
   assert.equal(render("All Deals"), "");
@@ -761,7 +860,10 @@ test("Overview ignores old media after switching games and works without ProtonD
     await view.render(React.createElement(Overview, { key: game.appId, game }));
     for (const timer of timers) timer();
   };
-  await show(view.games[0]);
+  await show({ ...view.games[0], tags: ["Action"] });
+  const firstTimer = [...timers][0];
+  await view.render(React.createElement(Overview, { key: 1, game: { ...view.games[0], tags: ["Action"] } }));
+  assert.equal([...timers][0], firstTimer, "cloning tags should not restart the profile timer");
   await show(view.games[1]);
   assert.equal(pending.filter(p => p.source === "media").length, 2);
   await act(async () => {

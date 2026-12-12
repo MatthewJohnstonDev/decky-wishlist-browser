@@ -3,8 +3,10 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import json
+import os
 import sqlite3
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -78,6 +80,7 @@ from py_modules.itad import (  # noqa: E402
     fetch_price_history_sync,
     fetch_itad_overview_sync,
     fetch_itad_shops_sync,
+    itad_headers,
     lookup_itad_ids_sync,
     lookup_steam_ids_from_itad_sync,
     matches_itad_drm_filter,
@@ -205,19 +208,38 @@ class Plugin:
                 decky.logger.warning(f"Failed to load settings.json, using defaults: {exc}")
         self._settings = dict(DEFAULT_SETTINGS)
 
-    def _save_settings_to_disk(self) -> None:
-        self.settings_path.parent.mkdir(parents=True, exist_ok=True)
-        self.settings_path.write_text(
-            json.dumps(self._settings, indent=2),
-            encoding="utf-8",
+    def _save_settings_to_disk(self, settings: Dict[str, Any]) -> None:
+        """Commit under _settings_lock. Publish in memory only after replacement succeeds."""
+        path = self.settings_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, prefix=".settings-", suffix=".tmp", delete=False
         )
+        try:
+            with temporary:
+                json.dump(settings, temporary, indent=2)
+                temporary.flush()
+                os.fsync(temporary.fileno())
+            os.replace(temporary.name, path)
+        finally:
+            Path(temporary.name).unlink(missing_ok=True)
+        self._settings = settings
+        # Flush the directory entry on SteamOS. The replacement is already committed.
+        if hasattr(os, "O_DIRECTORY"):
+            try:
+                directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+            except OSError:
+                decky.logger.warning("Could not sync settings directory after replacement.")
 
     def _persist_key_from_lan_setup(self, extracted_key: str) -> None:
         with self._settings_lock:
             merged = dict(self._settings)
             merged["itadApiKey"] = extracted_key
-            self._settings = validate_settings(merged)
-            self._save_settings_to_disk()
+            self._save_settings_to_disk(validate_settings(merged))
 
     def _preload_l1_cache_sync(self) -> None:
         try:
@@ -256,14 +278,12 @@ class Plugin:
             merged = dict(self._settings)
             if isinstance(partial, dict):
                 merged.update(partial)
-            self._settings = validate_settings(merged)
-            self._save_settings_to_disk()
+            self._save_settings_to_disk(validate_settings(merged))
             return dict(self._settings)
 
     async def reset_settings(self) -> Dict[str, Any]:
         with self._settings_lock:
-            self._settings = dict(DEFAULT_SETTINGS)
-            self._save_settings_to_disk()
+            self._save_settings_to_disk(dict(DEFAULT_SETTINGS))
             return dict(self._settings)
 
     # ------------------------------------------------------------------
@@ -686,6 +706,8 @@ class Plugin:
     async def get_game_profile(self, app_id: int, country: str, source: str) -> Dict[str, Any]:
         if type(app_id) is not int or not 0 < app_id <= 4294967295:
             raise ValueError("Invalid app ID")
+        if source not in ("media", "tags", "deck", "proton"):
+            raise ValueError("Unknown profile source")
         region = normalize_country(country)
         key = (app_id, region, source)
         cached = self._profile_cache.get(key)
@@ -705,10 +727,8 @@ class Plugin:
             if source == "deck":
                 url = f"{steam}/saleaction/ajaxgetdeckappcompatibilityreport?nAppID={app_id}&l=english"
                 return parse_deck(self._http_get_json(url))
-            if source == "proton":
-                return parse_proton(self._http_get_json(
-                    f"https://www.protondb.com/api/v1/reports/summaries/{app_id}.json"))
-            raise ValueError("Unknown profile source")
+            return parse_proton(self._http_get_json(
+                f"https://www.protondb.com/api/v1/reports/summaries/{app_id}.json"))
 
         try:
             data = await asyncio.to_thread(self._store_pool.run, fetch)
@@ -861,13 +881,11 @@ class Plugin:
                 parsed_deals = cached_entry[0]
 
         if parsed_deals is None:
-            url = (
-                "https://api.isthereanydeal.com/deals/v2"
-                f"?key={urllib.parse.quote(itad_key)}"
-            )
+            url = "https://api.isthereanydeal.com/deals/v2"
             try:
                 raw_resp = await asyncio.to_thread(
-                    self._itad_pool.run, self._http_post_json, url, req_payload
+                    self._itad_pool.run, self._http_post_json, url, req_payload,
+                    headers=itad_headers(itad_key),
                 )
                 parsed_deals = parse_itad_deals_response(raw_resp)
                 with self._cache._mem_lock:
@@ -895,7 +913,7 @@ class Plugin:
                     "message": err_msg,
                 }
             except Exception as exc:
-                err_msg = f"Failed to load Discover from IsThereAnyDeal: {exc}"
+                err_msg = f"Failed to load Discover from IsThereAnyDeal: {type(exc).__name__}"
                 return {
                     "status": "error",
                     "items": [],

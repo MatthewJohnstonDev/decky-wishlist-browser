@@ -434,6 +434,10 @@ def lookup_steam_ids_from_itad_sync(
     return resolved
 
 
+def itad_headers(api_key: str) -> Dict[str, str]:
+    return {"ITAD-API-Key": api_key}
+
+
 def fetch_itad_overview_sync(
     app_to_itad: Dict[int, Optional[str]],
     country: str,
@@ -442,7 +446,7 @@ def fetch_itad_overview_sync(
     *,
     cache: CacheStore,
     io_pool: ServicePool,
-    http_post_json: Callable[[str, Any], Any],
+    http_post_json: Callable[..., Any],
     shops: Optional[List[int]] = None,
     drm_filter: str = "all",
 ) -> Tuple[Dict[int, Dict[str, Any]], Optional[str]]:
@@ -474,7 +478,7 @@ def fetch_itad_overview_sync(
     )
     url = (
         "https://api.isthereanydeal.com/games/overview/v2"
-        f"?country={urllib.parse.quote(country)}{shops_qs}&key={urllib.parse.quote(api_key)}"
+        f"?country={urllib.parse.quote(country)}{shops_qs}"
     )
     abort_event = threading.Event()
 
@@ -485,7 +489,7 @@ def fetch_itad_overview_sync(
             return {}, None
         gids = [gid for _, gid in chunk if gid]
         try:
-            resp = http_post_json(url, gids)
+            resp = http_post_json(url, gids, headers=itad_headers(api_key))
             chunk_parsed: Dict[int, Dict[str, Any]] = {}
             for raw_entry in (resp.get("prices") or []) if isinstance(resp, dict) else []:
                 parsed = parse_itad_overview_item(raw_entry)
@@ -517,7 +521,7 @@ def fetch_itad_overview_sync(
                 return {}, "IsThereAnyDeal rate limit reached; try again shortly."
             return {}, f"IsThereAnyDeal error (HTTP {exc.code})."
         except Exception as exc:
-            return {}, f"IsThereAnyDeal request failed: {exc}"
+            return {}, f"IsThereAnyDeal request failed: {type(exc).__name__}"
 
     chunks = [missing_pairs[idx : idx + 200] for idx in range(0, len(missing_pairs), 200)]
     itad_error: Optional[str] = None
@@ -548,7 +552,7 @@ def resolve_itad_for_ids_sync(
     *,
     cache: CacheStore,
     io_pool: ServicePool,
-    http_post_json: Callable[[str, Any], Any],
+    http_post_json: Callable[..., Any],
 ) -> Tuple[Dict[int, Optional[str]], Dict[int, Dict[str, Any]], Optional[str]]:
     if not api_key or not app_ids:
         return {}, {}, None
@@ -574,7 +578,7 @@ def resolve_itad_for_ids_sync(
             return itad_id_map, itad_overview_map, itad_error
         return itad_id_map, {}, None
     except Exception as exc:
-        return {}, {}, f"ITAD integration warning: {exc}"
+        return {}, {}, f"ITAD integration warning: {type(exc).__name__}"
 
 
 def parse_price_history(raw: Any) -> List[Dict[str, Any]]:
@@ -634,7 +638,7 @@ def fetch_price_history_sync(
             return {"error": "IsThereAnyDeal request limit reached. Try again later."}
         try:
             raw = http_get_json("https://api.isthereanydeal.com/games/history/v2?" + query,
-                                headers={"ITAD-API-Key": api_key})
+                                headers=itad_headers(api_key))
             changes = parse_price_history(raw)
         except urllib.error.HTTPError as exc:
             if exc.code == 429:
@@ -660,7 +664,7 @@ def fetch_game_itad_deals_sync(
     *,
     cache: CacheStore,
     io_pool: ServicePool,
-    http_post_json: Callable[[str, Any], Any],
+    http_post_json: Callable[..., Any],
 ) -> Tuple[Optional[str], Optional[str], List[Dict[str, Any]], Optional[str]]:
     if not itad_key or aid <= 0:
         return None, None, [], None
@@ -694,10 +698,10 @@ def fetch_game_itad_deals_sync(
             )
             url = (
                 "https://api.isthereanydeal.com/games/prices/v3"
-                f"?country={urllib.parse.quote(effective_country)}{shops_qs}&key={urllib.parse.quote(itad_key)}"
+                f"?country={urllib.parse.quote(effective_country)}{shops_qs}"
             )
             try:
-                raw_prices = io_pool.run(http_post_json, url, [itad_id])
+                raw_prices = io_pool.run(http_post_json, url, [itad_id], headers=itad_headers(itad_key))
                 deals = parse_itad_prices_response(raw_prices)
                 if drm_filter != "all":
                     deals = [d for d in deals if matches_itad_drm_filter(d, drm_filter)]
@@ -709,7 +713,7 @@ def fetch_game_itad_deals_sync(
                 else:
                     itad_error = f"ITAD prices request failed (HTTP {exc.code})."
             except Exception as exc:
-                itad_error = f"ITAD prices request failed: {exc}"
+                itad_error = f"ITAD prices request failed: {type(exc).__name__}"
 
     return itad_id, itad_url, deals, itad_error
 
@@ -764,16 +768,14 @@ def fetch_itad_shops_sync(
 def test_itad_key_sync(
     key_to_test: str,
     *,
-    http_post_json: Callable[[str, Any], Any],
+    http_post_json: Callable[..., Any],
 ) -> Dict[str, Any]:
-    url = (
-        "https://api.isthereanydeal.com/games/overview/v2"
-        f"?country=US&key={urllib.parse.quote(key_to_test)}"
-    )
+    url = "https://api.isthereanydeal.com/games/overview/v2?country=US"
     try:
         data = http_post_json(
             url,
             ["018d937e-f835-710c-b95b-928e277b187e"],
+            headers=itad_headers(key_to_test),
         )
         if isinstance(data, dict) and "prices" in data:
             return {
@@ -786,4 +788,4 @@ def test_itad_key_sync(
             return {"ok": False, "message": "Invalid ITAD API key (HTTP 401/403)."}
         return {"ok": False, "message": f"ITAD returned HTTP {exc.code}."}
     except Exception as exc:
-        return {"ok": False, "message": f"Connection error: {exc}"}
+        return {"ok": False, "message": f"Connection error: {type(exc).__name__}"}

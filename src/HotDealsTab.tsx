@@ -1,3 +1,4 @@
+import { focusGamepadElement } from "./gamepadFocus";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { call, toaster } from "@decky/api";
 import {
@@ -15,7 +16,6 @@ import {
   createClientExclusionChecker,
   fetchSteamIgnoredAppIds,
   fetchSteamUserGameInterestState,
-  focusGamepadElement,
   ignoreAppInSteamClient,
   openSteamStorePage,
   readClientExcludedAppIds,
@@ -62,6 +62,7 @@ export interface HotDealsSummary {
 }
 
 interface HotDealsTabProps {
+  restoreCardFocus?: boolean;
   wishlistAppIds: number[];
   familyLibrary: SteamFamilyLibrary;
   country: string;
@@ -84,6 +85,7 @@ interface HotDealsTabProps {
 }
 
 export const HotDealsTab: React.FC<HotDealsTabProps> = ({
+  restoreCardFocus = true,
   wishlistAppIds,
   familyLibrary,
   country,
@@ -122,7 +124,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
   const cardElementRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const cardNavRefs = useRef<Map<number, any>>(new Map());
   const initialScrollTopRef = useRef(uiStateCache.hotDealsScrollTop);
-  const initialLastAppIdRef = useRef(uiStateCache.hotDealsLastAppId);
+  const initialLastAppIdRef = useRef(restoreCardFocus ? uiStateCache.hotDealsLastAppId : null);
   const pendingLoadMoreRef = useRef<{
     prevCount: number;
     savedScrollTop: number;
@@ -441,7 +443,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
     needsItadKey,
   ]);
 
-  // Restore scroll position & card focus when returning from Steam Store or switching back to Hot Deals.
+  // Restore scroll on tab switches, but only restore card focus on browser re-entry.
   useLayoutEffect(() => {
     if (loading || visibleDeals.length === 0) return;
     const savedTop = initialScrollTopRef.current;
