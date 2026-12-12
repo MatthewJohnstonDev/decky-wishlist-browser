@@ -4,6 +4,7 @@ import test from "node:test";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import ts from "typescript";
+import * as collections from "../src/collections.ts";
 import * as ui from "../src/uiStateCache.ts";
 import * as utils from "../src/utils.ts";
 
@@ -55,6 +56,7 @@ async function mount(t, { tab = "wishlist", ready = false, length = "any", stale
     "./utils": utils,
     "./DeckCompatIcon": { DeckCompatIcon: "span", getControllerSupportLabel: () => null },
     "./uiStateCache": ui,
+    "./collections": collections,
     "./steamClient": {
       detectCurrentSteamId: () => "",
       detectCountryCode: async () => "US",
@@ -349,4 +351,74 @@ test("shared cards render the selected fields, preserve calendar dates and keep 
   modal.props.actions.find(([label]) => label === "Add to Wishlist")[1]();
   modal.props.actions.find(([label]) => label.startsWith("Ignore"))[1]();
   assert.deepEqual(calls, ["store", "store", "add", "options"]);
+});
+
+test("collection manager saves membership and restores a named selection after reopening", async (t) => {
+  const { CollectionsModal } = load("CollectionsModal.tsx", {
+    react: React, "./uiStateCache": ui, "./collections": collections, "./utils": utils,
+  });
+  const key = collections.storageKey("test-account");
+  const store = new Map();
+  window.localStorage = { getItem: k => store.get(k), setItem: (k, v) => store.set(k, v) };
+  t.after(() => { delete window.localStorage; });
+  const game = { appId: 42, name: "Example" };
+  const selection = { mode: "wishlist", sort: "reviews",
+    filters: { ...ui.createResetFilters(), deckPlayableOnly: true, searchQuery: "Example" } };
+  let tree, applied;
+  const root = createRoot({
+    nodeType: 1, tagName: "DIV", addEventListener() {}, ownerDocument: { addEventListener() {} },
+  });
+  t.after(() => act(async () => root.unmount()));
+  function Manager({ target }) {
+    tree = CollectionsModal({
+      initial: collections.readOrganizer(key), current: selection, country: "GB", itad: true,
+      games: [game], game: target, sortLabels: [],
+      onApply: s => { applied = s; },
+      onSave: next => window.localStorage.setItem(key, JSON.stringify(next)),
+    });
+    return null;
+  }
+  const open = (key, target) => act(async () =>
+    root.render(React.createElement(Manager, { key, target })));
+  function nodes(node) {
+    return React.isValidElement(node) ? [node, ...React.Children.toArray(node.props.children).flatMap(nodes)] : [];
+  }
+  function text(node) {
+    return React.isValidElement(node)
+      ? React.Children.toArray(node.props.children).map(text).join("").trim() : String(node);
+  }
+  const click = label => act(async () => {
+    const button = nodes(tree).find(n => n.props.onClick && text(n).startsWith(label));
+    assert.ok(button, "Expected button " + label);
+    button.props.onClick();
+  });
+  const typeName = value => act(async () => {
+    nodes(tree).find(n => n.props.label === "Name").props.onChange({ target: { value } });
+  });
+  await open("card", game);
+  await click("New collection");
+  await typeName("Next");
+  await click("Create and add game");
+  assert.deepEqual(collections.readOrganizer(key).groups[0].appIds, [42]);
+  await click("Next");
+  assert.deepEqual(collections.readOrganizer(key).groups[0].appIds, []);
+  await click("Next");
+  await open("browser");
+  await click("Next");
+  selection.filters.collectionId = applied.filters.collectionId;
+  assert.ok(selection.filters.collectionId);
+  await click("Save current preset");
+  await typeName("My preset");
+  await click("Save");
+  await open("reload");
+  await click("My preset");
+  assert.deepEqual(applied.filters, selection.filters);
+  assert.equal(applied.sort, "reviews");
+  await click("Edit");
+  await click("Delete…");
+  assert.equal(collections.readOrganizer(key).groups.length, 1);
+  await click("Delete collection");
+  assert.equal(collections.readOrganizer(key).groups.length, 0);
+  assert.equal(collections.readOrganizer(key).presets[0].filters.collectionId, undefined);
+  assert.equal(game.appId, 42);
 });

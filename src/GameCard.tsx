@@ -30,6 +30,7 @@ export interface GameCardProps {
   onOpenDetails: (game: WishlistGame) => void;
   onOpenStore: (game: WishlistGame) => void;
   onRemoveOrIgnore?: (game: WishlistGame) => void;
+  onCollections?: (game: WishlistGame) => void;
   onAdd?: (game: WishlistGame) => void;
   onFocusCard?: (appId: number) => void;
   registerCardElement?: (appId: number, el: HTMLDivElement | null) => void;
@@ -101,6 +102,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
     onOpenDetails,
     onOpenStore,
     onRemoveOrIgnore,
+    onCollections,
     onAdd,
     onFocusCard,
     registerCardElement,
@@ -130,6 +132,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
       const actions: ActionMenuProps["actions"] = [];
       if (onAdd) actions.push(["Add to Wishlist", () => onAdd(game)]);
       actions.push(["Deals & Details", handleActivate], ["Open Steam Store", () => onOpenStore(game)]);
+      if (onCollections) actions.push(["Manage collections…", () => onCollections(game)]);
       if (onRemoveOrIgnore) {
         actions.push([onAdd ? "Ignore…" : "Remove from Wishlist…", () => onRemoveOrIgnore(game)]);
       }

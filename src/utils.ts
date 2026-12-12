@@ -201,7 +201,7 @@ export function computeDealMetrics(game: WishlistGame): DealMetrics {
     itadLowest.priceCents > 0
   ) {
     ratioToLow = bestPriceCents / itadLowest.priceCents;
-    if (bestPriceCents <= itadLowest.priceCents + 10) {
+    if (bestPriceCents <= itadLowest.priceCents) {
       isHistoricalLow = true;
     } else if (ratioToLow <= 1.15) {
       isNearHistoricalLow = true;
@@ -301,8 +301,16 @@ function matchesCommonFilters(
   nowEpochSec: number,
   checkOnSale: boolean
 ): boolean {
-  if (filters.deckVerifiedOnly && game.deckCategory < 2) {
-    return false;
+  if ((filters.deckVerifiedOnly || filters.deckPlayableOnly) &&
+      !(filters.deckVerifiedOnly && game.deckCategory === 3) &&
+      !(filters.deckPlayableOnly && game.deckCategory === 2)) return false;
+  if (filters.fullControllerOnly && game.controllerSupport !== "full") return false;
+  const count = filters.reviewCountFilter;
+  if (count && count !== "any") {
+    if (!Number.isFinite(game.reviewCount) || game.reviewCount < 1) return false;
+    if (count === "under500" || count === "under1000") {
+      if (game.reviewCount >= (count === "under500" ? 500 : 1000)) return false;
+    } else if (game.reviewCount < Number(count)) return false;
   }
 
   if (checkOnSale && filters.onSaleOnly) {
@@ -355,9 +363,11 @@ function matchesCommonFilters(
     return false;
   }
 
-  if (filters.historicalLowOnly || maxCents > 0) {
+  if (filters.historicalLowOnly || filters.nearLowOnly || maxCents > 0) {
     const deals = computeDealMetrics(game);
-    if (filters.historicalLowOnly && !deals.isHistoricalLow && !deals.isNearHistoricalLow) {
+    if ((filters.historicalLowOnly || filters.nearLowOnly) &&
+        !(filters.historicalLowOnly && deals.isHistoricalLow) &&
+        !(filters.nearLowOnly && deals.isNearHistoricalLow)) {
       return false;
     }
     if (maxCents > 0 && (deals.bestPriceCents === null || deals.bestPriceCents > maxCents)) {
@@ -563,7 +573,7 @@ export function summarizeWishlist(games: WishlistGame[]): {
     if (deal.isHistoricalLow) {
       historicalLowCount += 1;
     }
-    if (game.deckCategory >= 2) {
+    if (game.deckCategory === 3) {
       verifiedCount += 1;
     }
     if ((game.familyCopies ?? 0) > 0) {
@@ -1096,6 +1106,11 @@ export type ActiveFilterKey =
   | "onSaleOnly"
   | "historicalLowOnly"
   | "deckVerifiedOnly"
+  | "deckPlayableOnly"
+  | "nearLowOnly"
+  | "fullControllerOnly"
+  | "reviewCountFilter"
+  | "collectionId"
   | "familyFilter"
   | "includeFamilyGames"
   | "maxPrice"
@@ -1124,6 +1139,10 @@ const RELEASE_DATE_TAG_LABELS: Record<ReleaseDateFilter, string> = {
   older: "Released: 1+ Year Old",
 };
 
+export const REVIEW_COUNTS = {
+  any: "Any", under500: "<500", under1000: "<1,000", "100": "100+", "1000": "1,000+", "10000": "10,000+",
+} as const;
+
 export function getActiveFilterTags(
   filters: WishlistFilters,
   opts: {
@@ -1142,7 +1161,13 @@ export function getActiveFilterTags(
     tags.push({ key: "historicalLowOnly", label: "★ Historical Low" });
   }
   if (filters.deckVerifiedOnly) {
-    tags.push({ key: "deckVerifiedOnly", label: "Deck Verified+" });
+    tags.push({ key: "deckVerifiedOnly", label: "Deck Verified" });
+  }
+  if (filters.deckPlayableOnly) tags.push({ key: "deckPlayableOnly", label: "Deck Playable" });
+  if (filters.nearLowOnly) tags.push({ key: "nearLowOnly", label: "Near Low" });
+  if (filters.fullControllerOnly) tags.push({ key: "fullControllerOnly", label: "Full controller" });
+  if (filters.reviewCountFilter && filters.reviewCountFilter !== "any") {
+    tags.push({ key: "reviewCountFilter", label: REVIEW_COUNTS[filters.reviewCountFilter] + " reviews" });
   }
   if (opts.mode === "wishlist") {
     if (filters.familyFilter === "hide_family") {
@@ -1193,7 +1218,14 @@ export function clearSingleFilter(
     case "historicalLowOnly":
       return { ...filters, historicalLowOnly: false };
     case "deckVerifiedOnly":
-      return { ...filters, deckVerifiedOnly: false };
+    case "deckPlayableOnly":
+    case "nearLowOnly":
+    case "fullControllerOnly":
+      return { ...filters, [key]: false };
+    case "reviewCountFilter":
+      return { ...filters, reviewCountFilter: "any" };
+    case "collectionId":
+      return { ...filters, collectionId: undefined };
     case "familyFilter":
       return { ...filters, familyFilter: "all" };
     case "maxPrice":

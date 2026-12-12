@@ -9,6 +9,7 @@ import {
   NavEntryPositionPreferences,
 } from "@decky/ui";
 import { FaCalendarAlt, FaCheck, FaClock, FaFilter, FaTag, FaUndo, FaUsers } from "react-icons/fa";
+import { createResetFilters } from "./uiStateCache";
 import { DeckCompatIcon } from "./DeckCompatIcon";
 import type {
   FamilyLibraryFilter,
@@ -22,11 +23,12 @@ import {
   countMatchingHotDeals,
   countMatchingWishlist,
   formatShortPriceLimit,
+  REVIEW_COUNTS,
 } from "./utils";
 
 const PRICE_OPTIONS = [0, 5, 10, 15, 20, 30, 50];
 const MC_OPTIONS = [0, 70, 80, 85, 90];
-const REVIEW_OPTIONS = [0, 70, 80, 90, 95];
+const REVIEW_OPTIONS = [0, 70, 80, 85, 90, 95];
 const LENGTH_OPTIONS: { value: LengthFilter; label: string }[] = [
   { value: "any", label: "Any" },
   { value: "short", label: "< 10h" },
@@ -203,16 +205,9 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
 
   const handleReset = () => {
     setDraft((prev) => ({
-      onSaleOnly: false,
-      historicalLowOnly: false,
-      deckVerifiedOnly: false,
-      maxPrice: 0,
-      minMetacritic: 0,
-      minReviewPercent: 0,
-      lengthFilter: "any",
-      releaseDateFilter: "any",
-      familyFilter: "all",
+      ...createResetFilters(),
       searchQuery: prev.searchQuery,
+      collectionId: prev.collectionId,
     }));
     setDraftIncludeFamily(false);
   };
@@ -229,7 +224,17 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
   const showDiscoverFamilyToggle =
     mode === "hot_deals" && (showFamilyOption || draftIncludeFamily);
   const showHistoricalLowToggle =
-    mode === "hot_deals" || itadConfigured || draft.historicalLowOnly;
+    mode === "hot_deals" || itadConfigured || draft.historicalLowOnly || draft.nearLowOnly;
+  const toggle = (key: "historicalLowOnly" | "nearLowOnly" | "deckVerifiedOnly" | "deckPlayableOnly" | "fullControllerOnly",
+                  label: string, icon?: React.ReactNode) => {
+    const flip = () => setDraft(p => ({ ...p, [key]: !p[key] }));
+    return (
+      <Focusable className={`dwb-filter-pill ${draft[key] ? "dwb-filter-pill-active" : ""}`}
+        focusClassName="dwb-focused" onActivate={flip} onClick={flip}>
+        {draft[key] ? <FaCheck size={10} /> : icon} {label}
+      </Focusable>
+    );
+  };
 
   const applyLabel =
     liveMatchCount !== null
@@ -300,7 +305,7 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
           >
             {/* Quick Toggles */}
             <div>
-              <SectionLabel>Quick Filters</SectionLabel>
+              <SectionLabel>Quick filters{showHistoricalLowToggle && " · Select either or both price ratings"}</SectionLabel>
               <Focusable
                 flow-children="row"
                 navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
@@ -319,43 +324,8 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
                   </Focusable>
                 )}
 
-                {showHistoricalLowToggle && (
-                  <Focusable
-                    className={`dwb-filter-pill ${
-                      draft.historicalLowOnly ? "dwb-filter-pill-active" : ""
-                    }`}
-                    focusClassName="dwb-focused"
-                    onActivate={() =>
-                      setDraft((p) => ({ ...p, historicalLowOnly: !p.historicalLowOnly }))
-                    }
-                    onClick={() =>
-                      setDraft((p) => ({ ...p, historicalLowOnly: !p.historicalLowOnly }))
-                    }
-                  >
-                    {draft.historicalLowOnly && <FaCheck size={10} />} ★ Historical Low
-                  </Focusable>
-                )}
-
-                <Focusable
-                  className={`dwb-filter-pill ${
-                    draft.deckVerifiedOnly ? "dwb-filter-pill-active" : ""
-                  }`}
-                  focusClassName="dwb-focused"
-                  onActivate={() =>
-                    setDraft((p) => ({ ...p, deckVerifiedOnly: !p.deckVerifiedOnly }))
-                  }
-                  onClick={() =>
-                    setDraft((p) => ({ ...p, deckVerifiedOnly: !p.deckVerifiedOnly }))
-                  }
-                >
-                  {draft.deckVerifiedOnly ? (
-                    <FaCheck size={10} />
-                  ) : (
-                    <DeckCompatIcon category={3} size={13} />
-                  )}{" "}
-                  Deck Verified / Playable
-                </Focusable>
-
+                {showHistoricalLowToggle && toggle("historicalLowOnly", "★ Historical Low")}
+                {showHistoricalLowToggle && toggle("nearLowOnly", "Near Low (+15% max)")}
                 {showDiscoverFamilyToggle && (
                   <Focusable
                     className={`dwb-filter-pill ${
@@ -369,6 +339,15 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
                     Family Games
                   </Focusable>
                 )}
+              </Focusable>
+            </div>
+
+            <div>
+              <SectionLabel>Steam Deck · Select either or both ratings</SectionLabel>
+              <Focusable flow-children="row" style={{ display: "flex", gap: 8 }}>
+                {toggle("deckVerifiedOnly", "Verified", <DeckCompatIcon category={3} size={13} />)}
+                {toggle("deckPlayableOnly", "Playable", <DeckCompatIcon category={2} size={13} />)}
+                {toggle("fullControllerOnly", "Full controller support")}
               </Focusable>
             </div>
 
@@ -466,6 +445,7 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
                     return (
                       <Focusable
                         key={pct}
+                        style={{ paddingInline: 6 }}
                         className={`dwb-filter-pill ${selected ? "dwb-filter-pill-active" : ""}`}
                         focusClassName="dwb-focused"
                         onActivate={() => setDraft((p) => ({ ...p, minReviewPercent: pct }))}
@@ -478,6 +458,22 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
                 </Focusable>
               </div>
             </Focusable>
+
+            <div>
+              <SectionLabel>Steam review count</SectionLabel>
+              <Focusable flow-children="row" style={{ display: "flex", gap: 6 }}>
+                {(["any", "under500", "under1000", "100", "1000", "10000"] as const).map(value => {
+                  const select = () => setDraft(p => ({ ...p, reviewCountFilter: value }));
+                  const active = (draft.reviewCountFilter ?? "any") === value;
+                  return (
+                    <Focusable key={value} className={`dwb-filter-pill ${active ? "dwb-filter-pill-active" : ""}`}
+                      focusClassName="dwb-focused" onActivate={select} onClick={select}>
+                      {REVIEW_COUNTS[value]}
+                    </Focusable>
+                  );
+                })}
+              </Focusable>
+            </div>
 
             {/* Game Length & Steam Family (2-column compact row when Family is shown) */}
             <Focusable

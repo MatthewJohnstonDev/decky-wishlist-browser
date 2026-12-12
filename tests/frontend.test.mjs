@@ -1,8 +1,10 @@
+import { smartPresets, toggleMembership, collectionGames, randomGame, removeItem, storageKey } from "../src/collections.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
   applyWishlistResponseToCache,
   clearWishlistUiCache,
+  createResetFilters,
   getWishlistRequestKey,
   uiStateCache,
 } from "../src/uiStateCache.ts";
@@ -280,7 +282,7 @@ test("filterAndSortWishlist applies filters and sorts accurately", () => {
   );
 
   assert.deepEqual(
-    filterAndSortWishlist(games, { ...baseFilters, onSaleOnly: true, deckVerifiedOnly: true }, "discount").map(
+    filterAndSortWishlist(games, { ...baseFilters, onSaleOnly: true, deckVerifiedOnly: true, deckPlayableOnly: true }, "discount").map(
       (g) => g.appId
     ),
     [1, 3]
@@ -390,9 +392,10 @@ test("summarizeWishlist, chunkIntoRows, and getDeckCompatInfo", () => {
   const summary = summarizeWishlist([
     makeGame({ discountPct: 50, deckCategory: 3, familyCopies: 2 }),
     makeGame({ discountPct: 0, deckCategory: 1 }),
+    makeGame({ discountPct: 0, deckCategory: 2 }),
   ]);
   assert.deepEqual(summary, {
-    total: 2,
+    total: 3,
     onSaleCount: 1,
     historicalLowCount: 0,
     verifiedCount: 1,
@@ -717,7 +720,7 @@ test("formatShortPriceLimit, getActiveFilterTags, countActiveModalFilters, and c
     [
       { key: "onSaleOnly", label: "On Sale" },
       { key: "historicalLowOnly", label: "★ Historical Low" },
-      { key: "deckVerifiedOnly", label: "Deck Verified+" },
+      { key: "deckVerifiedOnly", label: "Deck Verified" },
       { key: "familyFilter", label: "Hide In Family" },
       { key: "maxPrice", label: "≤ €20" },
       { key: "minMetacritic", label: "MC 80+" },
@@ -733,7 +736,7 @@ test("formatShortPriceLimit, getActiveFilterTags, countActiveModalFilters, and c
       { mode: "hot_deals", country: "US", includeFamilyGames: true }
     ),
     [
-      { key: "deckVerifiedOnly", label: "Deck Verified+" },
+      { key: "deckVerifiedOnly", label: "Deck Verified" },
       { key: "includeFamilyGames", label: "Show Family Games" },
       { key: "maxPrice", label: "≤ $15" },
       { key: "lengthFilter", label: "Length 25h+" },
@@ -934,4 +937,69 @@ test("applyWishlistResponseToCache and clearWishlistUiCache manage pre-warm cach
   assert.equal(uiStateCache.games.length, 0);
   assert.equal(uiStateCache.fetchedAt, 0);
   assert.equal(uiStateCache.requestKey, null);
+});
+
+test("exact and near lows, Deck ratings and review volume work in both tabs and live counts", () => {
+  const games = [1000, 1001, 1150, 1151, 999].map((priceCents, i) => makeGame({
+    appId: i, priceCents, deckCategory: [3, 2, 0, 1, 3][i],
+    reviewCount: [0, 499, 500, 999, 1000][i],
+    controllerSupport: i === 4 ? "full" : "partial",
+    itad: { lowest: { priceCents: 1000 } },
+  }));
+  for (const [changes, expected] of [
+    [{ historicalLowOnly: true }, [0, 4]],
+    [{ nearLowOnly: true }, [1, 2]],
+    [{ historicalLowOnly: true, nearLowOnly: true }, [0, 1, 2, 4]],
+    [{ deckVerifiedOnly: true }, [0, 4]],
+    [{ deckPlayableOnly: true }, [1]],
+    [{ deckVerifiedOnly: true, deckPlayableOnly: true }, [0, 1, 4]],
+    [{ reviewCountFilter: "under500" }, [1]],
+    [{ reviewCountFilter: "under1000" }, [1, 2, 3]],
+    [{ reviewCountFilter: "1000" }, [4]],
+    [{ fullControllerOnly: true }, [4]],
+  ]) {
+    const filters = { ...createResetFilters(), ...changes };
+    assert.deepEqual(filterHotDeals(games, filters).map(g => g.appId), expected);
+    assert.deepEqual(filterAndSortWishlist(games, filters, "priority").map(g => g.appId).sort(), expected);
+    assert.equal(countMatchingWishlist(games, filters), expected.length);
+    assert.equal(countMatchingHotDeals(games, filters), expected.length);
+    const tags = getActiveFilterTags(filters, { mode: "wishlist" });
+    assert.equal(tags.length, Object.keys(changes).length);
+    const reset = tags.reduce((f, tag) => clearSingleFilter(f, tag.key), filters);
+    assert.equal(countActiveModalFilters(reset, { mode: "wishlist" }), 0);
+  }
+});
+
+test("smart presets start fresh, respect tab-specific settings and re-evaluate games", () => {
+  const defaults = createResetFilters();
+  const current = { mode: "wishlist", sort: "reviews", filters: { ...defaults, searchQuery: "old" } };
+  const smart = smartPresets(current, defaults, true);
+  assert.equal(smart.length, 7);
+  assert.ok(smart.every(p => p.filters.searchQuery === ""));
+  assert.ok(!smartPresets(current, defaults, false).some(p => p.name === "Must Buy"));
+  const gems = smart.find(p => p.name === "Hidden Gems");
+  const game = makeGame({ reviewCount: 300, reviewPercent: 90 });
+  assert.equal(filterAndSortWishlist([game], gems.filters, gems.sort).length, 1);
+  assert.equal(filterAndSortWishlist([{ ...game, reviewCount: 1000 }], gems.filters, gems.sort).length, 0);
+  const discover = smartPresets({ ...current, mode: "hot_deals", sort: "popular", includeFamily: true }, defaults, true);
+  assert.equal(discover.length, 6);
+  assert.ok(discover.every(p => p.sort === "popular" && p.includeFamily && !p.filters.onSaleOnly));
+});
+
+test("collections intersect the wishlist and random picks respect the filtered pool", () => {
+  assert.notEqual(storageKey("1"), storageKey("2"));
+  const group = { id: "a", name: "Next", appIds: [1, 3] };
+  const edited = toggleMembership(toggleMembership(group, 1), 2);
+  assert.deepEqual(group.appIds, [1, 3]);
+  const games = [1, 2, 3, 4].map(appId => makeGame({ appId, name: "Game " + appId }));
+  const filtered = { ...createResetFilters(), collectionId: "a", searchQuery: "Game 2" };
+  const pool = filterAndSortWishlist(collectionGames(games, edited), filtered, "priority");
+  assert.equal(randomGame(pool).appId, 2);
+  assert.equal(randomGame([]), undefined);
+  const preset = { id: "b", mode: "wishlist", name: "Shortlist", sort: "priority", filters: filtered };
+  const data = removeItem({ groups: [edited], presets: [preset] }, "a");
+  assert.equal(data.groups.length, 0);
+  assert.equal(data.presets[0].filters.collectionId, undefined);
+  assert.equal(data.presets[0].filters.searchQuery, "Game 2");
+  assert.equal(removeItem(data, "b").presets.length, 0);
 });

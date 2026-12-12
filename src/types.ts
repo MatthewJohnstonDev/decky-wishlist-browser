@@ -150,6 +150,11 @@ export interface WishlistFilters {
   onSaleOnly: boolean;
   historicalLowOnly: boolean;
   deckVerifiedOnly: boolean;
+  deckPlayableOnly?: boolean;
+  nearLowOnly?: boolean;
+  fullControllerOnly?: boolean;
+  reviewCountFilter?: "any" | "under500" | "under1000" | "100" | "1000" | "10000";
+  collectionId?: string;
   maxPrice: number;
   minMetacritic: number;
   minReviewPercent: number;
