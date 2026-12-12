@@ -243,11 +243,19 @@ export const GameOverview = React.memo(function GameOverview(props: Props) {
         {(description || tags.length > 5 || (data.features?.length ?? 0) > 4) && <Focusable className="dwb-about" focusClassName="dwb-highlight"
           onActivate={() => setExpanded(v => !v)} onClick={() => setExpanded(v => !v)}
           onOKActionDescription={expanded ? "Collapse" : "Read more"}>
+          {description && <div className="dwb-kicker">About this game</div>}
           <span className={expanded ? "" : "clamped"}>{description}</span>
-          <b>{expanded ? "Less" : "More"}</b>
+          <b>{expanded ? "Show less" : "Read more"}</b>
         </Focusable>}
         {tags.length > 0 && <div className="dwb-tags">{tags.slice(0, expanded ? undefined : 5).join(" · ")}</div>}
         {!!data.features?.length && <div className="dwb-features">{data.features.slice(0, expanded ? undefined : 4).join(" · ")}</div>}
+        {!game.isComingSoon && <div className="dwb-hltb">
+          <div className="dwb-kicker">HowLongToBeat</div>
+          {[["Main story", hltb?.mainHours], ["Main + extras", hltb?.mainExtraHours],
+            ["Completionist", hltb?.completionistHours]].map(([label, hours]) => (
+            <div key={String(label)}>{label}<strong>{formatHltbHours(Number(hours)) || "—"}</strong></div>
+          ))}
+        </div>}
         <Focusable flow-children="row" className="dwb-deck-links">
           <DialogButton onClick={() => setShowDeck(v => !v)}>{showDeck ? "Hide Deck checks" : "Deck checks"}</DialogButton>
           <DialogButton onClick={() => openWebUrl("https://www.protondb.com/app/" + game.appId + "?device=steamDeck")}>
@@ -256,13 +264,6 @@ export const GameOverview = React.memo(function GameOverview(props: Props) {
         </Focusable>
       </div>
     </div>
-    {!game.isComingSoon && <div className="dwb-hltb">
-      <div className="dwb-kicker">HowLongToBeat</div>
-      {[["Main story", hltb?.mainHours], ["Main + extras", hltb?.mainExtraHours],
-        ["Completionist", hltb?.completionistHours]].map(([label, hours]) => (
-        <div key={String(label)}>{label}<strong>{formatHltbHours(Number(hours)) || "—"}</strong></div>
-      ))}
-    </div>}
     {showDeck && <div className="dwb-checks">
       <strong>Valve · {getDeckCompatInfo(data.category ?? game.deckCategory).label}</strong>
       {data.checks?.map(c => <div key={c.text}>{c.passed ? "✓ " : "• "}{c.text}</div>)}
