@@ -12,6 +12,7 @@ import type { GameDealsResponse, HltbData, WishlistGame } from "./types";
 import { fetchAppFamilyCopyCount, focusGamepadElement, openSteamStorePage, openWebUrl } from "./steamClient";
 import { countdown, detailOffers, formatCalendarDate, formatHltbHours, formatPrice,
   formatReviewCount, getDeckCompatInfo, getMetacriticColor, getReviewColor, type StoreOffer } from "./utils";
+import { revealControl, verticalTarget } from "./detailNavigation";
 import { DETAIL_CSS } from "./detailStyles";
 
 const tabs = ["Overview", "All Deals", "Price History"] as const;
@@ -152,9 +153,9 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
 
   const { snapshot, rows, metrics } = detailOffers(game, dealsResp, now);
   const best = rows[0];
-  const SteamButton = best && !best.steam && best.url ? DialogButton : DialogButtonPrimary;
   const id = dealsResp?.itadId ?? game.itad?.itadId ?? game.itadId;
   const itadUrl = dealsResp?.itadUrl || game.itad?.itadUrl || `https://isthereanydeal.com/steam/app/${game.appId}/`;
+  const offerKeys = new Map(rows.map((offer, i) => [offer, offer.shop + ":" + i]));
   const offers = [...rows];
   if (sort === 1) offers.sort((a, b) => b.cut - a.cut);
   if (sort === 2) offers.sort((a, b) => (a.expiry ?? Infinity) - (b.expiry ?? Infinity));
@@ -186,27 +187,31 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     if (onRequestRemoveFromWishlist) list.push(["Remove from Wishlist…", leave(() => onRequestRemoveFromWishlist(game))]);
     showModal(<ActionMenu title={game.name} actions={list} />);
   };
+  const moveFocus = (source: EventTarget | null, step: -1 | 1) => {
+    const root = panel.current;
+    if (!root) return false;
+    const target = verticalTarget(root, source, step);
+    if (!target) return false;
+    if (!target.matches(".gpfocus, .dwb-highlight, :focus") && !focusGamepadElement(null, target)) return false;
+    revealControl(root, target);
+    return true;
+  };
+
   useEffect(() => {
     if (!panel.current) return;
     const frame = window.requestAnimationFrame(() => {
-      focusGamepadElement(null, panel.current?.querySelector<HTMLElement>(".dwb-detail-tabs .is-selected") ?? null);
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, []);
-
-  const selectTab = (next: number) => {
-    setTabIndex(next);
-    window.requestAnimationFrame(() => {
       const root = panel.current;
       if (!root) return;
-      const content = root.querySelector(".dwb-details-content");
-      root.scrollTop = 0;
-      if (content) content.scrollTop = 0;
+      const selected = root.querySelector<HTMLElement>(".dwb-detail-tabs .is-selected");
+      if (!selected) return;
+      revealControl(root, selected);
       const header = root.querySelector(".dwb-detail-info");
       if (header) header.scrollTop = 0;
-      focusGamepadElement(null, root.querySelector<HTMLElement>(".dwb-detail-tabs .is-selected"));
+      focusGamepadElement(null, selected);
     });
-  };
+    return () => window.cancelAnimationFrame(frame);
+  }, [index, tabIndex]);
+
   const move = (step: number) => {
     const next = sequence[index + step];
     if (!next) return;
@@ -218,7 +223,6 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     setMcScore(next.metacriticScore);
     setFamilyCopies(next.familyCopies ?? 0);
     setHltb(next.hltb);
-    selectTab(tabIndex);
   };
 
   return (
@@ -232,7 +236,11 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
           close();
         }}
         onKeyDown={event => {
-          if (event.key === "Escape") {
+          if ((event.key === "ArrowUp" || event.key === "ArrowDown") &&
+              moveFocus(event.target, event.key === "ArrowUp" ? -1 : 1)) {
+            event.preventDefault();
+            event.stopPropagation();
+          } else if (event.key === "Escape") {
             event.stopPropagation();
             event.preventDefault();
             close();
@@ -241,13 +249,20 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
         onMenuActionDescription="Game actions" onMenuButton={actions}
         onButtonDown={event => {
           const { button, is_repeat } = event.detail;
+          if (button === GamepadButton.DIR_UP || button === GamepadButton.DIR_DOWN) {
+            if (moveFocus(event.target, button === GamepadButton.DIR_UP ? -1 : 1)) {
+              event.preventDefault();
+              event.stopPropagation();
+            }
+            return;
+          }
           const { BUMPER_LEFT, BUMPER_RIGHT, TRIGGER_LEFT, TRIGGER_RIGHT } = GamepadButton;
           if (![BUMPER_LEFT, BUMPER_RIGHT, TRIGGER_LEFT, TRIGGER_RIGHT].includes(button)) return;
           event.stopPropagation();
           event.preventDefault();
           if (is_repeat) return;
           if (button === TRIGGER_LEFT || button === TRIGGER_RIGHT) move(button === TRIGGER_LEFT ? -1 : 1);
-          else selectTab((tabIndex + (button === BUMPER_LEFT ? -1 : 1) + tabs.length) % tabs.length);
+          else setTabIndex((tabIndex + (button === BUMPER_LEFT ? -1 : 1) + tabs.length) % tabs.length);
         }}>
         <Focusable flow-children="row" className="dwb-detail-nav">
           <DialogButton onClick={close}><FaArrowLeft /> Back</DialogButton>
@@ -278,8 +293,8 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
               <span>LB</span>
               {tabs.map((label, i) => (
                 <Focusable key={label} preferredFocus={i === tabIndex} focusClassName="dwb-highlight"
-                  className={i === tabIndex ? "is-selected" : ""}
-                  onActivate={() => selectTab(i)} onClick={() => selectTab(i)}>
+                  className={i === tabIndex ? "dwb-detail-tab is-selected" : "dwb-detail-tab"}
+                  onActivate={() => setTabIndex(i)} onClick={() => setTabIndex(i)}>
                   {label}{i === 1 && !loading && ` (${rows.length})`}
                 </Focusable>
               ))}
@@ -315,8 +330,8 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
                   <span>Store</span><span>Platform</span><span>Discount</span><span>Price</span><span>Ends in</span>
                 </div>
                 {offers.length === 0 && !loading && <p>No matching offers available.</p>}
-                {offers.map((offer, i) => (
-                  <Focusable key={offer.shop + i} flow-children="row" className="dwb-retail-row"
+                {offers.map(offer => (
+                  <Focusable key={offerKeys.get(offer)} flow-children="row" className="dwb-retail-row"
                     focusClassName="dwb-highlight" onActivate={() => visit(offer)} onClick={() => visit(offer)}
                     onOKActionDescription={offer.steam || offer.url ? "Open store" : undefined}
                     onSecondaryActionDescription={offer.voucher ? "Copy voucher" : undefined}
@@ -338,8 +353,8 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
             </Focusable>
             <Focusable flow-children="row" className="dwb-detail-actions">
               {best && !best.steam && best.url &&
-                <DialogButtonPrimary onClick={() => visit(best)}>Open {best.shop}</DialogButtonPrimary>}
-              <SteamButton onClick={() => visit()}>Steam Store</SteamButton>
+                <DialogButtonPrimary onClick={() => visit(best)}><span title={best.shop}>Open {best.shop}</span></DialogButtonPrimary>}
+              <DialogButton onClick={() => visit()}>Steam Store</DialogButton>
               <DialogButton onClick={actions}>Game actions</DialogButton>
             </Focusable>
           </div>

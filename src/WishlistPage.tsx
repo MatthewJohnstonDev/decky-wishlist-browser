@@ -31,6 +31,7 @@ import { FiltersModal } from "./FiltersModal";
 import { useCardMetadata, useMetadataUpdates } from "./metadata";
 import { DEFAULT_VIEW, ViewModal } from "./ViewModal";
 import { CARD_CSS, GameCard } from "./GameCard";
+import { browserDownOrRight } from "./browserNavigation";
 import { GameDetailsPage } from "./GameDetailsPage";
 import { HOT_DEALS_SORT_OPTIONS, HotDealsTab, type HotDealsSummary } from "./HotDealsTab";
 import { RecentReleasesTab } from "./RecentReleasesTab";
@@ -1140,15 +1141,18 @@ export const WishlistPage: React.FC = () => {
       setDetailsPage(null);
       const current = discover ? discoverDetails.current?.games ?? [] : detailGames.current;
       const index = current.findIndex(item => item.appId === appId);
-      if (index < 0) return;
-      if (discover) discoverDetails.current?.reveal(index);
+      if (discover && index >= 0) discoverDetails.current?.reveal(index);
       else if (activeTab === "wishlist") setVisibleLimit(limit => Math.max(limit, Math.ceil((index + 1) / PAGE_SIZE) * PAGE_SIZE));
       // Wait for the browser to become visible and paginated rows to mount.
       window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
-        const card = scrollContainerRef.current?.querySelector<HTMLElement>(`[data-dwb-appid="${appId}"]`);
-        if (!card) return;
-        card.scrollIntoView({ block: "nearest" });
-        focusGamepadElement(cardNavRefs.current.get(appId), card);
+        const browser = scrollContainerRef.current;
+        if (!browser || !browser.getClientRects().length) return;
+        const target = browser.querySelector<HTMLElement>(`[data-dwb-appid="${appId}"]`) ??
+          browser.querySelector<HTMLElement>(".dwb-card") ??
+          browser.querySelector<HTMLElement>(".dwb-tab-bar .dwb-chip-active");
+        if (!target) return;
+        target.scrollIntoView({ block: "nearest" });
+        focusGamepadElement(cardNavRefs.current.get(Number(target.dataset.dwbAppid)), target);
       }));
     };
     setDetailsPage(
@@ -1229,7 +1233,14 @@ export const WishlistPage: React.FC = () => {
         onButtonDown={(event) => {
           const { button, is_repeat } = event.detail;
           const tabs: BrowserTab[] = ["wishlist", "hot_deals", "calendar"];
-          if (button === GamepadButton.BUMPER_LEFT || button === GamepadButton.BUMPER_RIGHT) {
+          if (button === GamepadButton.DIR_DOWN || button === GamepadButton.DIR_RIGHT) {
+            const browser = scrollContainerRef.current;
+            if (!browser) return;
+            const target = browserDownOrRight(browser, event.target, button === GamepadButton.DIR_DOWN);
+            if (!target) return;
+            target.scrollIntoView({ block: "nearest" });
+            focusGamepadElement(cardNavRefs.current.get(Number(target.dataset.dwbAppid)), target);
+          } else if (button === GamepadButton.BUMPER_LEFT || button === GamepadButton.BUMPER_RIGHT) {
             const step = button === GamepadButton.BUMPER_LEFT ? -1 : 1;
             if (!is_repeat) {
               const index = (tabs.indexOf(activeTab) + step + tabs.length) % tabs.length;
@@ -1283,6 +1294,7 @@ export const WishlistPage: React.FC = () => {
 
       {/* Top Header */}
       <Focusable
+        className="dwb-browser-header"
         flow-children="row"
         navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
         style={{

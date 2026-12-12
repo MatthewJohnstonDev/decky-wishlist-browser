@@ -1,3 +1,5 @@
+import { verticalTarget, revealControl } from "../src/detailNavigation.ts";
+import { browserDownOrRight } from "../src/browserNavigation.ts";
 import * as alerts from "../src/alerts.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -650,4 +652,69 @@ test("Details takes over the browser and reveals a paginated game on return", as
   assert.equal(browser().props["aria-hidden"], false);
   assert.ok(cards().some(card => card.props.game.appId === last.appId));
   assert.ok(!nodes(view.page).some(node => node.type === view.GameDetailsPage));
+});
+
+test("browser Back has paths to Display settings, active tab, filters and game cards", () => {
+  const back = { closest: () => back };
+  const display = {};
+  const tab = { closest: () => tab, matches: selector => selector.includes(".dwb-tab-bar") };
+  const card = {};
+  const header = { contains: el => el === back, querySelectorAll: () => [back, display] };
+  const targets = {
+    ".dwb-browser-header": header, ".dwb-card": card,
+    ".dwb-tab-bar .dwb-tab-group:first-child .dwb-chip-active": tab,
+  };
+  const browser = { contains: () => true, querySelector: selector => targets[selector] ?? null };
+  assert.equal(browserDownOrRight(browser, back, false), display);
+  assert.equal(browserDownOrRight(browser, back, true), tab);
+  assert.equal(browserDownOrRight(browser, tab, true), card);
+  targets[".dwb-active-tag"] = {};
+  assert.equal(browserDownOrRight(browser, tab, true), targets[".dwb-active-tag"]);
+  targets[".dwb-subtab-bar .dwb-chip-active"] = {};
+  assert.equal(browserDownOrRight(browser, tab, true), targets[".dwb-subtab-bar .dwb-chip-active"]);
+  assert.equal(browserDownOrRight(browser, tab, false), null);
+});
+
+function navControl(group, left, top, { disabled = false, selected = false, hidden = false } = {}) {
+  const item = {
+    closest: selector => selector.includes(".dwb-detail-tab,") ? item : group,
+    matches: () => disabled,
+    classList: { contains: key => selected && key === "is-selected" },
+    getClientRects: () => hidden ? [] : [{}],
+    getBoundingClientRect: () => ({ left, top, width: 90, height: 40 }),
+  };
+  return item;
+}
+
+test("Details moves one visible row at a time and returns to the active tab across a long list", () => {
+  const tab = navControl("tabs", 100, 40, { selected: true });
+  const sort = navControl(null, 200, 100);
+  const offers = Array.from({ length: 40 }, (_, i) => navControl(null, 100, i * 48 - 900));
+  const action = navControl("footer", 100, 650);
+  const controls = [navControl("tabs", 0, 40), tab, sort, ...offers, action];
+  const panel = { contains: el => controls.includes(el), querySelectorAll: () => controls };
+  for (const step of [1, -1]) {
+    const path = [tab, sort, ...offers, action];
+    if (step < 0) path.reverse();
+    for (let i = 1; i < path.length; i++) {
+      assert.equal(verticalTarget(panel, path[i - 1], step), path[i]);
+    }
+  }
+  assert.equal(verticalTarget(panel, action, 1), action);
+  const content = { scrollTop: 550 };
+  revealControl({ querySelector: () => content }, tab);
+  assert.equal(content.scrollTop, 0);
+});
+
+test("history navigation follows wrapped controls and skips unavailable chart buttons", () => {
+  const range = navControl("controls", 150, 100);
+  const store = navControl("controls", 140, 150);
+  const earlier = navControl("cursor", 0, 400);
+  const controls = [range, navControl("controls", 0, 150), store, earlier,
+    navControl("cursor", 150, 400, { disabled: true }), navControl(null, 0, 0, { hidden: true }),
+    navControl("footer", 0, 500)];
+  const panel = { contains: el => controls.includes(el), querySelectorAll: () => controls };
+  assert.equal(verticalTarget(panel, range, 1), store);
+  assert.equal(verticalTarget(panel, store, 1), earlier);
+  assert.equal(verticalTarget(panel, earlier, 1), controls.at(-1));
 });

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { focusGamepadElement } from "./steamClient";
 import { call } from "@decky/api";
 import { DialogButton, Focusable } from "@decky/ui";
 import { historyStats, rangeStart, rateDeal, DAY, type Change, type Scope } from "./priceHistory";
@@ -31,6 +32,18 @@ function HistoryChart({ data, start, now, money }: ChartProps) {
   </div>;
   const index = Math.min(cursor ?? points.length - 1, points.length - 1);
   const selected = points[index];
+  const stepCursor = (source: EventTarget | null, next: number) => {
+    setCursor(next);
+    if (!(source instanceof HTMLElement) || (next !== 0 && next !== points.length - 1)) return;
+    // Reaching the end disables the pressed button. Keep gamepad focus on the chart row.
+    const row = source.closest(".dwb-history-cursor");
+    if (!row || !source.matches(".gpfocus, :focus")) return;
+    window.requestAnimationFrame(() => {
+      if (!row.isConnected) return;
+      const other = row.querySelector<HTMLElement>("button:enabled, .DialogButton:not(.Disabled):not(:disabled)");
+      if (other) focusGamepadElement(null, other);
+    });
+  };
   const from = start || Math.min(points[0].time, now - DAY);
   const peak = points.reduce((max, p) => Math.max(max, p.price), average ?? 0);
   const x = (time: number) => 90 + 560 * (time - from) / (now - from);
@@ -62,16 +75,16 @@ function HistoryChart({ data, start, now, money }: ChartProps) {
       <text x="90" y="155" fill="#bdcedb" fontSize="11">{date(from)}</text>
       <text x="650" y="155" fill="#bdcedb" fontSize="11" textAnchor="end">{date(now)}</text>
     </svg>
-    <Focusable flow-children="row" style={{ ...row, marginTop: 5 }}>
-      <DialogButton style={button} disabled={index === 0} onClick={() => setCursor(index - 1)}>‹ Earlier</DialogButton>
+    <Focusable className="dwb-history-cursor" flow-children="row" style={{ ...row, marginTop: 5 }}>
+      <DialogButton style={button} disabled={index === 0} onClick={e => stepCursor(e.currentTarget, index - 1)}>‹ Earlier</DialogButton>
       <div style={{ flex: 1, textAlign: "center", color: color(selected), overflow: "hidden",
         textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
         {date(selected.time)} · {selected.shop} · <b>{money(selected.price)}</b>
         {selected.cut > 0 && ` (−${selected.cut}%)`}
       </div>
-      <DialogButton style={button} disabled={index === points.length - 1} onClick={() => setCursor(index + 1)}>Later ›</DialogButton>
+      <DialogButton style={button} disabled={index === points.length - 1} onClick={e => stepCursor(e.currentTarget, index + 1)}>Later ›</DialogButton>
     </Focusable>
-    <Focusable focusClassName="dwb-highlight" tabIndex={0} className="dwb-history-stats">
+    <div className="dwb-history-stats">
       {[
         ["Range low", money(low.price), date(low.time)],
         ["Average sale", average === null ? "—" : money(average), data.saleDays + " sampled days"],
@@ -81,7 +94,7 @@ function HistoryChart({ data, start, now, money }: ChartProps) {
         {label}<strong>{value}</strong>
         <small>{note}</small>
       </div>)}
-    </Focusable>
+    </div>
   </>;
 }
 

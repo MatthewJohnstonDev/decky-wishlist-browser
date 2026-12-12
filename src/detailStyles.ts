@@ -71,8 +71,15 @@ export const DETAIL_CSS = `
 .dwb-about { display:flex; gap:0.86em; padding:.5em; font-size:1em; line-height:1.4; cursor:pointer; }
 .dwb-about .clamped { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
 .dwb-about b { color:#92cdf7; }
-.dwb-detail-actions { flex:none; padding-top:0.71em; border-top:1px solid #ffffff24; }
-.dwb-detail-actions button { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.dwb-details .dwb-detail-actions {
+  display:grid !important; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr);
+  flex:none; padding:.7em .3em .3em; border-top:1px solid #ffffff24;
+}
+.dwb-details .dwb-detail-actions button {
+  width:100% !important; max-width:100% !important; box-sizing:border-box; margin:0 !important;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; transform:none !important;
+}
+.dwb-detail-actions button > span { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .dwb-deal-sort { justify-content:space-between; color:#acc5d9; font-size:0.93em; }
 .dwb-deal-sort button { flex:none; }
 .dwb-retail-row { display:grid; align-items:center; grid-template-columns:1.6fr 1.35fr .75fr 1fr .8fr;
@@ -85,7 +92,7 @@ export const DETAIL_CSS = `
 .dwb-retail-row small { display:block; color:#a9cee7; }
 .dwb-retail-row b { color:#bcf47a; }
 .dwb-cheapest { margin-left:0.43em; font-size:0.79em; }
-.dwb-details .dwb-highlight,.dwb-details .gpfocus:not(button) {
+.dwb-details .dwb-highlight,.dwb-details :is(.dwb-detail-tab,.dwb-about,.dwb-retail-row).gpfocus {
   background-color:#395e7d; color:white; outline:2px solid white; border-radius:0.29em;
 }
 
@@ -121,7 +128,7 @@ export const DETAIL_CSS = `
   .dwb-byline { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin:.12em 0 .35em; }
   .dwb-details .dwb-detail-badges { flex-direction:row; align-items:center; gap:.22em .8em; }
   .dwb-detail-tabs > div { padding:.43em 0; }
-  .dwb-detail-actions { padding-top:.45em; }
+  .dwb-details .dwb-detail-actions { padding-top:.45em; }
 }
 @media(min-width:1101px) and (min-height:636px) {
   .dwb-history-controls { margin:.45em 0; }
@@ -156,10 +163,14 @@ export const DETAIL_CSS = `
   .dwb-detail-nav,.dwb-detail-actions { font-size:.9em; }
   .dwb-detail-nav svg { display:none; }
 }
+@media(max-width:560px) {
+  .dwb-details .dwb-detail-actions { grid-auto-flow:row; grid-template-columns:minmax(0,1fr); }
+}
 @media(max-height:635px), (max-width:1100px) and (max-height:650px) {
-  .dwb-details { overflow-y:auto; scroll-padding:1em 0 4em; }
+  .dwb-details { overflow-y:auto; scroll-padding:1em 0; }
   .dwb-detail-layout,.dwb-detail-pane,.dwb-details-content { flex:1 0 auto; }
   .dwb-details-content { overflow:visible; }
-  .dwb-detail-actions { position:sticky; bottom:0; padding-bottom:.4em; background:#142332; }
+  /* Keep the actions after the final offer when the whole page scrolls. */
+  .dwb-details .dwb-detail-actions { position:static; }
 }
 `;
