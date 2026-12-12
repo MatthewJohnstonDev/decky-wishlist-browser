@@ -82,7 +82,7 @@ export const RecentReleasesTab: React.FC<RecentReleasesTabProps> = React.memo(({
             {row.map((game) => (
               <GameCard key={game.appId} game={game} country={country} view={view}
                 hltbDisplay={hltbDisplay} calendar="recent" nowEpochSec={nowEpochSec}
-                onOpenDetails={onOpenDetails} onSecondaryAction={openStore}
+                onOpenDetails={onOpenDetails} onOpenStore={openStore}
                 onRemoveOrIgnore={onRequestRemoveFromWishlist} />
             ))}
           </Focusable>

@@ -45,10 +45,13 @@ export function ViewModal({ initial, onSave, closeModal }: Props) {
     }
   };
   const choice = (label: string, checked: boolean, select: () => void, icon?: React.ReactNode) => (
-    <DialogButton key={label} onClick={select} disabled={saving}
-      style={{ flex: 1, minWidth: 0, padding: "8px 4px", fontSize: 14,
-        boxShadow: checked ? "inset 0 -3px #66c0f4" : undefined }}>
-      {checked ? <FaCheck size={12} /> : icon} {label}
+    <DialogButton key={label} onClick={select} disabled={saving} aria-pressed={checked}
+      style={{ flex: 1, minWidth: 0, padding: "8px 4px", fontSize: 14 }}>
+      <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+        {icon}
+        {label}
+        <FaCheck size={12} aria-hidden="true" style={{ visibility: checked ? "visible" : "hidden" }} />
+      </span>
     </DialogButton>
   );
   const row = { display: "flex", gap: 8, marginBottom: 8 };

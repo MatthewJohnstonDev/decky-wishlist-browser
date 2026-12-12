@@ -86,7 +86,7 @@ export const ReleaseCalendarTab: React.FC<ReleaseCalendarTabProps> = React.memo(
                   {row.map((game) => (
                     <GameCard key={game.appId} game={game} country={country} view={view}
                       hltbDisplay={hltbDisplay} calendar="upcoming"
-                      onOpenDetails={onOpenDetails} onSecondaryAction={openStore}
+                      onOpenDetails={onOpenDetails} onOpenStore={openStore}
                       onRemoveOrIgnore={onRequestRemoveFromWishlist} />
                   ))}
                 </Focusable>

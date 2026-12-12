@@ -82,6 +82,10 @@ async function mount(t, { tab = "wishlist", ready = false, length = "any", stale
       },
     },
   };
+  modules["@decky/ui"] = new Proxy({ showModal: element => element }, {
+    get: (target, key) => target[key] ?? "div",
+  });
+  modules["./ViewModal"] = load("ViewModal.tsx", modules);
   modules["./metadata"] = load("metadata.ts", modules);
   modules["./HotDealsTab"] = load("HotDealsTab.tsx", modules);
   const { HotDealsTab } = modules["./HotDealsTab"];
@@ -101,9 +105,10 @@ async function mount(t, { tab = "wishlist", ready = false, length = "any", stale
     mounted = false;
   };
   t.after(unmount);
+  let page;
   function Page() {
     if (discover) HotDealsTab(props);
-    else WishlistPage();
+    else page = WishlistPage();
     return null;
   }
   const render = (modal = null) => act(async () => root.render(
@@ -124,10 +129,22 @@ async function mount(t, { tab = "wishlist", ready = false, length = "any", stale
     return ids.length;
   }
   return {
-    pending, checked, finish, games, render, props, GameDetailModal, unmount,
+    page, pending, checked, finish, games, render, props, GameDetailModal, unmount,
     items: () => discover ? cache.hotDealsItems : cache.games,
   };
 }
+
+test("Y opens View from the browser and bumper hints flank the three tabs", async (t) => {
+  const { page } = await mount(t, { ready: true });
+  const children = (node) => React.Children.toArray(node.props.children).filter(React.isValidElement);
+  const browser = children(page).find(node => node.props.onOptionsButton);
+  assert.equal(browser.props.onOptionsActionDescription, "View");
+  assert.equal(browser.props.onOptionsButton().type.name, "ViewModal");
+  const bar = children(browser).find(node => node.props.className === "dwb-tab-bar");
+  const tabs = children(children(bar)[0]);
+  assert.deepEqual(tabs.map(node => node.props.onActivate ? "tab" : node.props.children),
+    ["LB", "tab", "tab", "tab", "RB"]);
+});
 
 for (const first of ["hltb", "metacritic"]) {
   test("keeps both metadata sources when " + first + " resolves first", async (t) => {
@@ -237,7 +254,7 @@ test("modal joins pending lookups and receives metadata before store prices", as
   await act(async () => price.resolve({ deals: [], itadConfigured: true }));
 });
 
-test("shared cards render the selected fields, preserve calendar dates and route X/Y consistently", async () => {
+test("shared cards render the selected fields, preserve calendar dates and keep Steam Store in the menu without an X shortcut", async () => {
   const { renderToStaticMarkup } = await import("react-dom/server");
   let controls, modal;
   const modules = {
@@ -262,7 +279,7 @@ test("shared cards render the selected fields, preserve calendar dates and route
   const props = {
     game, country: "US", hltbDisplay: "main",
     onOpenDetails: () => calls.push("details"),
-    onSecondaryAction: () => calls.push("store"),
+    onOpenStore: () => calls.push("store"),
     onRemoveOrIgnore: () => calls.push("options"),
   };
   const render = (extra) => renderToStaticMarkup(React.createElement(GameCard, { ...props, ...extra }));
@@ -271,9 +288,21 @@ test("shared cards render the selected fields, preserve calendar dates and route
   assert.match(standard, /50%/);
   assert.doesNotMatch(standard, /70%|MC 81/);
   assert.match(standard, /93%/);
-  controls.onSecondaryButton();
-  controls.onOptionsButton();
+  assert.equal(controls.onSecondaryButton, undefined);
+  assert.equal(controls.onSecondaryActionDescription, undefined);
+  assert.equal(controls.onMenuActionDescription, "Game actions");
+  controls.onMenuButton();
+  modal.props.actions.find(([label]) => label === "Open Steam Store")[1]();
   assert.ok(modal.props.actions.some(([label]) => label.startsWith("Remove")));
+  const longShop = "A very long third-party retailer name";
+  for (const layout of ["grid", "list"]) {
+    const markup = render({
+      view: { layout, fields: [] },
+      game: { ...game, itad: { current: { ...game.itad.current, shopName: longShop } } },
+    });
+    assert.ok(markup.includes('class="dwb-shop" title="' + longShop + '"'));
+    assert.ok(markup.includes(longShop + "</span>"));
+  }
   const compact = render({ view: { layout: "list", fields: [] }, calendar: "upcoming" });
   assert.match(controls.className, /dwb-list/);
   assert.match(compact, /Spring 2027/);
@@ -282,8 +311,11 @@ test("shared cards render the selected fields, preserve calendar dates and route
     onAdd: () => calls.push("add") });
   assert.match(custom, /MC 81/);
   assert.doesNotMatch(custom, /93%/);
-  controls.onSecondaryButton();
-  controls.onOptionsButton();
+  assert.equal(controls.onSecondaryButton, undefined);
+  assert.equal(controls.onSecondaryActionDescription, undefined);
+  assert.equal(controls.onMenuActionDescription, "Game actions");
+  controls.onMenuButton();
+  modal.props.actions.find(([label]) => label === "Open Steam Store")[1]();
   assert.deepEqual(calls, ["store", "store"]);
   modal.props.actions.find(([label]) => label === "Add to Wishlist")[1]();
   modal.props.actions.find(([label]) => label.startsWith("Ignore"))[1]();

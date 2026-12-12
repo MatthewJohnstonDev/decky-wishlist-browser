@@ -196,6 +196,21 @@ const PAGE_CSS = `
     color: #0d1622;
     box-sizing: border-box;
   }
+  /* Two lines of counters fit within the header, even during metadata scans. */
+  .dwb-summary {
+    min-width: 0;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    font-size: 12px;
+    line-height: 16px;
+    color: #c6d4df;
+    background: rgba(255,255,255,0.07);
+    padding: 0 10px;
+    border-block: 4px solid transparent;
+    border-radius: 12px;
+  }
   .dwb-tab-bar {
     display: flex;
     justify-content: space-between;
@@ -209,6 +224,22 @@ const PAGE_CSS = `
     flex-wrap: nowrap;
     gap: 6px;
     min-width: 0;
+  }
+  .dwb-bumper {
+    flex: none;
+    padding: 2px 7px;
+    border: 1.5px solid currentColor;
+    border-radius: 10px 4px 4px 4px;
+    color: #c6d4df;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.1;
+    user-select: none;
+    pointer-events: none;
+  }
+  .dwb-bumper:last-child { border-radius: 4px 10px 4px 4px; }
+  @media (max-width: 960px) {
+    .dwb-tab-bar { flex-wrap: wrap; }
   }
   .dwb-tab-bar .dwb-chip {
     padding: 7px 10px;
@@ -1121,8 +1152,8 @@ export const WishlistPage: React.FC = () => {
       <PageStyles />
       <Focusable
         ref={scrollContainerRef}
-        onMenuActionDescription="View"
-        onMenuButton={openView}
+        onOptionsActionDescription="View"
+        onOptionsButton={openView}
         onButtonDown={(event) => {
           const { button, is_repeat } = event.detail;
           const tabs: BrowserTab[] = ["wishlist", "hot_deals", "calendar"];
@@ -1183,19 +1214,19 @@ export const WishlistPage: React.FC = () => {
         navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
         style={{
           display: "flex",
-          justifyContent: "space-between",
+          minHeight: "40px",
           alignItems: "center",
-          flexWrap: "wrap",
           gap: "12px",
           marginBottom: "14px",
         }}
       >
-        <div style={{ display: "flex", flex: 1, alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+        <div style={{ display: "flex", flex: 1, minWidth: 0, alignItems: "center", gap: "12px" }}>
           <DialogButton
             onClick={() => Navigation.NavigateBack()}
             style={{
               width: "auto",
               minWidth: "90px",
+              flexShrink: 0,
               padding: "8px 14px",
               display: "inline-flex",
               alignItems: "center",
@@ -1205,25 +1236,14 @@ export const WishlistPage: React.FC = () => {
             <FaArrowLeft size={12} /> Back
           </DialogButton>
 
-          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-            <FaHeart color="#66c0f4" size={20} />
-            <span style={{ fontSize: "24px", fontWeight: 800, letterSpacing: "0.2px" }}>
-              Wishlist Browser
-            </span>
-          </div>
+          <span style={{ fontSize: "24px", fontWeight: 800, letterSpacing: "0.2px" }}>
+            Wishlist
+          </span>
 
           {activeTab === "hot_deals" ? (
             !hotDealsSummary.loading &&
             !hotDealsSummary.needsItadKey && (
-              <span
-                style={{
-                  fontSize: "12px",
-                  color: "#c6d4df",
-                  backgroundColor: "rgba(255,255,255,0.07)",
-                  padding: "4px 10px",
-                  borderRadius: "999px",
-                }}
-              >
+              <span className="dwb-summary">
                 {hasActiveHotDealsFilters
                   ? `${hotDealsSummary.visibleCount} of ${hotDealsSummary.loadedCount} deals`
                   : `${hotDealsSummary.loadedCount} deals`}
@@ -1239,15 +1259,7 @@ export const WishlistPage: React.FC = () => {
             )
           ) : (
             games.length > 0 && (
-              <span
-                style={{
-                  fontSize: "12px",
-                  color: "#c6d4df",
-                  backgroundColor: "rgba(255,255,255,0.07)",
-                  padding: "4px 10px",
-                  borderRadius: "999px",
-                }}
-              >
+              <span className="dwb-summary">
                 {summary.total} games · {summary.onSaleCount} on sale
                 {itadConfigured ? ` · ${summary.historicalLowCount} at all-time low` : ""}
                 {summary.inFamilyCount > 0 ? ` · ${summary.inFamilyCount} in family` : ""}
@@ -1261,7 +1273,7 @@ export const WishlistPage: React.FC = () => {
           )}
         </div>
 
-        <Focusable flow-children="row" style={{ display: "flex", gap: 8 }}>
+        <Focusable flow-children="row" style={{ display: "flex", flexShrink: 0, gap: 8 }}>
           <DialogButton onClick={openView} style={{ width: "auto", minWidth: 90, padding: "8px 14px" }}>
             <FaSlidersH size={12} /> View
           </DialogButton>
@@ -1303,6 +1315,7 @@ export const WishlistPage: React.FC = () => {
         }}
       >
         <div className="dwb-tab-group">
+          <span className="dwb-bumper" aria-label="Previous tab">LB</span>
           <Focusable
             className={`dwb-chip ${activeTab === "wishlist" ? "dwb-chip-active" : ""}`}
             focusClassName="dwb-focused"
@@ -1330,6 +1343,7 @@ export const WishlistPage: React.FC = () => {
           >
             <FaCalendarAlt size={11} /> Release Calendar
           </Focusable>
+          <span className="dwb-bumper" aria-label="Next tab">RB</span>
         </div>
 
         {(activeTab === "wishlist" || activeTab === "hot_deals") && (
@@ -1715,7 +1729,7 @@ export const WishlistPage: React.FC = () => {
                   hltbDisplay={settings.hltbDisplay}
                   view={view}
                   onOpenDetails={handleOpenWishlistCardDetails}
-                  onSecondaryAction={handleOpenSteamStoreForGame}
+                  onOpenStore={handleOpenSteamStoreForGame}
                   onRemoveOrIgnore={handleRequestRemoveFromWishlist}
                   registerCardElement={registerCardElement}
                   registerCardNav={registerCardNav}

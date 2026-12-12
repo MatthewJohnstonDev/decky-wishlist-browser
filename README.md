@@ -11,9 +11,9 @@ Browse your Steam Wishlist, discover new PC game deals, and track upcoming relea
 - **Steam Family Library Awareness**:
   - Automatically detects games shared by your **Steam Family** group and displays **In Family** / **In Family (N)** badges on cards and detail views.
   - Filter your Wishlist by **All**, **Hide In Family**, or **Only In Family**, and toggle whether Steam Family games appear in **Discover**.
-- **Customisable browser view** — choose **View** or press **Menu** to switch between Grid and List. Start with Compact, Standard (default), or Detailed, then toggle Steam reviews, playtime, Steam Family, historical low, release date, Metacritic and controller support. Apply saves your choices across tabs. Calendar dates and Deck compatibility stay visible. Grid uses the cards-per-row setting in Decky.
+- **Customisable browser view** — choose **View** or press **Y** to switch between Grid and List. Start with Compact, Standard (default), or Detailed, then toggle Steam reviews, playtime, Steam Family, historical low, release date, Metacritic and controller support. Apply saves your choices across tabs. Calendar dates and Deck compatibility stay visible. Grid uses the cards-per-row setting in Decky.
 - **Controller shortcuts**
-  - **A** opens Deals & Details. **X** opens the Steam Store. **Y** opens Game actions, including Add to Wishlist and Ignore in Discover, or Remove from Wishlist with confirmation elsewhere.
+  - **A** opens Deals & Details. **Menu** opens Game actions, including Open Steam Store, Add to Wishlist and Ignore in Discover, or Remove from Wishlist with confirmation elsewhere.
   - **LB / RB** switch tabs. **LT / RT** move through loaded cards by roughly one screen.
   - **L3** opens Search and **R3** opens Filters on Wishlist and Discover.
 - **Offer comparison** — prices, retailer names, discounts and savings use the same lowest-priced offer, with Steam preferred on ties.

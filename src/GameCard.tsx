@@ -28,7 +28,7 @@ export interface GameCardProps {
   calendar?: "recent" | "upcoming";
   nowEpochSec?: number;
   onOpenDetails: (game: WishlistGame) => void;
-  onSecondaryAction: (game: WishlistGame) => void;
+  onOpenStore: (game: WishlistGame) => void;
   onRemoveOrIgnore?: (game: WishlistGame) => void;
   onAdd?: (game: WishlistGame) => void;
   onFocusCard?: (appId: number) => void;
@@ -68,7 +68,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
     calendar,
     nowEpochSec,
     onOpenDetails,
-    onSecondaryAction,
+    onOpenStore,
     onRemoveOrIgnore,
     onAdd,
     onFocusCard,
@@ -95,14 +95,10 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
       onOpenDetails(game);
     }, [onOpenDetails, game]);
 
-    const handleSecondary = useCallback(() => {
-      onSecondaryAction(game);
-    }, [onSecondaryAction, game]);
-
     const openActions = () => {
       const actions: ActionMenuProps["actions"] = [];
       if (onAdd) actions.push(["Add to Wishlist", () => onAdd(game)]);
-      actions.push(["Deals & Details", handleActivate], ["Open Steam Store", handleSecondary]);
+      actions.push(["Deals & Details", handleActivate], ["Open Steam Store", () => onOpenStore(game)]);
       if (onRemoveOrIgnore) {
         actions.push([onAdd ? "Ignore…" : "Remove from Wishlist…", () => onRemoveOrIgnore(game)]);
       }
@@ -132,10 +128,8 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
         focusClassName="dwb-focused"
         onGamepadFocus={() => onFocusCard?.(appId)}
         onOKActionDescription="Deals & Details"
-        onSecondaryActionDescription="Steam Store"
-        onSecondaryButton={handleSecondary}
-        onOptionsActionDescription="Game actions"
-        onOptionsButton={openActions}
+        onMenuActionDescription="Game actions"
+        onMenuButton={openActions}
         onActivate={handleActivate}
         onClick={handleActivate}
         {...({
@@ -160,7 +154,9 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
                 <strong>{price}</strong>
                 {deal.bestDiscountPct > 0 && original && <s>{original}</s>}
               </div>
-              <span className="dwb-shop">{deal.bestPriceSource === "steam" && <FaSteam />} {deal.bestShopName}</span>
+              <span className="dwb-shop" title={deal.bestShopName}>
+                {deal.bestPriceSource === "steam" && <FaSteam />} {deal.bestShopName}
+              </span>
             </>
           ) : <span>{calendar === "upcoming" ? "Price TBA" : "Price unavailable"}</span>}
         </div>
@@ -197,24 +193,23 @@ export const CARD_CSS = `
     display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow-wrap:anywhere; }
   .dwb-date { display:block; color:#92d5ff; font-size:14px; margin-top:4px; }
   .dwb-offer, .dwb-price, .dwb-meta {
-    display:flex; align-items:center; flex-wrap:wrap; gap:5px 9px; font-size:13px; color:#c2d1df;
+    display:flex; align-items:center; gap:5px 9px; font-size:13px; color:#c2d1df;
   }
-  .dwb-offer { justify-content:space-between; padding:9px 12px 11px; }
+  .dwb-offer { min-width:0; justify-content:space-between; padding:9px 12px 11px; }
+  .dwb-price { flex:none; white-space:nowrap; }
   .dwb-price strong { font-size:17px; color:white; }
   .dwb-price b { padding:3px 6px; background:#466318; color:#d4ff67; border-radius:4px; }
   .dwb-price b + strong { color:#c5f862; }
   .dwb-price s { color:#a6b2bf; }
-  .dwb-shop { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .dwb-meta { margin:0 12px; border-top:1px solid #ffffff1c; padding:8px 0 10px; color:#a5d9fa; }
+  .dwb-shop { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .dwb-meta { flex-wrap:wrap; margin:0 12px; border-top:1px solid #ffffff1c; padding:8px 0 10px; color:#a5d9fa; }
   .dwb-meta:empty { display:none; }
   .dwb-card.dwb-list { display:grid; grid-template-columns:154px minmax(0, 1fr) 32% 25%;
     align-items:center; min-height:76px; }
   .dwb-list .dwb-card-cover { width:100%; }
   .dwb-list .dwb-title { padding:6px 12px; }
   .dwb-list .dwb-meta { grid-area:1 / 3; border:0; margin:0; padding:6px 0; }
-  .dwb-list .dwb-offer { grid-area:1 / 4; flex-direction:column; align-items:flex-end; padding:6px 12px; }
-  .dwb-list .dwb-shop { max-width:100%; }
-  .dwb-list .dwb-price { justify-content:flex-end; }
+  .dwb-list .dwb-offer { grid-area:1 / 4; padding:6px 12px; }
   .dwb-list:has(.dwb-meta:empty) .dwb-title { grid-column:2 / 4; }
   .dwb-card.dwb-list.dwb-focused, .dwb-card.dwb-list.gpfocus { transform:none; background:#233c54; }
 `;
