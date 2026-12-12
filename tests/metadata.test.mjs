@@ -236,3 +236,56 @@ test("modal joins pending lookups and receives metadata before store prices", as
   assert.deepEqual(received, [95, 5]);
   await act(async () => price.resolve({ deals: [], itadConfigured: true }));
 });
+
+test("shared cards render the selected fields, preserve calendar dates and route X/Y consistently", async () => {
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  let controls, modal;
+  const modules = {
+    react: React,
+    "./utils": utils,
+    "./DeckCompatIcon": { DeckCompatBadge: () => null },
+    "react-icons/fa": { FaUsers: "span", FaSteam: "span", FaClock: "span" },
+    "@decky/ui": {
+      Focusable(props) { controls = props; return props.children; },
+      showModal(element) { modal = element; },
+    },
+  };
+  modules["./ViewModal"] = load("ViewModal.tsx", modules);
+  const { GameCard } = load("GameCard.tsx", modules);
+  const game = {
+    appId: 123, name: "Example", priceCents: 1500, discountPct: 70, reviewPercent: 93,
+    reviewCount: 300, familyCopies: 1, metacriticScore: 81, releaseText: "Spring 2027",
+    itad: { current: { priceCents: 1000, regularCents: 2000, currency: "USD",
+      shopName: "Fanatical", shopId: 6, cut: 50 } },
+  };
+  const calls = [];
+  const props = {
+    game, country: "US", hltbDisplay: "main",
+    onOpenDetails: () => calls.push("details"),
+    onSecondaryAction: () => calls.push("store"),
+    onRemoveOrIgnore: () => calls.push("options"),
+  };
+  const render = (extra) => renderToStaticMarkup(React.createElement(GameCard, { ...props, ...extra }));
+  const standard = render({});
+  assert.match(standard, /Fanatical/);
+  assert.match(standard, /50%/);
+  assert.doesNotMatch(standard, /70%|MC 81/);
+  assert.match(standard, /93%/);
+  controls.onSecondaryButton();
+  controls.onOptionsButton();
+  assert.ok(modal.props.actions.some(([label]) => label.startsWith("Remove")));
+  const compact = render({ view: { layout: "list", fields: [] }, calendar: "upcoming" });
+  assert.match(controls.className, /dwb-list/);
+  assert.match(compact, /Spring 2027/);
+  assert.doesNotMatch(compact, /93%|In Family/);
+  const custom = render({ view: { layout: "grid", fields: ["metacritic"] },
+    onAdd: () => calls.push("add") });
+  assert.match(custom, /MC 81/);
+  assert.doesNotMatch(custom, /93%/);
+  controls.onSecondaryButton();
+  controls.onOptionsButton();
+  assert.deepEqual(calls, ["store", "store"]);
+  modal.props.actions.find(([label]) => label === "Add to Wishlist")[1]();
+  modal.props.actions.find(([label]) => label.startsWith("Ignore"))[1]();
+  assert.deepEqual(calls, ["store", "store", "add", "options"]);
+});

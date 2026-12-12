@@ -40,6 +40,17 @@ import main  # noqa: E402
 
 
 class PureHelpersTest(unittest.TestCase):
+    def test_card_view_defaults_and_custom_fields(self):
+        standard = main.validate_settings({})["cardView"]
+        self.assertEqual(standard["layout"], "grid")
+        self.assertEqual(standard["fields"], ["reviews", "playtime", "family", "low"])
+        for invalid in (None, [], {"layout": "unknown", "fields": "reviews"}):
+            self.assertEqual(main.validate_settings({"cardView": invalid})["cardView"], standard)
+        for fields in ([], ["reviews", "reviews", "invalid"]):
+            view = {"layout": "list", "fields": fields}
+            self.assertEqual(main.validate_settings({"cardView": view})["cardView"],
+                             {"layout": "list", "fields": ["reviews"] if fields else []})
+
     def test_validate_settings_clamps_and_sanitizes(self):
         cleaned = main.validate_settings(
             {

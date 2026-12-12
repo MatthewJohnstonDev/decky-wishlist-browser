@@ -191,6 +191,21 @@ test("computeDealMetrics detects historical lows and cheaper third-party stores"
   assert.equal(m2.bestDiscountShopName, "Steam");
   assert.equal(m2.hasDistinctItadDeal, true);
 
+  // The bigger discount is on a more expensive offer with a higher base price.
+  const mismatch = makeGame({
+    ...steamCheaperWithDistinctItad, originalPriceCents: 999, discountPct: 20,
+  });
+  const steam = computeDealMetrics(mismatch);
+  assert.equal(steam.bestDiscountPct, 20);
+  assert.equal(steam.bestSavingsCents, 200);
+  assert.equal(steam.offer, null);
+  const external = computeDealMetrics(makeGame({
+    ...mismatch, priceCents: 1200, originalPriceCents: 6000, discountPct: 80,
+  }));
+  assert.equal(external.bestShopName, "Fanatical");
+  assert.equal(external.bestDiscountPct, 50);
+  assert.equal(external.bestSavingsCents, 1000);
+
   const steamOnly = makeGame({ priceCents: 1999, discountPct: 0, itad: null });
   const m3 = computeDealMetrics(steamOnly);
   assert.equal(m3.bestPriceSource, "steam");

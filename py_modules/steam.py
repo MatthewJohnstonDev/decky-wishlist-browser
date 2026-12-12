@@ -40,6 +40,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "hltbDisplay": "main",
     "autoFetchHltb": True,
     "cardsPerRow": 3,
+    "cardView": {"layout": "grid", "fields": ["reviews", "playtime", "family", "low"]},
     "defaultSort": "discount",
     "itadShops": [],
     "itadDrmFilter": "all",
@@ -115,6 +116,18 @@ def validate_settings(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     cards_per_row = to_int(merged.get("cardsPerRow"), 3) or 3
     cards_per_row = max(2, min(4, cards_per_row))
 
+    view = merged.get("cardView")
+    if not isinstance(view, dict):
+        view = {}
+    fields = view.get("fields")
+    if not isinstance(fields, list):
+        fields = DEFAULT_SETTINGS["cardView"]["fields"]
+    allowed_fields = ("reviews", "playtime", "family", "low", "release", "metacritic", "controller")
+    card_view = {
+        "layout": "list" if view.get("layout") == "list" else "grid",
+        "fields": [field for field in allowed_fields if field in fields],
+    }
+
     default_sort = str(merged.get("defaultSort") or "discount")
     if default_sort not in ALLOWED_SORTS:
         default_sort = "discount"
@@ -139,6 +152,7 @@ def validate_settings(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "hltbDisplay": hltb_display,
         "autoFetchHltb": bool(merged.get("autoFetchHltb", True)),
         "cardsPerRow": cards_per_row,
+        "cardView": card_view,
         "defaultSort": default_sort,
         "itadShops": clean_shops,
         "itadDrmFilter": drm_filter,

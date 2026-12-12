@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { call, toaster } from "@decky/api";
 import {
+  GamepadButton,
   ConfirmModal,
   DialogButton,
   Dropdown,
@@ -19,11 +20,13 @@ import {
   FaHeart,
   FaSearch,
   FaSync,
+  FaSlidersH,
   FaTimes,
 } from "react-icons/fa";
 import { FiltersModal } from "./FiltersModal";
 import { useCardMetadata, useMetadataUpdates } from "./metadata";
-import { GameCard } from "./GameCard";
+import { DEFAULT_VIEW, ViewModal } from "./ViewModal";
+import { CARD_CSS, GameCard } from "./GameCard";
 import { GameDetailModal } from "./GameDetailModal";
 import { HOT_DEALS_SORT_OPTIONS, HotDealsTab, type HotDealsSummary } from "./HotDealsTab";
 import { RecentReleasesTab } from "./RecentReleasesTab";
@@ -122,6 +125,7 @@ const PAGE_CSS = `
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), 0 0 0 2px rgba(102, 192, 244, 0.35);
     outline: none;
   }
+  ${CARD_CSS}
   .dwb-chip {
     display: inline-flex;
     align-items: center;
@@ -267,6 +271,8 @@ export const WishlistPage: React.FC = () => {
     () => uiStateCache.settings ?? DEFAULT_SETTINGS
   );
   const [games, setGames] = useState<WishlistGame[]>(() => uiStateCache.games);
+  const view = settings.cardView ?? DEFAULT_VIEW;
+  const columns = view.layout === "list" ? 1 : settings.cardsPerRow;
   const [loading, setLoading] = useState(() => uiStateCache.games.length === 0);
   const [refreshing, setRefreshing] = useState(false);
   const [metadataReady, setMetadataReady] = useState(false);
@@ -634,8 +640,8 @@ export const WishlistPage: React.FC = () => {
   );
 
   const rows = useMemo(
-    () => chunkIntoRows(visibleGames, settings.cardsPerRow),
-    [visibleGames, settings.cardsPerRow]
+    () => chunkIntoRows(visibleGames, columns),
+    [visibleGames, columns]
   );
 
   // Keep viewport anchored near the newly revealed row when clicking Load More
@@ -794,7 +800,7 @@ export const WishlistPage: React.FC = () => {
     generation: loadGenRef,
     enabled: metadataReady && !loading && !refreshing && (onWishlist || onRecent),
     visible: onRecent ? recentGames : visibleGames,
-    nextRow: filteredGames.slice(visibleLimit, visibleLimit + settings.cardsPerRow),
+    nextRow: filteredGames.slice(visibleLimit, visibleLimit + columns),
     all: releasedGames,
     autoHltb: settings.autoFetchHltb && (settings.hltbDisplay !== "off" || scanHltb),
     scanHltb,
@@ -806,6 +812,39 @@ export const WishlistPage: React.FC = () => {
     () => scanMc ? releasedGames.filter((g) => g.metacriticLoaded).length : 0,
     [scanMc, releasedGames]
   );
+
+  const openView = () => showModal(
+    <ViewModal initial={view} onSave={async (cardView) => {
+      const saved = await call<[Partial<WishlistSettings>], WishlistSettings>("save_settings", { cardView });
+      uiStateCache.settings = saved;
+      setSettings(saved);
+    }} />
+  );
+
+  const pageCards = (direction: number) => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    const cards = Array.from(container.querySelectorAll<HTMLElement>(".dwb-card"));
+    const current = cards.find(card => card.matches(".gpfocus, .dwb-focused, :focus"));
+    if (!current) {
+      if (direction > 0 && cards.length) focusGamepadElement(null, cards[0]);
+      return;
+    }
+    const rect = current.getBoundingClientRect();
+    const targetY = rect.top + direction * Math.max(rect.height, container.clientHeight - rect.height);
+    let closest: HTMLElement | null = null;
+    let distance = Infinity;
+    for (const card of cards) {
+      const { top, left } = card.getBoundingClientRect();
+      if (direction * (top - rect.top) < rect.height / 2) continue;
+      const score = Math.abs(top - targetY) + Math.abs(left - rect.left);
+      if (score < distance) {
+        closest = card;
+        distance = score;
+      }
+    }
+    if (closest) focusGamepadElement(null, closest);
+  };
 
   const handleOpenSearch = () => {
     if (activeTab === "hot_deals") {
@@ -1082,6 +1121,30 @@ export const WishlistPage: React.FC = () => {
       <PageStyles />
       <Focusable
         ref={scrollContainerRef}
+        onMenuActionDescription="View"
+        onMenuButton={openView}
+        onButtonDown={(event) => {
+          const { button, is_repeat } = event.detail;
+          const tabs: BrowserTab[] = ["wishlist", "hot_deals", "calendar"];
+          if (button === GamepadButton.BUMPER_LEFT || button === GamepadButton.BUMPER_RIGHT) {
+            const step = button === GamepadButton.BUMPER_LEFT ? -1 : 1;
+            if (!is_repeat) {
+              const index = (tabs.indexOf(activeTab) + step + tabs.length) % tabs.length;
+              // Move focus before the previous tab's card tree unmounts.
+              const tab = scrollContainerRef.current?.querySelectorAll<HTMLElement>(".dwb-tab-bar .dwb-tab-group:first-child > .dwb-chip")[index];
+              if (tab) focusGamepadElement(null, tab);
+              setActiveTab(tabs[index]);
+            }
+          } else if (button === GamepadButton.TRIGGER_LEFT || button === GamepadButton.TRIGGER_RIGHT) {
+            pageCards(button === GamepadButton.TRIGGER_LEFT ? -1 : 1);
+          } else if (activeTab !== "calendar" && button === GamepadButton.LSTICK_CLICK) {
+            if (!is_repeat) handleOpenSearch();
+          } else if (activeTab !== "calendar" && button === GamepadButton.RSTICK_CLICK) {
+            if (!is_repeat) handleOpenFilters();
+          } else return;
+          event.stopPropagation();
+          event.preventDefault();
+        }}
         onScroll={(e) => {
           const top = (e.currentTarget as HTMLDivElement).scrollTop;
           if (activeTab === "hot_deals") {
@@ -1127,7 +1190,7 @@ export const WishlistPage: React.FC = () => {
           marginBottom: "14px",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+        <div style={{ display: "flex", flex: 1, alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
           <DialogButton
             onClick={() => Navigation.NavigateBack()}
             style={{
@@ -1198,26 +1261,31 @@ export const WishlistPage: React.FC = () => {
           )}
         </div>
 
-        <DialogButton
-          onClick={() => {
-            if (activeTab === "hot_deals") {
-              setHotDealsRefreshNonce((n) => n + 1);
-            } else {
-              loadWishlist(true);
-            }
-          }}
-          disabled={refreshing || loading}
-          style={{
-            width: "auto",
-            minWidth: "120px",
-            padding: "8px 14px",
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "8px",
-          }}
-        >
-          <FaSync size={12} /> {refreshing ? "Refreshing..." : "Refresh"}
-        </DialogButton>
+        <Focusable flow-children="row" style={{ display: "flex", gap: 8 }}>
+          <DialogButton onClick={openView} style={{ width: "auto", minWidth: 90, padding: "8px 14px" }}>
+            <FaSlidersH size={12} /> View
+          </DialogButton>
+          <DialogButton
+            onClick={() => {
+              if (activeTab === "hot_deals") {
+                setHotDealsRefreshNonce((n) => n + 1);
+              } else {
+                loadWishlist(true);
+              }
+            }}
+            disabled={refreshing || loading}
+            style={{
+              width: "auto",
+              minWidth: "120px",
+              padding: "8px 14px",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "8px",
+            }}
+          >
+            <FaSync size={12} /> {refreshing ? "Refreshing..." : "Refresh"}
+          </DialogButton>
+        </Focusable>
       </Focusable>
 
       {/* Merged Navigation Tabs + Compact Controls */}
@@ -1450,7 +1518,7 @@ export const WishlistPage: React.FC = () => {
           country={country}
           settings={settings}
           hltbDisplay={settings.hltbDisplay}
-          cardsPerRow={settings.cardsPerRow}
+          cardsPerRow={columns}
           refreshNonce={hotDealsRefreshNonce}
           sortMode={hotDealsSort}
           filters={hotDealsFilters}
@@ -1485,7 +1553,8 @@ export const WishlistPage: React.FC = () => {
             nowEpochSec={nowEpochSec}
             country={country}
             hltbDisplay={settings.hltbDisplay}
-            cardsPerRow={settings.cardsPerRow}
+            view={view}
+            cardsPerRow={columns}
             onOpenDetails={handleOpenDetails}
             onRequestRemoveFromWishlist={handleRequestRemoveFromWishlist}
           />
@@ -1494,7 +1563,8 @@ export const WishlistPage: React.FC = () => {
             sections={calendarSections}
             country={country}
             hltbDisplay={settings.hltbDisplay}
-            cardsPerRow={settings.cardsPerRow}
+            view={view}
+            cardsPerRow={columns}
             onOpenDetails={handleOpenDetails}
             onRequestRemoveFromWishlist={handleRequestRemoveFromWishlist}
           />
@@ -1633,7 +1703,7 @@ export const WishlistPage: React.FC = () => {
               navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
               style={{
                 display: "grid",
-                gridTemplateColumns: `repeat(${settings.cardsPerRow}, minmax(0, 1fr))`,
+                gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
                 gap: "16px",
               }}
             >
@@ -1643,10 +1713,10 @@ export const WishlistPage: React.FC = () => {
                   game={game}
                   country={country}
                   hltbDisplay={settings.hltbDisplay}
-                  variant="wishlist"
+                  view={view}
                   onOpenDetails={handleOpenWishlistCardDetails}
                   onSecondaryAction={handleOpenSteamStoreForGame}
-                  onOptionsAction={handleRequestRemoveFromWishlist}
+                  onRemoveOrIgnore={handleRequestRemoveFromWishlist}
                   registerCardElement={registerCardElement}
                   registerCardNav={registerCardNav}
                 />

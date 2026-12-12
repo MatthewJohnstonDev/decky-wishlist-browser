@@ -37,7 +37,14 @@ export interface ItadShop {
   title: string;
 }
 
+export type CardField = "reviews" | "playtime" | "family" | "low" | "release" | "metacritic" | "controller";
+export interface CardView {
+  layout: "grid" | "list";
+  fields: CardField[];
+}
+
 export interface WishlistSettings {
+  cardView?: CardView;
   itadApiKey: string;
   country: string;
   steamIdOverride: string;
@@ -162,6 +169,7 @@ export interface KeySetupStatus {
 }
 
 export interface DealMetrics {
+  offer: ItadPriceSummary | null;
   bestPriceCents: number | null;
   bestShopName: string;
   bestPriceSource: "steam" | "itad";

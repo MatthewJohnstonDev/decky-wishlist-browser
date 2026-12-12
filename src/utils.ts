@@ -163,7 +163,7 @@ export function computeDealMetrics(game: WishlistGame): DealMetrics {
     return cached;
   }
 
-  const steamCents = game.priceCents;
+  const steamCents = game.isFree ? 0 : game.priceCents;
   const itadCurrent = game.itad?.current ?? null;
   const itadLowest = game.itad?.lowest ?? null;
 
@@ -174,56 +174,20 @@ export function computeDealMetrics(game: WishlistGame): DealMetrics {
       itadCurrent.shopId !== 61
   );
 
-  let bestPriceCents = steamCents;
-  let bestShopName = "Steam";
-  let bestPriceSource: "steam" | "itad" = "steam";
-  let isCheaperElsewhere = false;
-
-  if (
-    itadCurrent &&
-    itadCurrent.priceCents !== null &&
-    itadCurrent.priceCents >= 0
-  ) {
-    if (bestPriceCents === null || itadCurrent.priceCents < bestPriceCents) {
-      bestPriceCents = itadCurrent.priceCents;
-      bestShopName = itadCurrent.shopName || "ITAD";
-      if (itadCurrent.shopId !== 61) {
-        bestPriceSource = "itad";
-      }
-      if (
-        steamCents !== null &&
-        itadCurrent.shopId !== 61 &&
-        itadCurrent.priceCents + 10 < steamCents
-      ) {
-        isCheaperElsewhere = true;
-      }
-    }
-  }
-
-  const steamCut = Math.max(0, game.discountPct || 0);
-  const itadCut = itadCurrent ? Math.max(0, itadCurrent.cut || 0) : 0;
-  const bestDiscountPct = Math.max(steamCut, itadCut);
-  const bestDiscountSource: "steam" | "itad" =
-    hasDistinctItadDeal && itadCut > steamCut ? "itad" : "steam";
-  const bestDiscountShopName =
-    bestDiscountSource === "itad" ? itadCurrent?.shopName || "ITAD" : "Steam";
-
-  const steamSavingsCents =
-    game.originalPriceCents !== null &&
-    steamCents !== null &&
-    game.originalPriceCents > steamCents
-      ? game.originalPriceCents - steamCents
-      : 0;
-  const itadRegularCents =
-    itadCurrent?.regularCents ?? game.originalPriceCents ?? steamCents;
-  const itadSavingsCents =
-    itadCurrent &&
-    itadCurrent.priceCents !== null &&
-    itadRegularCents !== null &&
-    itadRegularCents > itadCurrent.priceCents
-      ? itadRegularCents - itadCurrent.priceCents
-      : 0;
-  const bestSavingsCents = Math.max(steamSavingsCents, itadSavingsCents);
+  // Keep prices, badges, filters and sort order tied to a single offer.
+  // Prefer Steam on ties. Use ITAD's Steam listing if Steam has no local price.
+  const offer = itadCurrent && itadCurrent.priceCents !== null && itadCurrent.priceCents >= 0 &&
+    (steamCents === null || (hasDistinctItadDeal && itadCurrent.priceCents < steamCents))
+    ? itadCurrent : null;
+  const bestPriceCents = offer ? offer.priceCents : steamCents;
+  const bestPriceSource = offer && hasDistinctItadDeal ? "itad" : "steam";
+  const bestShopName = bestPriceSource === "steam" ? "Steam" : offer?.shopName || "ITAD";
+  const isCheaperElsewhere = bestPriceSource === "itad" && steamCents !== null &&
+    bestPriceCents !== null && bestPriceCents + 10 < steamCents;
+  const bestDiscountPct = Math.max(0, (offer ? offer.cut : game.discountPct) || 0);
+  const regular = offer ? offer.regularCents : game.originalPriceCents;
+  const bestSavingsCents = regular != null && bestPriceCents != null
+    ? Math.max(0, regular - bestPriceCents) : 0;
 
   let isHistoricalLow = false;
   let isNearHistoricalLow = false;
@@ -249,8 +213,9 @@ export function computeDealMetrics(game: WishlistGame): DealMetrics {
     bestShopName,
     bestPriceSource,
     bestDiscountPct,
-    bestDiscountSource,
-    bestDiscountShopName,
+    bestDiscountSource: bestPriceSource,
+    bestDiscountShopName: bestShopName,
+    offer,
     bestSavingsCents,
     hasDistinctItadDeal,
     isCheaperElsewhere,
@@ -341,8 +306,7 @@ function matchesCommonFilters(
   }
 
   if (checkOnSale && filters.onSaleOnly) {
-    const itadCut = game.itad?.current?.cut ?? 0;
-    if (game.discountPct <= 0 && itadCut <= 0) {
+    if (computeDealMetrics(game).bestDiscountPct <= 0) {
       return false;
     }
   }
@@ -466,8 +430,8 @@ export function filterAndSortWishlist(
 
   if (sortMode === "discount") {
     sorted.sort((a, b) => {
-      const discA = Math.max(a.discountPct, a.itad?.current?.cut ?? 0);
-      const discB = Math.max(b.discountPct, b.itad?.current?.cut ?? 0);
+      const discA = computeDealMetrics(a).bestDiscountPct;
+      const discB = computeDealMetrics(b).bestDiscountPct;
       return discB !== discA ? discB - discA : a.wishlistOrder - b.wishlistOrder;
     });
   } else if (sortMode === "savings") {
@@ -510,7 +474,7 @@ export function filterAndSortWishlist(
       const ratioA = dA.ratioToLow ?? 99;
       const ratioB = dB.ratioToLow ?? 99;
       if (ratioA !== ratioB) return ratioA - ratioB;
-      return b.discountPct - a.discountPct;
+      return dB.bestDiscountPct - dA.bestDiscountPct;
     });
   } else if (sortMode === "reviews") {
     sorted.sort((a, b) => {
@@ -592,10 +556,11 @@ export function summarizeWishlist(games: WishlistGame[]): {
   let inFamilyCount = 0;
 
   for (const game of games) {
-    if (game.discountPct > 0 || (game.itad?.current?.cut ?? 0) > 0) {
+    const deal = computeDealMetrics(game);
+    if (deal.bestDiscountPct > 0) {
       onSaleCount += 1;
     }
-    if (computeDealMetrics(game).isHistoricalLow) {
+    if (deal.isHistoricalLow) {
       historicalLowCount += 1;
     }
     if (game.deckCategory >= 2) {

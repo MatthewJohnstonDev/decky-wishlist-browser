@@ -1,11 +1,13 @@
 import React, { useCallback } from "react";
-import { Focusable } from "@decky/ui";
-import { FaSteam, FaUsers } from "react-icons/fa";
+import { DialogBody, DialogButton, DialogHeader, Focusable, ModalRoot, showModal } from "@decky/ui";
+import { FaClock, FaSteam, FaUsers } from "react-icons/fa";
 import { DeckCompatBadge } from "./DeckCompatIcon";
-import { ItadIcon } from "./ItadIcon";
-import type { HltbDisplayMode, WishlistGame } from "./types";
+import { DEFAULT_VIEW } from "./ViewModal";
+import type { CardView, HltbDisplayMode, WishlistGame } from "./types";
 import {
   computeDealMetrics,
+  formatCalendarDate,
+  formatRelativeReleaseAge,
   formatFamilyBadgeLabel,
   formatHltbPill,
   formatPrice,
@@ -22,14 +24,39 @@ export interface GameCardProps {
   game: WishlistGame;
   country: string;
   hltbDisplay: HltbDisplayMode;
-  variant: "wishlist" | "discover";
+  view?: CardView;
+  calendar?: "recent" | "upcoming";
+  nowEpochSec?: number;
   onOpenDetails: (game: WishlistGame) => void;
   onSecondaryAction: (game: WishlistGame) => void;
-  onOptionsAction?: (game: WishlistGame) => void;
-  onMenuAction?: (game: WishlistGame) => void;
+  onRemoveOrIgnore?: (game: WishlistGame) => void;
+  onAdd?: (game: WishlistGame) => void;
   onFocusCard?: (appId: number) => void;
   registerCardElement?: (appId: number, el: HTMLDivElement | null) => void;
   registerCardNav?: (appId: number, handle: any) => void;
+}
+
+interface ActionMenuProps {
+  title: string;
+  actions: [string, () => void][];
+  closeModal?: () => void;
+}
+
+function ActionMenu({ title, actions, closeModal }: ActionMenuProps) {
+  return (
+    <ModalRoot closeModal={closeModal} onCancel={closeModal}>
+      <DialogHeader>{title}</DialogHeader>
+      <DialogBody>
+        <Focusable flow-children="column" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          {actions.map(([label, run]) => (
+            <DialogButton key={label} onClick={() => { closeModal?.(); run(); }}>
+              {label}
+            </DialogButton>
+          ))}
+        </Focusable>
+      </DialogBody>
+    </ModalRoot>
+  );
 }
 
 export const GameCard: React.FC<GameCardProps> = React.memo(
@@ -37,11 +64,13 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
     game,
     country,
     hltbDisplay,
-    variant,
+    view = DEFAULT_VIEW,
+    calendar,
+    nowEpochSec,
     onOpenDetails,
     onSecondaryAction,
-    onOptionsAction,
-    onMenuAction,
+    onRemoveOrIgnore,
+    onAdd,
     onFocusCard,
     registerCardElement,
     registerCardNav,
@@ -70,63 +99,43 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
       onSecondaryAction(game);
     }, [onSecondaryAction, game]);
 
-    const handleOptions = useCallback(() => {
-      onOptionsAction?.(game);
-    }, [onOptionsAction, game]);
+    const openActions = () => {
+      const actions: ActionMenuProps["actions"] = [];
+      if (onAdd) actions.push(["Add to Wishlist", () => onAdd(game)]);
+      actions.push(["Deals & Details", handleActivate], ["Open Steam Store", handleSecondary]);
+      if (onRemoveOrIgnore) {
+        actions.push([onAdd ? "Ignore…" : "Remove from Wishlist…", () => onRemoveOrIgnore(game)]);
+      }
+      showModal(<ActionMenu title={game.name} actions={actions} />);
+    };
 
-    const handleMenu = useCallback(() => {
-      onMenuAction?.(game);
-    }, [onMenuAction, game]);
-
-    const handleGamepadFocus = useCallback(() => {
-      onFocusCard?.(appId);
-    }, [onFocusCard, appId]);
-
-    const deals = computeDealMetrics(game);
-    const hltbText = formatHltbPill(game.hltb, hltbDisplay);
-    const releaseDateLabel = formatReleaseDateShort(game.releaseDate, game.releaseText);
-    const hasMc = game.metacriticScore !== null && game.metacriticScore !== undefined;
-    const steamPriceStr = game.isFree
-      ? "Free"
-      : formatPrice(game.priceCents, country, game.formattedPrice) || "Price unavailable";
-    const showItadPrice = Boolean(deals.bestPriceSource === "itad" && game.itad?.current);
-    const displayPriceStr =
-      showItadPrice && game.itad?.current
-        ? formatPrice(game.itad.current.priceCents, game.itad.current.currency)
-        : steamPriceStr;
-    const displayOriginalPriceStr =
-      showItadPrice && game.itad?.current
-        ? game.itad.current.regularCents !== null &&
-          game.itad.current.priceCents !== null &&
-          game.itad.current.regularCents > game.itad.current.priceCents
-          ? formatPrice(game.itad.current.regularCents, game.itad.current.currency)
-          : null
-        : game.discountPct > 0 && game.formattedOriginalPrice
-          ? game.formattedOriginalPrice
-          : null;
-    const isDiscounted = Boolean(
-      displayOriginalPriceStr ||
-        (showItadPrice ? (game.itad?.current?.cut ?? 0) > 0 : game.discountPct > 0)
-    );
-    const lowest = game.itad?.lowest;
-
-    const isDiscover = variant === "discover";
+    const { fields, layout } = view;
+    const deal = computeDealMetrics(game);
+    const { offer } = deal;
+    const price = game.isFree ? "Free" : offer
+      ? formatPrice(offer.priceCents, offer.currency)
+      : formatPrice(game.priceCents, country, game.formattedPrice);
+    const original = !offer ? game.formattedOriginalPrice
+      : offer.regularCents && offer.regularCents > (offer.priceCents ?? 0)
+        ? formatPrice(offer.regularCents, offer.currency)
+        : null;
+    const lowest = fields.includes("low") && game.itad?.lowest;
+    const playtime = fields.includes("playtime") && formatHltbPill(game.hltb, hltbDisplay);
+    const date = calendar ? formatCalendarDate(game.releaseDate, game.releaseText)
+      : fields.includes("release") && formatReleaseDateShort(game.releaseDate, game.releaseText);
+    const age = calendar === "recent" && formatRelativeReleaseAge(game.releaseDate, nowEpochSec);
 
     return (
       <Focusable
         ref={registerCardElement ? handleRef : undefined}
-        className={`dwb-card ${DCC_IGNORE_CLASS}`}
+        className={`dwb-card dwb-${layout} ${DCC_IGNORE_CLASS}`}
         focusClassName="dwb-focused"
-        onGamepadFocus={onFocusCard ? handleGamepadFocus : undefined}
+        onGamepadFocus={() => onFocusCard?.(appId)}
         onOKActionDescription="Deals & Details"
-        onSecondaryActionDescription={isDiscover ? "Wishlist" : "Open Steam Store"}
+        onSecondaryActionDescription="Steam Store"
         onSecondaryButton={handleSecondary}
-        onOptionsActionDescription={
-          onOptionsAction ? (isDiscover ? "Ignore" : "Remove from Wishlist") : undefined
-        }
-        onOptionsButton={onOptionsAction ? handleOptions : undefined}
-        onMenuActionDescription={onMenuAction ? "Steam Store" : undefined}
-        onMenuButton={onMenuAction ? handleMenu : undefined}
+        onOptionsActionDescription="Game actions"
+        onOptionsButton={openActions}
         onActivate={handleActivate}
         onClick={handleActivate}
         {...({
@@ -134,308 +143,78 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
           ...(registerCardNav ? { navRef: handleNavRef } : {}),
         } as Record<string, unknown>)}
       >
-        {/* Cover Image */}
-        <div
-          className={`dwb-card-cover ${DCC_IGNORE_CLASS}`}
-          data-dcc-ignore="true"
-          style={{
-            position: "relative",
-            width: "100%",
-            aspectRatio: "460 / 215",
-            backgroundColor: "#101720",
-            overflow: "hidden",
-          }}
-        >
-          <img
-            src={game.headerImage}
-            alt={game.name}
-            loading="lazy"
-            decoding="async"
-            style={{
-              width: "100%",
-              height: "100%",
-              objectFit: "cover",
-              display: "block",
-            }}
-          />
-
-          <div
-            style={{
-              position: "absolute",
-              top: "8px",
-              left: "8px",
-              right: "8px",
-              display: "flex",
-              alignItems: "flex-start",
-              gap: "6px",
-            }}
-          >
-            {/* Top-left Historical Low badge */}
-            {(deals.isHistoricalLow || deals.isNearHistoricalLow) && (
-              <span
-                style={{
-                  minWidth: 0,
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                  backgroundColor: deals.isHistoricalLow
-                    ? "#ffd75e"
-                    : "rgba(255, 215, 94, 0.9)",
-                  color: "#1a1400",
-                  fontSize: "10px",
-                  fontWeight: deals.isHistoricalLow ? 800 : 700,
-                  padding: "2px 6px",
-                  borderRadius: "4px",
-                }}
-              >
-                {deals.isHistoricalLow ? "★ ALL-TIME LOW" : "NEAR LOW"}
-              </span>
-            )}
-
-            {/* Top-right Discount badge */}
-            {deals.bestDiscountPct > 0 && (
-              <span
-                title={
-                  deals.bestDiscountSource === "itad"
-                    ? `Third-party deal (${deals.bestDiscountShopName})`
-                    : "Steam discount"
-                }
-                style={{
-                  flexShrink: 0,
-                  marginLeft: "auto",
-                  backgroundColor: "#4c6b22",
-                  color: "#beee11",
-                  border: "none",
-                  fontSize: "11px",
-                  fontWeight: 800,
-                  padding: "2px 6px",
-                  borderRadius: "4px",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "4px",
-                  whiteSpace: "nowrap",
-                  boxSizing: "border-box",
-                }}
-              >
-                {deals.bestDiscountSource === "itad" ? (
-                  <ItadIcon size={10} color="currentColor" />
-                ) : (
-                  <FaSteam size={10} style={{ flexShrink: 0 }} />
-                )}
-                <span>-{deals.bestDiscountPct}%</span>
-              </span>
-            )}
-          </div>
-
-          {/* Bottom-left Steam Family badge */}
-          {(game.familyCopies ?? 0) > 0 && (
-            <span
-              style={{
-                position: "absolute",
-                bottom: "8px",
-                left: "8px",
-                backgroundColor: "rgba(18, 42, 66, 0.92)",
-                color: "#8ed1fc",
-                border: "1px solid rgba(102, 192, 244, 0.65)",
-                fontSize: "10px",
-                fontWeight: 700,
-                padding: "2px 6px",
-                borderRadius: "4px",
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "4px",
-                whiteSpace: "nowrap",
-              }}
-            >
-              <FaUsers size={10} />
-              <span>{formatFamilyBadgeLabel(game.familyCopies ?? 0)}</span>
+        <div className={`dwb-card-cover ${DCC_IGNORE_CLASS}`} data-dcc-ignore="true">
+          <img src={game.headerImage} alt="" loading="lazy" decoding="async" />
+          <DeckCompatBadge category={game.deckCategory}
+            controllerSupport={fields.includes("controller") ? game.controllerSupport : undefined} />
+        </div>
+        <div className="dwb-title">
+          <strong>{game.name}</strong>
+          {date && <span className="dwb-date">{date}{age && ` · ${age}`}</span>}
+        </div>
+        <div className="dwb-offer">
+          {price ? (
+            <>
+              <div className="dwb-price">
+                {deal.bestDiscountPct > 0 && <b>−{deal.bestDiscountPct}%</b>}
+                <strong>{price}</strong>
+                {deal.bestDiscountPct > 0 && original && <s>{original}</s>}
+              </div>
+              <span className="dwb-shop">{deal.bestPriceSource === "steam" && <FaSteam />} {deal.bestShopName}</span>
+            </>
+          ) : <span>{calendar === "upcoming" ? "Price TBA" : "Price unavailable"}</span>}
+        </div>
+        <div className="dwb-meta">
+          {fields.includes("reviews") && game.reviewPercent != null && (
+            <span style={{ color: getReviewColor(game.reviewPercent) }}>
+              {game.reviewPercent}% ({formatReviewCount(game.reviewCount)})
             </span>
           )}
-
-          {/* Bottom-right Controller + Deck compatibility badge */}
-          <DeckCompatBadge
-            category={game.deckCategory}
-            controllerSupport={game.controllerSupport}
-          />
-        </div>
-
-        {/* Body */}
-        <div
-          style={{
-            padding: "10px 12px 12px",
-            display: "flex",
-            flexDirection: "column",
-            gap: "7px",
-            flex: 1,
-            minWidth: 0,
-            justifyContent: "space-between",
-          }}
-        >
-          <div
-            style={{
-              fontSize: "14px",
-              fontWeight: 700,
-              color: "#ffffff",
-              lineHeight: 1.25,
-              display: "-webkit-box",
-              WebkitLineClamp: 2,
-              WebkitBoxOrient: "vertical",
-              overflow: "hidden",
-            }}
-          >
-            {game.name}
-          </div>
-
-          {/* Lowest Price Row (Steam or ITAD) */}
-          <div style={{ minWidth: 0 }}>
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "baseline",
-                flexWrap: "wrap",
-                rowGap: "3px",
-                columnGap: "8px",
-                minWidth: 0,
-              }}
-            >
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "5px",
-                  minWidth: 0,
-                }}
-              >
-                {showItadPrice ? (
-                  <ItadIcon size={12} />
-                ) : (
-                  <FaSteam size={12} color="#66c0f4" style={{ flexShrink: 0 }} />
-                )}
-                <span
-                  style={{
-                    fontSize: "15px",
-                    fontWeight: 800,
-                    color: isDiscounted ? "#beee11" : "#ffffff",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {displayPriceStr}
-                </span>
-                {displayOriginalPriceStr && (
-                  <span
-                    style={{
-                      fontSize: "11px",
-                      color: "#76808c",
-                      textDecoration: "line-through",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {displayOriginalPriceStr}
-                  </span>
-                )}
-              </div>
-
-              {lowest && lowest.priceCents !== null && (
-                <span
-                  style={{
-                    fontSize: "11px",
-                    color: "#8f98a0",
-                    whiteSpace: "nowrap",
-                    flexShrink: 0,
-                  }}
-                >
-                  Low: {formatPrice(lowest.priceCents, lowest.currency)}
-                </span>
-              )}
-            </div>
-          </div>
-
-          {/* Footer Metadata: Reviews + Release Date + MC + HLTB */}
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              flexWrap: "wrap",
-              rowGap: "5px",
-              columnGap: "6px",
-              paddingTop: "6px",
-              borderTop: "1px solid rgba(255,255,255,0.06)",
-              fontSize: "11px",
-              minWidth: 0,
-            }}
-          >
-            <span
-              style={{
-                color: getReviewColor(game.reviewPercent),
-                fontWeight: 600,
-                whiteSpace: "nowrap",
-              }}
-            >
-              {game.reviewPercent !== null
-                ? `${game.reviewPercent}% (${formatReviewCount(game.reviewCount)})`
-                : !isDiscover && game.isComingSoon
-                  ? game.releaseText || "Upcoming"
-                  : "No reviews"}
+          {playtime && <span><FaClock size={11} /> {playtime}</span>}
+          {fields.includes("family") && !!game.familyCopies && (
+            <span><FaUsers /> {formatFamilyBadgeLabel(game.familyCopies)}</span>
+          )}
+          {lowest && lowest.priceCents !== null && (
+            <span style={{ color: deal.isHistoricalLow ? "#ffda70" : undefined }}>
+              {deal.isHistoricalLow ? "★ All-time low" :
+                (deal.isNearHistoricalLow ? "Near low · " : "Low ") + formatPrice(lowest.priceCents, lowest.currency)}
             </span>
-
-            {releaseDateLabel && (
-              <span
-                style={{
-                  color: "#8f98a0",
-                  fontWeight: 500,
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {releaseDateLabel}
-              </span>
-            )}
-
-            {(hasMc || hltbText) && (
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  flexWrap: "wrap",
-                  gap: "5px",
-                  minWidth: 0,
-                }}
-              >
-                {hasMc && (
-                  <span
-                    style={{
-                      backgroundColor: "rgba(0, 0, 0, 0.35)",
-                      color: getMetacriticColor(game.metacriticScore!),
-                      border: `1px solid ${getMetacriticColor(game.metacriticScore!)}`,
-                      padding: "1px 5px",
-                      borderRadius: "4px",
-                      fontWeight: 700,
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    MC {game.metacriticScore}
-                  </span>
-                )}
-                {hltbText && (
-                  <span
-                    style={{
-                      backgroundColor: "rgba(102, 192, 244, 0.16)",
-                      color: "#9fd6f9",
-                      padding: "2px 6px",
-                      borderRadius: "4px",
-                      fontWeight: 600,
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    ⏱ {hltbText}
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
+          )}
+          {fields.includes("metacritic") && game.metacriticScore != null && (
+            <span style={{ color: getMetacriticColor(game.metacriticScore) }}>MC {game.metacriticScore}</span>
+          )}
         </div>
       </Focusable>
     );
   }
 );
+
+export const CARD_CSS = `
+  .dwb-card .dwb-card-cover { position:relative; aspect-ratio:460/215; background:#101720; }
+  .dwb-card-cover img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; display:block; }
+  .dwb-card .dwb-title { padding:10px 12px 0; min-width:0; flex:1; }
+  .dwb-title strong { font-size:16px; line-height:1.25; color:white; overflow:hidden;
+    display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow-wrap:anywhere; }
+  .dwb-date { display:block; color:#92d5ff; font-size:14px; margin-top:4px; }
+  .dwb-offer, .dwb-price, .dwb-meta {
+    display:flex; align-items:center; flex-wrap:wrap; gap:5px 9px; font-size:13px; color:#c2d1df;
+  }
+  .dwb-offer { justify-content:space-between; padding:9px 12px 11px; }
+  .dwb-price strong { font-size:17px; color:white; }
+  .dwb-price b { padding:3px 6px; background:#466318; color:#d4ff67; border-radius:4px; }
+  .dwb-price b + strong { color:#c5f862; }
+  .dwb-price s { color:#a6b2bf; }
+  .dwb-shop { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .dwb-meta { margin:0 12px; border-top:1px solid #ffffff1c; padding:8px 0 10px; color:#a5d9fa; }
+  .dwb-meta:empty { display:none; }
+  .dwb-card.dwb-list { display:grid; grid-template-columns:154px minmax(0, 1fr) 32% 25%;
+    align-items:center; min-height:76px; }
+  .dwb-list .dwb-card-cover { width:100%; }
+  .dwb-list .dwb-title { padding:6px 12px; }
+  .dwb-list .dwb-meta { grid-area:1 / 3; border:0; margin:0; padding:6px 0; }
+  .dwb-list .dwb-offer { grid-area:1 / 4; flex-direction:column; align-items:flex-end; padding:6px 12px; }
+  .dwb-list .dwb-shop { max-width:100%; }
+  .dwb-list .dwb-price { justify-content:flex-end; }
+  .dwb-list:has(.dwb-meta:empty) .dwb-title { grid-column:2 / 4; }
+  .dwb-card.dwb-list.dwb-focused, .dwb-card.dwb-list.gpfocus { transform:none; background:#233c54; }
+`;
