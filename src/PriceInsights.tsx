@@ -9,7 +9,7 @@ type Response = { changes?: Change[]; error?: string };
 const ranges = [[3, "3M"], [6, "6M"], [12, "1Y"], [0, "All"]] as const;
 const scopes: Scope[] = ["Both", "Steam", "Other stores"];
 const row = { display: "flex", gap: 6, alignItems: "center" };
-const button = { minWidth: 0, width: "auto", fontSize: 13, padding: "5px 10px" };
+const button = { minWidth: 0, width: "auto", fontSize: "1em", padding: ".4em .7em" };
 const blue = "#72ccff";
 const green = "#b9e971";
 const color = (p: Change) => p.shopId === 61 ? blue : green;
@@ -40,7 +40,7 @@ function HistoryChart({ data, start, now, money }: ChartProps) {
   );
   return <>
     <svg viewBox="0 0 664 162" role="img" aria-label="Lowest recorded price changes per day"
-      style={{ width: "min(100%, 100vh)", margin: "0 auto", display: "block", background: "#101923", borderRadius: 6, cursor: "pointer" }}
+      style={{ width: "100%", margin: "0 auto", display: "block", background: "#101923", borderRadius: 6, cursor: "pointer" }}
       onClick={event => {
         const rect = event.currentTarget.getBoundingClientRect();
         const target = (event.clientX - rect.left) * 664 / rect.width;
@@ -71,14 +71,14 @@ function HistoryChart({ data, start, now, money }: ChartProps) {
       </div>
       <DialogButton style={button} disabled={index === points.length - 1} onClick={() => setCursor(index + 1)}>Later ›</DialogButton>
     </Focusable>
-    <Focusable focusClassName="dwb-highlight" tabIndex={0} style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 8, margin: "10px 0" }}>
+    <Focusable focusClassName="dwb-highlight" tabIndex={0} className="dwb-history-stats">
       {[
         ["Range low", money(low.price), date(low.time)],
         ["Average sale", average === null ? "—" : money(average), data.saleDays + " sampled days"],
         ["Typical discount", data.typical === null ? "—" : data.typical + "%", "Median"],
         ["Sale interval", data.interval == null ? "—" : Math.round(data.interval) + " days", "Same-store gaps"],
-      ].map(([label, value, note]) => <div key={label} style={{ background: "#ffffff0c", borderRadius: 5, padding: 8 }}>
-        {label}<strong style={{ display: "block", fontSize: 17, margin: "3px 0", color: "white" }}>{value}</strong>
+      ].map(([label, value, note]) => <div key={label}>
+        {label}<strong>{value}</strong>
         <small>{note}</small>
       </div>)}
     </Focusable>
@@ -173,15 +173,15 @@ export function PriceInsights({ game, id, country, tab = "Price History", best,
     </div>
   );
   return (
-    <Focusable flow-children="column" style={{ fontSize: 13, color: "#c6d5e1" }}>
-        <div style={{ ...row, flexWrap: "wrap", gap: 12 }}>
-          <strong style={{ fontSize: 17, color: "white" }}>
+    <Focusable flow-children="column" className="dwb-history">
+        <div className="dwb-history-summary">
+          <strong title={deal.bestShopName} style={{ fontSize: "1.14em", color: "white" }}>
             {price == null ? "Price unavailable" : money(price) + " · " + deal.bestShopName}
           </strong>
           {rating && <strong style={{ color: rating.color }}>{rating.name} · {rating.reason}</strong>}
           {low != null && <span>Recorded low {money(low)}{last ? " · " + date(last) : ""}</span>}
         </div>
-        <Focusable flow-children="row" style={{ ...row, margin: "10px 0" }}>
+        <Focusable flow-children="row" className="dwb-history-controls">
           {ranges.map(([value, label]) => <DialogButton key={label} style={button} aria-pressed={months === value}
             onClick={() => setMonths(value)}>{months === value && "✓ "}{label}</DialogButton>)}
           <span style={{ flex: 1 }} />
@@ -189,13 +189,12 @@ export function PriceInsights({ game, id, country, tab = "Price History", best,
             onClick={() => setScope(s)}>{scope === s && "✓ "}{s}</DialogButton>)}
         </Focusable>
         {unavailable ? <p>{unavailable}</p> : !result ? <p>Loading price history…</p> : <>
-          <div style={{ ...row, marginBottom: 6, gap: 16 }}>
+          <div className="dwb-history-legend">
             <span style={{ color: blue }}>● Steam</span><span style={{ color: green }}>● Other stores</span>
             <span style={{ color: "#ffdb77" }}>┄ Range low</span><span>┄ Average sale</span>
           </div>
           <HistoryChart key={scope + months} data={data} start={start} now={now} money={money} />
-          <div style={{ fontSize: 12, lineHeight: 1.4 }}>IsThereAnyDeal · {country} · {currency} · Steam and selected stores.
-            History has no DRM filter. Dots show daily lows among recorded changes. The rating uses all available history.</div>
+          <div style={{ fontSize: ".88em" }}>ITAD · {country} · {currency} · Daily lows from recorded changes · No DRM filter · Rating uses all history</div>
         </>}
     </Focusable>
   );

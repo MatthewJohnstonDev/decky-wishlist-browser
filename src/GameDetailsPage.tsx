@@ -1,8 +1,8 @@
 import { PriceAlertsModal } from "./PriceAlertsModal";
 import React, { useEffect, useRef, useState } from "react";
 import { call, toaster } from "@decky/api";
-import { DialogButton, DialogButtonPrimary, Focusable, GamepadButton, ModalRoot, showModal } from "@decky/ui";
-import { FaChevronLeft, FaChevronRight, FaSteam, FaStore, FaTimes, FaUsers } from "react-icons/fa";
+import { DialogButton, DialogButtonPrimary, Focusable, GamepadButton, showModal } from "@decky/ui";
+import { FaChevronLeft, FaChevronRight, FaSteam, FaStore, FaArrowLeft, FaUsers } from "react-icons/fa";
 import { SiEa, SiEpicgames, SiGogdotcom, SiHumblebundle, SiItchdotio, SiUbisoft } from "react-icons/si";
 import { ControllerSupportIcon, DeckCompatIcon, getControllerSupportLabel } from "./DeckCompatIcon";
 import { ActionMenu } from "./GameCard";
@@ -21,7 +21,7 @@ function ShopIcon({ shop }: { shop: string }) {
   const Icon = /humble/i.test(shop) ? SiHumblebundle : /^gog/i.test(shop) ? SiGogdotcom :
     /^epic/i.test(shop) ? SiEpicgames : /^ubisoft/i.test(shop) ? SiUbisoft :
     /^itch/i.test(shop) ? SiItchdotio : /^ea\b/i.test(shop) ? SiEa : shop === "Steam" ? FaSteam : FaStore;
-  return <Icon size={18} />;
+  return <Icon size="1.15em" />;
 }
 
 async function copyVoucher(code: string) {
@@ -33,10 +33,10 @@ async function copyVoucher(code: string) {
   }
 }
 
-interface GameDetailModalProps {
+interface GameDetailsPageProps {
   game: WishlistGame;
   games?: WishlistGame[];
-  onReturn?: (appId: number) => void;
+  onReturn: (appId: number) => void;
   onAdd?: (game: WishlistGame) => void;
   onIgnore?: (game: WishlistGame) => void;
   onCollections?: (game: WishlistGame) => void;
@@ -48,17 +48,17 @@ interface GameDetailModalProps {
     mc: { score: number | null; url: string | null; loaded: boolean }
   ) => void;
   onRequestRemoveFromWishlist?: (game: WishlistGame) => void;
-  closeModal?: () => void;
+  onLeave: () => void;
 }
 
-export const GameDetailModal: React.FC<GameDetailModalProps> = ({
+export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   game: initial, games, onReturn, onAdd, onIgnore, onCollections,
   country,
   familyName,
   onHltbLoaded,
   onMetacriticLoaded,
   onRequestRemoveFromWishlist,
-  closeModal,
+  onLeave,
 }) => {
   const [sequence] = useState(() => games?.some(g => g.appId === initial.appId) ? games : [initial]);
   const [index, setIndex] = useState(() => sequence.findIndex(g => g.appId === initial.appId));
@@ -161,10 +161,7 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
   const money = (price: number) => formatPrice(price, metrics.currency);
   const controller = getControllerSupportLabel(game.controllerSupport);
   const release = formatCalendarDate(game.releaseDate, game.releaseText);
-  const close = () => {
-    closeModal?.();
-    onReturn?.(game.appId);
-  };
+  const close = () => onReturn(game.appId);
   const visit = (offer?: StoreOffer) => {
     if (!offer || offer.steam) {
       close();
@@ -176,7 +173,7 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
   };
   const actions = () => {
     const list: [string, () => void][] = [];
-    const leave = (run: () => void) => () => { closeModal?.(); run(); };
+    const leave = (run: () => void) => () => { onLeave(); run(); };
     if (onAdd) list.push(["Add to Wishlist", leave(() => onAdd(game))]);
     list.push(["Price alert…", () => showModal(<PriceAlertsModal game={snapshot} />)]);
     if (onCollections) list.push(["Manage collections…", leave(() => onCollections(game))]);
@@ -189,13 +186,24 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
     if (onRequestRemoveFromWishlist) list.push(["Remove from Wishlist…", leave(() => onRequestRemoveFromWishlist(game))]);
     showModal(<ActionMenu title={game.name} actions={list} />);
   };
+  useEffect(() => {
+    if (!panel.current) return;
+    const frame = window.requestAnimationFrame(() => {
+      focusGamepadElement(null, panel.current?.querySelector<HTMLElement>(".dwb-detail-tabs .is-selected") ?? null);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, []);
+
   const selectTab = (next: number) => {
     setTabIndex(next);
     window.requestAnimationFrame(() => {
       const root = panel.current;
       if (!root) return;
       const content = root.querySelector(".dwb-details-content");
+      root.scrollTop = 0;
       if (content) content.scrollTop = 0;
+      const header = root.querySelector("header");
+      if (header) header.scrollTop = 0;
       focusGamepadElement(null, root.querySelector<HTMLElement>(".dwb-detail-tabs .is-selected"));
     });
   };
@@ -214,9 +222,22 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
   };
 
   return (
-    <ModalRoot closeModal={close} onCancel={close} bAllowFullSize className="dwb-detail-modal">
+    <main className="dwb-detail-page" aria-label="Deals & Details">
       <style>{DETAIL_CSS}</style>
       <Focusable ref={panel} className="dwb-details" flow-children="column" data-dcc-ignore="true"
+        onCancelActionDescription="Back"
+        onCancelButton={event => {
+          event.stopPropagation();
+          event.preventDefault();
+          close();
+        }}
+        onKeyDown={event => {
+          if (event.key === "Escape") {
+            event.stopPropagation();
+            event.preventDefault();
+            close();
+          }
+        }}
         onMenuActionDescription="Game actions" onMenuButton={actions}
         onButtonDown={event => {
           const { button, is_repeat } = event.detail;
@@ -229,16 +250,16 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
           else selectTab((tabIndex + (button === BUMPER_LEFT ? -1 : 1) + tabs.length) % tabs.length);
         }}>
         <Focusable flow-children="row" className="dwb-detail-nav">
+          <DialogButton onClick={close}><FaArrowLeft /> Back</DialogButton>
           <DialogButton disabled={!index} onClick={() => move(-1)}><FaChevronLeft /> LT Previous</DialogButton>
           <span>{index + 1} of {sequence.length}</span>
           <DialogButton disabled={index === sequence.length - 1} onClick={() => move(1)}>Next RT <FaChevronRight /></DialogButton>
-          <DialogButton aria-label="Close details" onClick={close}><FaTimes /></DialogButton>
         </Focusable>
         <header>
           <img src={game.headerImage} alt="" className="dwb-dcc-ignore-modaloverlay" data-dcc-ignore="true" />
           <div>
-            <div className="dwb-detail-name">{game.name}</div>
-            <div className="dwb-byline">{[game.developers.join(", "), release].filter(Boolean).join(" · ")}</div>
+            <div className="dwb-detail-name" title={game.name}>{game.name}</div>
+            <div className="dwb-byline" title={game.developers.join(", ")}>{[game.developers.join(", "), release].filter(Boolean).join(" · ")}</div>
             <div className="dwb-detail-badges">
               <span><DeckCompatIcon category={game.deckCategory} size={17} />{deckInfo.label}</span>
               {controller && <span><ControllerSupportIcon support={game.controllerSupport} />{controller}</span>}
@@ -302,13 +323,13 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                   {offer === best && <b className="dwb-cheapest">Best</b>}
                   {!offer.steam && !offer.url && <small>No link</small>}
                 </span>
-                <span>{offer.platform}{offer.voucher && <small>Code · {offer.voucher}</small>}</span>
+                <span className="dwb-platform">{offer.platform}{offer.voucher && <small>Code · {offer.voucher}</small>}</span>
                 <span>{offer.cut ? "−" + offer.cut + "%" : "—"}</span>
                 <span><b>{money(offer.price)}</b>
                   {metrics.steamCents != null && offer.price < metrics.steamCents &&
                     <small>Save {money(metrics.steamCents - offer.price)}</small>}
                 </span>
-                <span>{countdown(offer.expiry, now).replace("Ends in ", "") || "—"}</span>
+                <span className="dwb-ends">{countdown(offer.expiry, now).replace("Ends in ", "") || "—"}</span>
               </Focusable>
             ))}
           </>}
@@ -320,6 +341,6 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
           <DialogButton onClick={actions}>Game actions</DialogButton>
         </Focusable>
       </Focusable>
-    </ModalRoot>
+    </main>
   );
 };

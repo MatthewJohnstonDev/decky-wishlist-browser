@@ -31,7 +31,7 @@ import { FiltersModal } from "./FiltersModal";
 import { useCardMetadata, useMetadataUpdates } from "./metadata";
 import { DEFAULT_VIEW, ViewModal } from "./ViewModal";
 import { CARD_CSS, GameCard } from "./GameCard";
-import { GameDetailModal } from "./GameDetailModal";
+import { GameDetailsPage } from "./GameDetailsPage";
 import { HOT_DEALS_SORT_OPTIONS, HotDealsTab, type HotDealsSummary } from "./HotDealsTab";
 import { RecentReleasesTab } from "./RecentReleasesTab";
 import { ReleaseCalendarTab } from "./ReleaseCalendarTab";
@@ -1124,6 +1124,7 @@ export const WishlistPage: React.FC = () => {
   }, [activeTab, hotDealsFilters, hotDealsSort, hotDealsIncludeFamily, filters, sortMode,
     organizer, country, itadConfigured, saveOrganizer, applySelection]);
 
+  const [detailsPage, setDetailsPage] = useState<React.ReactElement | null>(null);
   const discoverDetails = useRef<DiscoverDetails | null>(null);
   const detailGames = useRef<WishlistGame[]>([]);
   const collectionsAction = useRef(openCollections);
@@ -1136,12 +1137,13 @@ export const WishlistPage: React.FC = () => {
     const discover = activeTab === "hot_deals" ? discoverDetails.current : null;
     const results = discover?.games ?? detailGames.current;
     const returnToCard = (appId: number) => {
+      setDetailsPage(null);
       const current = discover ? discoverDetails.current?.games ?? [] : detailGames.current;
       const index = current.findIndex(item => item.appId === appId);
       if (index < 0) return;
       if (discover) discoverDetails.current?.reveal(index);
       else if (activeTab === "wishlist") setVisibleLimit(limit => Math.max(limit, Math.ceil((index + 1) / PAGE_SIZE) * PAGE_SIZE));
-      // Wait for Decky's modal to relinquish focus and for paginated rows to mount.
+      // Wait for the browser to become visible and paginated rows to mount.
       window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
         const card = scrollContainerRef.current?.querySelector<HTMLElement>(`[data-dwb-appid="${appId}"]`);
         if (!card) return;
@@ -1149,10 +1151,10 @@ export const WishlistPage: React.FC = () => {
         focusGamepadElement(cardNavRefs.current.get(appId), card);
       }));
     };
-    showModal(
-      <GameDetailModal
+    setDetailsPage(
+      <GameDetailsPage
         game={game} games={results} country={country} familyName={familyLibrary.familyName}
-        onReturn={returnToCard}
+        onReturn={returnToCard} onLeave={() => setDetailsPage(null)}
         onAdd={discover?.add} onIgnore={discover?.ignore}
         onCollections={activeTab === "wishlist" ? item => collectionsAction.current(item) : undefined}
         onRequestRemoveFromWishlist={activeTab === "hot_deals" ? undefined : handleRequestRemoveFromWishlist}
@@ -1221,6 +1223,7 @@ export const WishlistPage: React.FC = () => {
       <PageStyles />
       <Focusable
         ref={scrollContainerRef}
+        aria-hidden={!!detailsPage}
         onOptionsActionDescription={<span className="dwb-display-hint">Display settings</span>}
         onOptionsButton={openView}
         onButtonDown={(event) => {
@@ -1262,6 +1265,7 @@ export const WishlistPage: React.FC = () => {
         flow-children="column"
         navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
         style={{
+          display: detailsPage ? "none" : undefined,
           position: "absolute",
           top: 0,
           left: 0,
@@ -1838,6 +1842,7 @@ export const WishlistPage: React.FC = () => {
         </>
       )}
       </Focusable>
+      {detailsPage}
     </div>
   );
 };

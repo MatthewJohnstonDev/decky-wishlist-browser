@@ -93,8 +93,9 @@ async function mount(t, { tab = "wishlist", ready = false, length = "any", stale
   modules["./metadata"] = load("metadata.ts", modules);
   modules["./HotDealsTab"] = load("HotDealsTab.tsx", modules);
   const { HotDealsTab } = modules["./HotDealsTab"];
+  modules["./GameDetailsPage"] = load("GameDetailsPage.tsx", modules);
+  const { GameDetailsPage } = modules["./GameDetailsPage"];
   const { WishlistPage } = load("WishlistPage.tsx", modules);
-  const { GameDetailModal } = load("GameDetailModal.tsx", modules);
   const props = {
     settings, filters: cache.filters, sortMode: "hot", wishlistAppIds: [], country: "US",
     cardsPerRow: 3, hltbDisplay: "main", refreshNonce: 0, includeFamilyGames: false,
@@ -133,7 +134,7 @@ async function mount(t, { tab = "wishlist", ready = false, length = "any", stale
     return ids.length;
   }
   return {
-    page, pending, checked, finish, games, render, props, GameDetailModal, unmount,
+    get page() { return page; }, pending, checked, finish, games, render, props, GameDetailsPage, unmount,
     items: () => discover ? cache.hotDealsItems : cache.games,
   };
 }
@@ -236,7 +237,7 @@ test("only one extra row is prefetched on idle and pending callbacks cancel on u
   assert.equal(idle.size, 0);
 });
 
-test("modal joins pending lookups and receives metadata before store prices", async (t) => {
+test("details page joins pending lookups and receives metadata before store prices", async (t) => {
   const view = await mount(t);
   const received = [];
   const modalProps = {
@@ -245,7 +246,7 @@ test("modal joins pending lookups and receives metadata before store prices", as
     onMetacriticLoaded: (id, data) => received.push(data.score),
   };
   function Modal() {
-    view.GameDetailModal(modalProps);
+    view.GameDetailsPage(modalProps);
     return null;
   }
   await view.render(React.createElement(Modal));
@@ -435,6 +436,7 @@ test("price insights switches ranges and stores without repeating the history re
   const calls = [];
   const { PriceInsights } = load("PriceInsights.tsx", {
     react: React, "./priceHistory": priceHistory, "./utils": utils,
+    "@decky/ui": { Focusable: ({ children }) => children, DialogButton: "button" },
     "@decky/api": { call: async (...args) => { calls.push(args); return { changes }; } },
   });
   const root = createRoot({
@@ -481,7 +483,7 @@ test("Details follows the supplied order, keeps the tab and returns the last gam
   let tree, returned;
   const games = [view.games[2], view.games[0], view.games[1]];
   function Modal() {
-    tree = view.GameDetailModal({ game: games[1], games, country: "US", onReturn: id => { returned = id; } });
+    tree = view.GameDetailsPage({ game: games[1], games, country: "US", onReturn: id => { returned = id; } });
     return null;
   }
   await view.render(React.createElement(Modal));
@@ -504,7 +506,8 @@ test("Details follows the supplied order, keeps the tab and returns the last gam
   assert.equal(insights.tab, "All Deals");
   assert.equal(insights.game.appId, 2);
   assert.notEqual(insights.id, "old");
-  tree.props.onCancel();
+  assert.equal(tree.type, "main");
+  panel().props.onCancelButton({ preventDefault() {}, stopPropagation() {} });
   assert.equal(returned, 2);
 });
 
@@ -619,4 +622,26 @@ test("price alert editor saves a controller preset, pauses and confirms removal 
   assert.equal(data.length, 1);
   await click("Remove alert");
   assert.equal(data.length, 0);
+});
+
+test("Details takes over the browser and reveals a paginated game on return", async t => {
+  const view = await mount(t, { ready: true, count: 40 });
+  const previous = window.requestAnimationFrame;
+  window.requestAnimationFrame = cb => cb();
+  t.after(() => { window.requestAnimationFrame = previous; });
+  const nodes = node => React.isValidElement(node)
+    ? [node, ...React.Children.toArray(node.props.children).flatMap(nodes)] : [];
+  const browser = () => nodes(view.page).find(node => node.props.onOptionsButton);
+  const cards = () => nodes(browser()).filter(node => node.props.game && node.props.onOpenDetails);
+  assert.equal(cards().length, 30);
+  const first = cards()[0].props;
+  await act(async () => first.onOpenDetails(first.game));
+  const page = nodes(view.page).find(node => node.type === view.GameDetailsPage);
+  assert.equal(browser().props.style.display, "none");
+  assert.equal(page.props.games.length, 40);
+  const last = page.props.games.at(-1);
+  await act(async () => page.props.onReturn(last.appId));
+  assert.equal(browser().props["aria-hidden"], false);
+  assert.ok(cards().some(card => card.props.game.appId === last.appId));
+  assert.ok(!nodes(view.page).some(node => node.type === view.GameDetailsPage));
 });
