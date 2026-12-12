@@ -122,6 +122,7 @@ class CacheStore:
         self.itad_shops_cache: BoundedLRUDict[str, Tuple[List[Dict[str, Any]], float]] = (
             BoundedLRUDict(L1_ITAD_SHOPS_MAX_ENTRIES)
         )
+        self.steam_charts = {}
         self.itad_hot_deals_cache: BoundedLRUDict[str, Tuple[Dict[str, Any], float]] = (
             BoundedLRUDict(L1_HOT_DEALS_MAX_ENTRIES)
         )
@@ -1124,6 +1125,7 @@ class CacheStore:
             self.game_prices_mem.clear()
             self.history_mem.clear()
             self.wishlist_mem.clear()
+            self.steam_charts.clear()
             self.itad_hot_deals_cache.clear()
             self.itad_shops_cache.clear()
 

@@ -956,6 +956,39 @@ class PluginEndToEndTest(unittest.TestCase):
         self.assertGreaterEqual(len(fallback_shops), 6)
         self.assertEqual(fallback_shops[0]["id"], 61)
 
+    def test_steam_charts_without_key(self):
+        ranks = [
+            {"appid": 1, "rank": 1, "last_week_rank": 3, "concurrent_in_game": 1000},
+            {"appid": 2, "rank": 2, "last_week_rank": 105, "concurrent_in_game": 800},
+            {"appid": 3, "rank": 3, "last_week_rank": 0, "concurrent_in_game": 600},
+            {"appid": 4, "rank": 4, "last_week_rank": 2, "concurrent_in_game": 400},
+            {"appid": 5, "rank": 5, "last_week_rank": 7, "concurrent_in_game": 200},
+            {"appid": 6, "rank": 6, "last_week_rank": 9, "concurrent_in_game": 100},
+        ]
+        stores = {i: {"appId": i, "name": f"Game {i}", "priceCents": 1599,
+                      "discountPct": 0, "isDlc": i == 5} for i in range(1, 7)}
+        def load(mode, excluded=None, force=False):
+            return asyncio.run(self.plugin.get_hot_deals("GB", excluded or [], mode, 0, 100, force))
+        with mock.patch.object(self.plugin, "_http_get_json", return_value={"response": {"ranks": ranks}}) as get, \
+                mock.patch.object(self.plugin, "_resolve_store_for_ids_sync", return_value=stores), \
+                mock.patch.object(self.plugin._cache, "read_ignored_app_ids", return_value=[6]):
+            rising = load("trending")
+            self.assertEqual(rising["status"], "ok")
+            self.assertFalse(rising["itadConfigured"])
+            self.assertEqual([g["appId"] for g in rising["items"]], [2, 1])
+            self.assertEqual(rising["items"][0]["rankGain"], 103)
+            self.assertIn("GetMostPlayedGames", get.call_args.args[0])
+            popular = load("steam_popular", [4])
+            self.assertIn("GetGamesByConcurrentPlayers", get.call_args.args[0])
+            self.assertEqual([g["playersNow"] for g in popular["items"]], [1000, 800, 600])
+            self.assertFalse(popular["hasMore"])
+            self.assertEqual([g["appId"] for g in load("trending", [2])["items"]], [1])
+            self.assertEqual(get.call_count, 2)
+            get.return_value = {"response": {"ranks": [{"appid": 1, "rank": 1}]}}
+            self.assertEqual(load("trending", force=True)["status"], "error")
+            get.side_effect = TimeoutError()
+            self.assertEqual(load("steam_popular", force=True)["status"], "error")
+
     def test_hot_deals_helpers_and_exclusion_flow(self):
         self.assertEqual(
             main.extract_steam_app_id_from_shop_ids(["sub/123", "app/1145360", "bundle/5"]),

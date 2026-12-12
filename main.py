@@ -856,6 +856,7 @@ class Plugin:
         return await discover(
             settings, country, excluded_app_ids, sort_mode, offset, limit, force_refresh,
             cache=self._cache, itad_pool=self._itad_pool, post_json=self._http_post_json,
+            get_chart=lambda url: self._store_pool.run(self._http_get_json, url),
             lookup_ids=self._lookup_steam_ids_from_itad_sync, resolve_store=self._resolve_store_for_ids_sync,
         )
 

@@ -396,6 +396,8 @@ export const QamPanel: React.FC = () => {
   };
 
   const invalidateDiscoverCache = () => {
+    uiStateCache.discoverViews = {};
+    uiStateCache.previews.clear();
     uiStateCache.hotDealsItems = [];
     uiStateCache.hotDealsFetchedAt = 0;
     uiStateCache.hotDealsRequestKey = null;

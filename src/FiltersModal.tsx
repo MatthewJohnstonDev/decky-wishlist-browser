@@ -224,7 +224,7 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
   const showDiscoverFamilyToggle =
     mode === "hot_deals" && (showFamilyOption || draftIncludeFamily);
   const showHistoricalLowToggle =
-    mode === "hot_deals" || itadConfigured || draft.historicalLowOnly || draft.nearLowOnly;
+    itadConfigured || draft.historicalLowOnly || draft.nearLowOnly;
   const toggle = (key: "endingSoon" | "historicalLowOnly" | "nearLowOnly" | "deckVerifiedOnly" | "deckPlayableOnly" | "fullControllerOnly",
                   label: string, icon?: React.ReactNode) => {
     const flip = () => setDraft(p => ({ ...p, [key]: !p[key] }));

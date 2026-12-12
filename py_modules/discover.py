@@ -18,8 +18,85 @@ from .steam import (
 )
 
 
+CHART_METHODS = {"steam_popular": "GetGamesByConcurrentPlayers", "trending": "GetMostPlayedGames"}
+
+
+def chart_rows(payload, mode):
+    ranks = payload["response"]["ranks"]
+    if not isinstance(ranks, list) or not ranks:
+        raise ValueError("Missing Steam chart")
+    rows = {}
+    valid = False
+    for row in ranks[:100]:
+        if not isinstance(row, dict):
+            continue
+        aid, rank = to_int(row.get("appid")), to_int(row.get("rank"))
+        if not aid or not 0 < aid <= 4294967295 or not rank or rank <= 0 or aid in rows:
+            continue
+        if mode == "trending":
+            previous = to_int(row.get("last_week_rank"))
+            if previous is None:
+                continue
+            valid = True
+            if previous <= rank:
+                continue
+            rows[aid] = {"chartRank": rank, "rankGain": previous - rank}
+        else:
+            players = to_int(row.get("concurrent_in_game"))
+            if players is None or players < 0:
+                continue
+            valid = True
+            rows[aid] = {"chartRank": rank, "playersNow": players}
+    if not valid:
+        raise ValueError("Unrecognized Steam chart")
+    return sorted(rows.items(), key=lambda pair: (-pair[1].get("rankGain", 0), pair[1]["chartRank"]))
+
+
+async def steam_chart(mode, region, excluded, force, cache, get_chart, resolve_store, configured):
+    now = time.time()
+    result = {"status": "ok", "items": [], "country": region, "fetchedAt": now,
+              "itadConfigured": configured, "itadError": None, "hasMore": False,
+              "nextOffset": 0, "excludedCount": 0, "message": None}
+    with cache._mem_lock:
+        cached = cache.steam_charts.get(mode)
+    if cached and not force and now - cached[1] < 300:
+        rows = cached[0]
+    else:
+        url = f"https://api.steampowered.com/ISteamChartsService/{CHART_METHODS[mode]}/v1/"
+        try:
+            rows = chart_rows(await asyncio.to_thread(get_chart, url), mode)
+            with cache._mem_lock:
+                cache.steam_charts[mode] = (rows, now)
+        except Exception:
+            return {**result, "status": "error", "message": "Steam charts are unavailable. Try again shortly."}
+
+    ids = [aid for aid, _ in rows if aid not in excluded]
+    result["excludedCount"] = len(rows) - len(ids)
+    if not ids:
+        return result
+    stores, times, scores = await asyncio.gather(
+        asyncio.to_thread(resolve_store, ids, region, force),
+        asyncio.to_thread(cache.read_hltb_batch, ids),
+        asyncio.to_thread(cache.read_metacritic_batch, ids),
+    )
+    for aid, stats in rows:
+        store = stores.get(aid)
+        if (aid in excluded or not store_has_real_name(store, aid) or store.get("isDlc")
+                or store.get("isVisible") is False or store.get("appType") not in (None, 0)):
+            continue
+        hours, fresh = times.get(aid, (None, False))
+        mc = scores.get(aid) or {}
+        result["items"].append({
+            **store, **stats, "priority": 0, "wishlistOrder": len(result["items"]), "dateAdded": 0,
+            "itad": None, "itadId": None, "hltb": {**hours, "stale": True} if hours and not fresh else hours,
+            "metacriticScore": mc.get("score"), "metacriticUrl": mc.get("url"),
+            "metacriticLoaded": bool(mc.get("loaded")),
+        })
+    return result
+
+
 async def discover(settings, country, excluded_app_ids, sort_mode, offset, limit, force_refresh,
-                   *, cache, itad_pool, post_json, lookup_ids, resolve_store) -> Dict[str, Any]:
+                   *, cache, itad_pool, post_json, lookup_ids, resolve_store, get_chart) -> Dict[str, Any]:
     effective_country = normalize_country(settings["country"], fallback=country or "US")
     itad_key = settings["itadApiKey"]
     itad_shops = sorted(
@@ -30,7 +107,7 @@ async def discover(settings, country, excluded_app_ids, sort_mode, offset, limit
     clean_offset = max(0, to_int(offset, 0) or 0)
     clean_limit = max(1, min(200, to_int(limit, 100) or 100))
 
-    if not itad_key:
+    if not itad_key and sort_mode not in CHART_METHODS:
         return {
             "status": "no_itad_key",
             "items": [],
@@ -43,7 +120,7 @@ async def discover(settings, country, excluded_app_ids, sort_mode, offset, limit
             "fetchedAt": time.time(),
             "message": (
                 "Add a free IsThereAnyDeal API key in Quick Access Menu → Wishlist Browser "
-                "→ Settings to browse Discover."
+                "→ Settings for this feed, or choose Trending or Popular without a key."
             ),
         }
 
@@ -55,6 +132,10 @@ async def discover(settings, country, excluded_app_ids, sort_mode, offset, limit
                 excluded_set.add(aid)
     local_ignored = await asyncio.to_thread(cache.read_ignored_app_ids)
     excluded_set.update(local_ignored)
+
+    if sort_mode in CHART_METHODS:
+        return await steam_chart(sort_mode, effective_country, excluded_set, force_refresh,
+                                 cache, get_chart, resolve_store, bool(itad_key))
 
     req_payload = build_itad_hot_deals_request(
         country=effective_country,

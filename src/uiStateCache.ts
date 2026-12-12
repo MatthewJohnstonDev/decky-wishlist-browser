@@ -1,7 +1,7 @@
 import type {
   BrowserTab,
   CalendarSubTab,
-  HotDealsSortMode,
+  HotDealsSortMode, DiscoverOrder, HotDealsResponse,
   SortMode,
   SteamFamilyLibrary,
   WishlistFilters,
@@ -49,6 +49,9 @@ export interface UiStateCache {
     promise: Promise<WishlistResponse>;
   } | null;
   hotDealsSort: HotDealsSortMode;
+  discoverOrder: DiscoverOrder;
+  discoverViews: Partial<Record<HotDealsSortMode, DiscoverView>>;
+  previews: Map<string, { at: number; request: Promise<HotDealsResponse> }>;
   hotDealsFilters: WishlistFilters;
   hotDealsItems: WishlistGame[];
   hotDealsNextOffset: number;
@@ -81,7 +84,8 @@ const freshState = (): UiStateCache => ({
   fetchedAt: 0,
   requestKey: null,
   pendingWishlistPrefetch: null,
-  hotDealsSort: "hot",
+  hotDealsSort: "for_you",
+  discoverOrder: "default", discoverViews: {}, previews: new Map(),
   hotDealsFilters: { ...DEFAULT_FILTERS },
   hotDealsItems: [],
   hotDealsNextOffset: 0,
@@ -94,7 +98,33 @@ const freshState = (): UiStateCache => ({
   familyLibrary: null,
 });
 
+type DiscoverView = Pick<UiStateCache, "hotDealsScrollTop" | "hotDealsLastAppId" | "hotDealsDisplayLimit" |
+  "hotDealsItems" | "hotDealsFetchedAt" | "hotDealsRequestKey" | "hotDealsHasMore" | "hotDealsNextOffset" |
+  "hotDealsExcludedCount" | "discoverOrder">;
+
 export const uiStateCache = freshState();
+
+// Only the active view is mounted. Preserve pagination and position independently per feed.
+export function switchDiscoverFeed(next: HotDealsSortMode) {
+  const c = uiStateCache;
+  if (c.hotDealsSort !== next) {
+    const { hotDealsScrollTop, hotDealsLastAppId, hotDealsDisplayLimit, hotDealsItems,
+      hotDealsFetchedAt, hotDealsRequestKey, hotDealsHasMore, hotDealsNextOffset,
+      hotDealsExcludedCount, discoverOrder } = c;
+    c.discoverViews[c.hotDealsSort] = { hotDealsScrollTop, hotDealsLastAppId, hotDealsDisplayLimit,
+      hotDealsItems, hotDealsFetchedAt, hotDealsRequestKey, hotDealsHasMore, hotDealsNextOffset,
+      hotDealsExcludedCount, discoverOrder };
+    const view: DiscoverView = c.discoverViews[next] ?? {
+      hotDealsScrollTop: 0, hotDealsLastAppId: null, hotDealsDisplayLimit: 30, hotDealsItems: [],
+      hotDealsFetchedAt: 0, hotDealsRequestKey: null, hotDealsHasMore: false, hotDealsNextOffset: 0,
+      hotDealsExcludedCount: 0, discoverOrder: "default",
+    };
+    Object.assign(c, view);
+    delete c.discoverViews[next];
+    c.hotDealsSort = next;
+  }
+  return c.discoverOrder;
+}
 let owner: string | undefined;
 
 // Drop hydrated games, applied preset filters and pending work when Steam users change.
@@ -147,6 +177,8 @@ export function clearWishlistUiCache(): void {
   uiStateCache.fetchedAt = 0;
   uiStateCache.requestKey = null;
   uiStateCache.pendingWishlistPrefetch = null;
+  uiStateCache.discoverViews = {};
+  uiStateCache.previews.clear();
   uiStateCache.hotDealsItems = [];
   uiStateCache.hotDealsFetchedAt = 0;
   uiStateCache.hotDealsRequestKey = null;

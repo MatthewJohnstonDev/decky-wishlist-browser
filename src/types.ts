@@ -110,6 +110,9 @@ export interface ItadOverview {
 }
 
 export interface WishlistGame {
+  chartRank?: number;
+  rankGain?: number;
+  playersNow?: number;
   appId: number;
   country: string;
   name: string;
@@ -255,7 +258,8 @@ export type BrowserTab = "wishlist" | "hot_deals" | "calendar";
 
 export type CalendarSubTab = "upcoming" | "recent";
 
-export type HotDealsSortMode = "for_you" | "hot" | "popular" | "waitlisted" | "ending_soon";
+export type DiscoverOrder = "default" | "price_asc" | "price_desc" | "discount" | "reviews" | "release_date" | "metacritic" | "hltb_asc";
+export type HotDealsSortMode = "trending" | "for_you" | "hot" | "popular" | "waitlisted" | "ending_soon";
 
 export interface HotDealsResponse {
   status: "ok" | "no_itad_key" | "error";

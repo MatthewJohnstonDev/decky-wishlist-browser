@@ -96,6 +96,7 @@ export function CollectionsModal({ initial, current, country, itad, game, games,
       mode: s.mode, country, includeFamilyGames: s.mode === "hot_deals" && s.includeFamily,
     }).map(t => t.label),
     sortLabels.find(o => o.data === s.sort)?.label,
+    s.mode === "hot_deals" && s.order && s.order !== "default" && sortLabels.find(o => o.data === s.order)?.label,
   ].filter(Boolean).join(" · ");
   const editButton = (kind: "group" | "preset", item: Named) => (
     <DialogButton style={{ width: "auto", minWidth: 70, padding: 8 }} onClick={() => start(kind, item)}>Edit</DialogButton>

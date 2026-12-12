@@ -1,4 +1,4 @@
-import type { LengthFilter, ReleaseDateFilter, SortMode, WishlistFilters, WishlistGame } from "./types";
+import type { DiscoverOrder, LengthFilter, ReleaseDateFilter, SortMode, WishlistFilters, WishlistGame } from "./types";
 import { bestBuyScore, computeDealMetrics } from "./dealMetrics.ts";
 import { formatShortPriceLimit } from "./formatting.ts";
 
@@ -235,6 +235,17 @@ export function filterAndSortWishlist(
     }
   }
 
+  return sortGames(sorted, sortMode, nowEpochSec);
+}
+
+// Both tabs pass a new, already filtered array here.
+export function sortGames(sorted: WishlistGame[], sortMode: SortMode | DiscoverOrder, nowEpochSec: number) {
+  if (sortMode === "default") return sorted;
+  if (sortMode === "price_desc") {
+    return sorted.sort((a, b) =>
+      (computeDealMetrics(b, nowEpochSec).bestPriceCents ?? -1) -
+      (computeDealMetrics(a, nowEpochSec).bestPriceCents ?? -1));
+  }
   if (sortMode === "ending_soon") {
     sortEndingSoon(sorted, nowEpochSec);
   } else if (sortMode === "best_buys") {

@@ -1,9 +1,9 @@
 import type { Feedback } from "./discovery";
-import type { HotDealsSortMode, SortMode, WishlistFilters, WishlistGame } from "./types";
+import type { DiscoverOrder, HotDealsSortMode, SortMode, WishlistFilters, WishlistGame } from "./types";
 
 export type Selection = { filters: WishlistFilters } & (
   | { mode: "wishlist"; sort: SortMode }
-  | { mode: "hot_deals"; sort: HotDealsSortMode; includeFamily: boolean }
+  | { mode: "hot_deals"; sort: HotDealsSortMode; order?: DiscoverOrder; includeFamily: boolean }
 );
 export type Named = { id: string; name: string };
 export type Collection = Named & { appIds: number[] };

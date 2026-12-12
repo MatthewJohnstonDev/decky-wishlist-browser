@@ -1,8 +1,8 @@
 import React from "react";
 import { Dropdown, Focusable, NavEntryPositionPreferences } from "@decky/ui";
 import { FaCalendarAlt, FaClock, FaDice, FaFolder, FaFilter, FaFire, FaHeart, FaSearch, FaTimes } from "react-icons/fa";
-import { HOT_DEALS_SORT_OPTIONS, type HotDealsSummary } from "./HotDealsTab";
-import type { BrowserTab, CalendarSubTab, HotDealsSortMode, SortMode } from "./types";
+import { DISCOVER_FEEDS, DISCOVER_ORDERS, type HotDealsSummary } from "./HotDealsTab";
+import type { BrowserTab, CalendarSubTab, DiscoverOrder, HotDealsSortMode, SortMode } from "./types";
 import { uiStateCache } from "./uiStateCache";
 import type { ActiveFilterKey } from "./utils";
 
@@ -46,6 +46,8 @@ interface Props {
   clearSearch: () => void;
   sortMode: SortMode;
   setSortMode: (sort: SortMode) => void;
+  order: DiscoverOrder;
+  setOrder: (order: DiscoverOrder) => void;
   hotDealsSort: HotDealsSortMode;
   setHotDealsSort: (sort: HotDealsSortMode) => void;
 }
@@ -54,7 +56,7 @@ export function BrowserToolbar({
   activeTab, setActiveTab, calendarSubTab, setCalendarSubTab, releasedCount, recentCount, unreleasedCount,
   filteredCount, scopedCount, hotDealsSummary, currentSearchQuery, currentModalFilterCount,
   currentHasAnyFilters, currentActiveTags, handleOpenSearch, handleOpenFilters, openCollections,
-  pickRandom, handleRemoveFilterTag, reset, clearSearch, sortMode, setSortMode, hotDealsSort, setHotDealsSort,
+  pickRandom, handleRemoveFilterTag, reset, clearSearch, sortMode, setSortMode, order, setOrder, hotDealsSort, setHotDealsSort,
 }: Props) {
   return (
     <>
@@ -151,13 +153,13 @@ export function BrowserToolbar({
               {activeTab === "hot_deals" ? (
                 <Dropdown
                   key="hot-deals-sort"
-                  rgOptions={HOT_DEALS_SORT_OPTIONS}
-                  selectedOption={hotDealsSort}
+                  rgOptions={DISCOVER_ORDERS}
+                  selectedOption={order}
                   onChange={(opt) => {
-                    if (opt?.data && opt.data !== hotDealsSort) {
+                    if (opt?.data && opt.data !== order) {
                       uiStateCache.hotDealsScrollTop = 0;
                       uiStateCache.hotDealsLastAppId = null;
-                      setHotDealsSort(opt.data as HotDealsSortMode);
+                      setOrder(opt.data as DiscoverOrder);
                     }
                   }}
                 />
@@ -178,6 +180,18 @@ export function BrowserToolbar({
           </div>
         )}
       </Focusable>
+
+      {activeTab === "hot_deals" && (
+        <Focusable className="dwb-subtab-bar dwb-feed-bar" flow-children="row"
+          navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
+          <span className="dwb-bumper" aria-label="Previous feed">LT</span>
+          {DISCOVER_FEEDS.map(({ data, label }) =>
+            <Focusable key={data} className={"dwb-chip" + (hotDealsSort === data ? " dwb-chip-active" : "")}
+              focusClassName="dwb-focused" onActivate={() => setHotDealsSort(data)}
+              onClick={() => setHotDealsSort(data)}>{label}</Focusable>)}
+          <span className="dwb-bumper" aria-label="Next feed">RT</span>
+        </Focusable>
+      )}
 
       {/* Sub-Tab Strip for Release Calendar (Upcoming / Recent) */}
       {activeTab === "calendar" && (

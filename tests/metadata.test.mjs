@@ -57,6 +57,7 @@ async function mount(t, { tab = "wishlist", ready = false, length = "any", stale
     hltb: ready ? { status: "ok", mainHours: 12, stale } : null,
     metacriticLoaded: ready, metacriticScore: ready ? 80 : null,
   }));
+  const feedCalls = [];
   const pending = [];
   const checked = [];
   let lastModal;
@@ -86,6 +87,7 @@ async function mount(t, { tab = "wishlist", ready = false, length = "any", stale
     },
     "@decky/api": {
       call: async (method, ...args) => {
+        if (method === "get_hot_deals") feedCalls.push(args);
         if (method === "get_settings") return settings;
         if (method === "get_wishlist" || method === "get_hot_deals") {
           return { status: "ok", items: games, country: "US", hasMore: false, nextOffset: 30 };
@@ -147,7 +149,7 @@ async function mount(t, { tab = "wishlist", ready = false, length = "any", stale
     return ids.length;
   }
   return {
-    get page() { return page; }, get modal() { return lastModal; }, pending, checked, finish, games, render, props, GameDetailsPage, unmount,
+    feedCalls, get page() { return page; }, get modal() { return lastModal; }, pending, checked, finish, games, render, props, GameDetailsPage, unmount,
     items: () => discover ? cache.hotDealsItems : cache.games,
   };
 }
@@ -1367,4 +1369,99 @@ test("Discover feedback review supports back, individual undo and independent pl
   await click("Undo");
   assert.deepEqual(saved.feedback, []);
   assert.equal(saved.usePlaytime, false);
+});
+
+test("Discover triggers wrap feeds, preserve order and position, and leave bumpers on main tabs", async t => {
+  const view = await mount(t, { ready: true });
+  const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  const press = (button, is_repeat = false) => act(async () => nodes(view.page).find(n => n.props.onOptionsButton)
+    .props.onButtonDown({ detail: { button, is_repeat }, stopPropagation() {}, preventDefault() {} }));
+  await press(6);
+  const toolbar = () => nodes(view.page).find(n => n.type.name === "BrowserToolbar");
+  const bar = toolbar().type(toolbar().props);
+  const strip = nodes(bar).find(n => n.props.className?.includes("dwb-feed-bar"));
+  assert.deepEqual(nodes(strip).filter(n => n.props.onActivate).map(n => n.props.children),
+    ["For You", "Trending", "Popular", "Hottest Deals", "Most Wishlisted", "Ending Soon"]);
+  const cache = ui.uiStateCache;
+  assert.equal(cache.hotDealsSort, "for_you");
+  await act(async () => nodes(bar).find(n => n.props.rgOptions).props.onChange({ data: "price_desc" }));
+  cache.hotDealsScrollTop = 780;
+  cache.hotDealsLastAppId = 50;
+  cache.hotDealsDisplayLimit = 60;
+  await press(7);
+  assert.equal(cache.hotDealsSort, "ending_soon");
+  assert.equal(cache.hotDealsScrollTop, 0);
+  assert.equal(cache.discoverOrder, "default");
+  await press(7, true);
+  assert.equal(cache.hotDealsSort, "ending_soon");
+  await press(8);
+  assert.equal(cache.hotDealsLastAppId, 50);
+  assert.equal(cache.hotDealsScrollTop, 780);
+  assert.equal(cache.hotDealsDisplayLimit, 60);
+  assert.equal(toolbar().props.order, "price_desc");
+  await press(8);
+  assert.equal(cache.hotDealsSort, "trending");
+  await press(6);
+  assert.equal(cache.activeTab, "calendar");
+  await press(5);
+  assert.equal(toolbar().props.hotDealsSort, "trending");
+});
+
+test("Discover local sorting preserves chart order, full price entries and Details sequence", async t => {
+  const view = await mount(t, { ready: true, tab: "discover", count: 3 });
+  const detailsRef = { current: null };
+  view.games.forEach((g, i) => Object.assign(g, { priceCents: [2000, 4000, 1000][i], playersNow: 500 - i }));
+  Object.assign(view.props, { sortMode: "popular", detailsRef });
+  await view.render();
+  assert.equal(view.feedCalls.at(-1)[2], "steam_popular");
+  const ids = () => detailsRef.current.games.map(g => g.appId);
+  const count = view.feedCalls.length;
+  for (const [order, expected] of [["price_desc", [2, 1, 3]], ["price_asc", [3, 1, 2]], ["default", [1, 2, 3]]]) {
+    view.props.order = order;
+    await view.render();
+    assert.deepEqual(ids(), expected);
+  }
+  assert.equal(view.feedCalls.length, count);
+  view.props.sortMode = "trending";
+  await view.render();
+  assert.equal(view.feedCalls.at(-1)[2], "trending");
+});
+
+test("Ending Soon only shows active discounts with known future expiries", async t => {
+  const view = await mount(t, { ready: true, tab: "discover", count: 4 });
+  const now = Math.floor(Date.now() / 1000);
+  const detailsRef = { current: null };
+  view.games.forEach((g, i) => Object.assign(g, { discountPct: 30, priceCents: 1000,
+    discountEndDate: [now + 800, null, now - 300, now + 100][i] }));
+  Object.assign(view.props, { sortMode: "ending_soon", nowEpochSec: now, detailsRef });
+  await view.render();
+  assert.deepEqual(detailsRef.current.games.map(g => g.appId), [4, 1]);
+});
+
+test("Discover warms neighbouring feeds after a pause and reuses the requested preview", async t => {
+  const original = [window.setTimeout, window.clearTimeout];
+  const timers = new Set();
+  window.setTimeout = (fn, ms) => {
+    if (ms !== 1500) return setTimeout(fn, ms);
+    timers.add(fn);
+    return fn;
+  };
+  window.clearTimeout = handle => { if (!timers.delete(handle)) clearTimeout(handle); };
+  t.after(() => { [window.setTimeout, window.clearTimeout] = original; });
+  const view = await mount(t, { ready: true, tab: "discover", count: 2 });
+  view.props.sortMode = "trending";
+  await view.render();
+  assert.equal(timers.size, 1);
+  view.props.detailsOpen = true;
+  await view.render();
+  assert.equal(timers.size, 0);
+  view.props.detailsOpen = false;
+  await view.render();
+  await act(async () => [...timers][0]());
+  assert.deepEqual(view.feedCalls.slice(-2).map(call => [call[2], call[4]]), [["steam_popular", 100], ["hot", 200]]);
+  const before = view.feedCalls.length;
+  view.props.sortMode = "popular";
+  await view.render();
+  assert.equal(view.feedCalls.length, before);
+  assert.ok(ui.uiStateCache.hotDealsRequestKey.includes("steam_popular"));
 });

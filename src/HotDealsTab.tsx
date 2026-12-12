@@ -25,7 +25,7 @@ import {
   type SteamIgnoreReason,
 } from "./steamClient";
 import type {
-  DiscoverDetails,
+  DiscoverDetails, DiscoverOrder,
   HltbDisplayMode,
   HotDealsResponse,
   HotDealsSortMode,
@@ -39,7 +39,7 @@ import {
   chunkIntoRows,
   computeLoadMoreScrollTop,
   filterHotDeals,
-  sortEndingSoon,
+  sortEndingSoon, sortGames, computeDealMetrics,
 } from "./utils";
 
 const HOT_DEALS_PAGE_LIMIT = 100;
@@ -47,13 +47,31 @@ const EMPTY_WISHLIST: WishlistGame[] = [];
 const HOT_DEALS_RENDER_STEP = 30;
 const INTEREST_BATCH_SIZE = 12;
 
-export const HOT_DEALS_SORT_OPTIONS: { data: HotDealsSortMode; label: string }[] = [
-  { data: "for_you", label: "Sort: For You" },
-  { data: "hot", label: "Sort: Hottest Deals" },
-  { data: "popular", label: "Sort: Most Popular" },
-  { data: "waitlisted", label: "Sort: Most Wishlisted" },
-  { data: "ending_soon", label: "Sort: Ending Soon (loaded)" },
+export const DISCOVER_FEEDS: { data: HotDealsSortMode; label: string }[] = [
+  { data: "for_you", label: "For You" },
+  { data: "trending", label: "Trending" },
+  { data: "popular", label: "Popular" },
+  { data: "hot", label: "Hottest Deals" },
+  { data: "waitlisted", label: "Most Wishlisted" },
+  { data: "ending_soon", label: "Ending Soon" },
 ];
+
+export const DISCOVER_ORDERS: { data: DiscoverOrder; label: string }[] = [
+  { data: "default", label: "Sort: Default" },
+  { data: "price_asc", label: "Sort: Price (Low → High)" },
+  { data: "price_desc", label: "Sort: Price (High → Low)" },
+  { data: "discount", label: "Sort: Discount" },
+  { data: "reviews", label: "Sort: Steam Reviews" },
+  { data: "release_date", label: "Sort: Newest Releases" },
+  { data: "metacritic", label: "Sort: Metacritic" },
+  { data: "hltb_asc", label: "Sort: Shortest (HLTB)" },
+];
+
+function feedRequest(mode: HotDealsSortMode) {
+  const feed = mode === "popular" ? "steam_popular" :
+    mode === "for_you" || mode === "ending_soon" ? "hot" : mode;
+  return { feed, pageSize: mode === "for_you" ? 200 : HOT_DEALS_PAGE_LIMIT };
+}
 
 export interface HotDealsSummary {
   visibleCount: number;
@@ -86,6 +104,7 @@ interface HotDealsTabProps {
   cardsPerRow: number;
   refreshNonce: number;
   sortMode: HotDealsSortMode;
+  order?: DiscoverOrder;
   nowEpochSec: number;
   filters: WishlistFilters;
   includeFamilyGames: boolean;
@@ -110,7 +129,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
   hltbDisplay,
   cardsPerRow,
   refreshNonce,
-  sortMode,
+  sortMode, order = "default",
   nowEpochSec,
   filters,
   includeFamilyGames,
@@ -166,8 +185,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
 
   // Expiry is not an ITAD feed. Sort the loaded Hottest Deals locally.
   const personal = sortMode === "for_you";
-  const feed = personal || sortMode === "ending_soon" ? "hot" : sortMode;
-  const pageSize = personal ? 200 : HOT_DEALS_PAGE_LIMIT;
+  const { feed, pageSize } = feedRequest(sortMode);
   const requestKey = useMemo(
     () =>
       JSON.stringify([
@@ -187,6 +205,53 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
       settings.itadDrmFilter,
     ]
   );
+
+  // Previews are first pages only. Recheck current exclusions when consuming one.
+  const requestPage = useCallback((mode: HotDealsSortMode, ids: number[], offset: number,
+    force: boolean, preview = false) => {
+    const page = feedRequest(mode);
+    const key = JSON.stringify([country, page.feed, page.pageSize, includeFamilyGames,
+      !!settings.itadApiKey, settings.itadShops, settings.itadDrmFilter]);
+    const previews = uiStateCache.previews;
+    if (!offset) {
+      const cached = previews.get(key);
+      if (!preview) previews.delete(key);
+      if (!force && cached && Date.now() - cached.at < 300000) return cached.request;
+    }
+    const request = call<[string, number[], string, number, number, boolean], HotDealsResponse>(
+      "get_hot_deals", country, ids, page.feed, offset, page.pageSize, force);
+    if (preview) {
+      if (previews.size >= DISCOVER_FEEDS.length) previews.delete(previews.keys().next().value!);
+      previews.set(key, { at: Date.now(), request });
+      const discard = () => { if (previews.get(key)?.request === request) previews.delete(key); };
+      void request.then(result => { if (result.status !== "ok") discard(); }, discard);
+    }
+    return request;
+  }, [country, settings.itadApiKey, settings.itadShops, settings.itadDrmFilter, includeFamilyGames]);
+
+  const exclusions = useCallback(async (force: boolean) => {
+    const ignored = await fetchSteamIgnoredAppIds(force).catch(() => []);
+    return new Set([...readClientExcludedAppIds(wishlistAppIds, { includeFamilyGames, familyAppIds }), ...ignored]);
+  }, [wishlistAppIds, includeFamilyGames, familyAppIds]);
+
+  useEffect(() => {
+    if (loading || loadingMore || detailsOpen || statusMessage && !needsItadKey) return;
+    let cancelled = false;
+    const warm = async () => {
+      const ids = [...await exclusions(false)];
+      const index = DISCOVER_FEEDS.findIndex(f => f.data === sortMode);
+      for (const step of [1, -1]) {
+        if (cancelled) return;
+        const next = DISCOVER_FEEDS[(index + step + DISCOVER_FEEDS.length) % DISCOVER_FEEDS.length].data;
+        if (!settings.itadApiKey && next !== "popular" && next !== "trending") continue;
+        const view = uiStateCache.discoverViews[next];
+        if (view && Date.now() - view.hotDealsFetchedAt < 300000) continue;
+        await requestPage(next, ids, 0, false, true);
+      }
+    };
+    const timer = window.setTimeout(() => { void warm().catch(() => {}); }, 1500);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [loading, loadingMore, detailsOpen, statusMessage, needsItadKey, exclusions, requestPage, sortMode, settings.itadApiKey]);
 
   const { mergeHltbUpdates, mergeMetacriticUpdates } = useMetadataUpdates(setItems);
 
@@ -209,39 +274,16 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
       }
 
       try {
-        const steamIgnoredIds = await fetchSteamIgnoredAppIds(opts.forceRefresh).catch(() => []);
+        const excludedSet = await exclusions(opts.forceRefresh);
         if (gen !== fetchGenRef.current) return;
-
-        const excludedSet = new Set(
-          readClientExcludedAppIds(wishlistAppIds, {
-            includeFamilyGames,
-            familyAppIds,
-          })
-        );
-        for (const aid of steamIgnoredIds) {
-          excludedSet.add(aid);
-        }
-        const excludedIds = Array.from(excludedSet);
-
-        const resp = await call<
-          [string, number[], HotDealsSortMode, number, number, boolean],
-          HotDealsResponse
-        >(
-          "get_hot_deals",
-          country,
-          excludedIds,
-          feed,
-          opts.offset,
-          pageSize,
-          opts.forceRefresh
-        );
+        const resp = await requestPage(sortMode, [...excludedSet], opts.offset, opts.forceRefresh);
         if (gen !== fetchGenRef.current) return;
 
         if (resp.status === "no_itad_key") {
           setNeedsItadKey(true);
           setStatusMessage(
             resp.message ||
-              "Add a free IsThereAnyDeal API key in Quick Access Menu → Wishlist Browser → Settings to browse Discover."
+              "Add a free IsThereAnyDeal API key in Quick Access Menu → Wishlist Browser → Settings for this feed, or choose Trending or Popular without a key."
           );
           if (!opts.append) {
             setItems([]);
@@ -306,7 +348,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
         }
       }
     },
-    [country, feed, pageSize, wishlistAppIds, includeFamilyGames, familyAppIds, requestKey]
+    [sortMode, requestPage, exclusions, includeFamilyGames, requestKey]
   );
 
   useEffect(() => {
@@ -384,21 +426,28 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
       for (const { game, source, shared } of ranked) {
         reasons.set(game.appId, shared.slice(0, 2).join(" · ") + (source.played ? " · Played " : source.direction ? " · Liked " : " · Like ") + source.name);
       }
-      return { visibleDeals: ranked.map(r => r.game), reasons };
+      return { visibleDeals: sortGames(ranked.map(r => r.game), order, nowEpochSec), reasons };
     }
-    return { visibleDeals: sortMode === "ending_soon" ? sortEndingSoon(matches, nowEpochSec) : matches, reasons };
-  }, [unexcludedItems, filters, sortMode, nowEpochSec, personal, sources, hidden, feedback, similar]);
+    const games = sortMode === "ending_soon"
+      ? sortEndingSoon(matches.filter(g => (computeDealMetrics(g, nowEpochSec).expiry ?? 0) > nowEpochSec), nowEpochSec)
+      : matches;
+    for (const g of games) {
+      if (g.rankGain) reasons.set(g.appId, "↑ " + g.rankGain + (g.rankGain === 1 ? " place" : " places") + " this week · #" + g.chartRank);
+      if (g.playersNow != null) reasons.set(g.appId, g.playersNow.toLocaleString() + " playing now · #" + g.chartRank);
+    }
+    return { visibleDeals: sortGames(games, order, nowEpochSec), reasons };
+  }, [unexcludedItems, filters, sortMode, order, nowEpochSec, personal, sources, hidden, feedback, similar]);
 
   // Reset display pagination only when filters/sort/family toggle change after mount
-  const prevViewKeyRef = useRef(JSON.stringify({ filters, sortMode, includeFamilyGames, seed: similar?.appId }));
+  const prevViewKeyRef = useRef(JSON.stringify({ filters, sortMode, order, includeFamilyGames, seed: similar?.appId }));
   useEffect(() => {
-    const nextKey = JSON.stringify({ filters, sortMode, includeFamilyGames, seed: similar?.appId });
+    const nextKey = JSON.stringify({ filters, sortMode, order, includeFamilyGames, seed: similar?.appId });
     if (prevViewKeyRef.current !== nextKey) {
       prevViewKeyRef.current = nextKey;
       setDisplayLimit(HOT_DEALS_RENDER_STEP);
       uiStateCache.hotDealsDisplayLimit = HOT_DEALS_RENDER_STEP;
     }
-  }, [filters, sortMode, includeFamilyGames, similar]);
+  }, [filters, sortMode, order, includeFamilyGames, similar]);
 
   useEffect(() => {
     uiStateCache.hotDealsDisplayLimit = displayLimit;
@@ -453,14 +502,14 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
     visible: displayedDeals,
     nextRow: visibleDeals.slice(displayLimit, displayLimit + cardsPerRow),
     all: unexcludedItems,
-    autoHltb: settings.autoFetchHltb && (hltbDisplay !== "off" || filters.lengthFilter !== "any"),
-    scanHltb: filters.lengthFilter !== "any",
-    scanMc: filters.minMetacritic > 0,
+    autoHltb: order === "hltb_asc" || settings.autoFetchHltb && (hltbDisplay !== "off" || filters.lengthFilter !== "any"),
+    scanHltb: order === "hltb_asc" || filters.lengthFilter !== "any",
+    scanMc: order === "metacritic" || filters.minMetacritic > 0,
     mergeHltb: mergeHltbUpdates,
     mergeMc: mergeMetacriticUpdates,
   });
-  const checkingPlaytimes = hltbRunning && filters.lengthFilter !== "any";
-  const checkingRatings = mcRunning && filters.minMetacritic > 0;
+  const checkingPlaytimes = hltbRunning && (order === "hltb_asc" || filters.lengthFilter !== "any");
+  const checkingRatings = mcRunning && (order === "metacritic" || filters.minMetacritic > 0);
 
   const mcLoadedCount = useMemo(
     () => unexcludedItems.filter((g) => g.metacriticLoaded).length,
@@ -496,7 +545,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
     needsItadKey,
   ]);
 
-  // Restore scroll on tab switches, but only restore card focus on browser re-entry.
+  // Restore card focus on browser re-entry and feed changes. Bumpers keep the main tab focused.
   useLayoutEffect(() => {
     if (loading || visibleDeals.length === 0) return;
     const savedTop = initialScrollTopRef.current;
@@ -559,7 +608,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
     return () => window.cancelAnimationFrame(frame);
   }, [displayedDeals]);
 
-  // Preserve viewport and focus the first newly appended card after Load More Deals.
+  // Preserve viewport and focus the first newly appended card after Load More Games.
   useLayoutEffect(() => {
     const pending = pendingLoadMoreRef.current;
     if (!pending) return;
@@ -646,6 +695,12 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
   }, [onDismiss, focusNeighbor]);
 
   const removeCardAndAdvanceFocus = useCallback((appId: number) => {
+    uiStateCache.previews.clear();
+    for (const view of Object.values(uiStateCache.discoverViews)) {
+      if (!view) continue;
+      view.hotDealsItems = view.hotDealsItems.filter(g => g.appId !== appId);
+      if (view.hotDealsLastAppId === appId) view.hotDealsLastAppId = null;
+    }
     focusNeighbor(appId);
     setItems((prev) => {
       const next = prev.filter((g) => g.appId !== appId);
@@ -842,7 +897,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
           }}
         >
           <Spinner style={{ width: "36px", height: "36px" }} />
-          <div style={{ fontSize: "15px" }}>Loading Discover deals...</div>
+          <div style={{ fontSize: "15px" }}>Loading games…</div>
         </div>
       ) : needsItadKey || statusMessage ? (
         <div
@@ -884,11 +939,12 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
         >
           <div style={{ fontSize: "16px", fontWeight: 700, marginBottom: "8px", color: "#ffffff" }}>
             {checkingPlaytimes || checkingRatings
-              ? "Checking deals against your filters..."
+              ? "Checking games against your filters..."
               : personal ? !sources.some(g => g.tags?.length) && !feedback?.some(f => f.direction === 1)
                 ? "No Steam tags available yet. Try refreshing the browser."
                 : "No close matches in these deals. Try loading more or changing filters."
-              : "No deals match the current filters"}
+              : sortMode === "ending_soon" ? "No upcoming expiries in these deals. Try loading more."
+              : "No games match the current filters"}
           </div>
           <div style={{ fontSize: "13px", color: "#8f98a0", marginBottom: "16px" }}>
             {unexcludedItems.length} games loaded (owned, ignored, wishlisted, and DLC are
@@ -909,7 +965,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
                 disabled={loadingMore}
                 style={{ width: "auto", padding: "8px 18px" }}
               >
-                {loadingMore ? "Loading..." : "Load More Deals"}
+                {loadingMore ? "Loading..." : "Load More Games"}
               </DialogButton>
             )}
           </Focusable>
@@ -962,10 +1018,10 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
                 style={{ width: "auto", minWidth: "240px", padding: "10px 22px" }}
               >
                 {loadingMore
-                  ? "Loading More Deals..."
+                  ? "Loading More Games..."
                   : hasBufferedMore
-                    ? `Load More Deals (${displayedDeals.length} of ${visibleDeals.length}${hasMore ? "+" : ""})`
-                    : "Load More Deals"}
+                    ? `Load More Games (${displayedDeals.length} of ${visibleDeals.length}${hasMore ? "+" : ""})`
+                    : "Load More Games"}
               </DialogButton>
             </Focusable>
           )}

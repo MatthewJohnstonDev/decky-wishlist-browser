@@ -30,7 +30,7 @@ import { ViewModal } from "./ViewModal";
 import { CARD_CSS, GameCard } from "./GameCard";
 import { browserDownOrRight } from "./browserNavigation";
 import { GameDetailsPage } from "./GameDetailsPage";
-import { HOT_DEALS_SORT_OPTIONS, HotDealsTab, type HotDealsSummary } from "./HotDealsTab";
+import { DISCOVER_FEEDS, DISCOVER_ORDERS, HotDealsTab, type HotDealsSummary } from "./HotDealsTab";
 import { RecentReleasesTab } from "./RecentReleasesTab";
 import { ReleaseCalendarTab } from "./ReleaseCalendarTab";
 import { SearchModal } from "./SearchModal";
@@ -52,7 +52,7 @@ import type {
 } from "./types";
 import {
   createResetFilters,
-  selectBrowserAccount,
+  selectBrowserAccount, switchDiscoverFeed,
   uiStateCache,
 } from "./uiStateCache";
 import {
@@ -232,6 +232,16 @@ const PAGE_CSS = `
     font-size: 11.5px;
     gap: 5px;
   }
+  .dwb-feed-bar {
+    margin-bottom: 12px;
+    justify-content: center;
+    gap: 5px;
+  }
+  .dwb-feed-bar .dwb-chip { flex: 1 0 auto; justify-content: center; }
+  @media (max-width: 800px) {
+    .dwb-feed-bar .dwb-chip { padding: 5px 6px; }
+    .dwb-feed-bar { gap: 3px; }
+  }
   .dwb-sort-dropdown {
     width: 185px;
     min-width: 160px;
@@ -298,13 +308,26 @@ export const WishlistPage: React.FC = () => {
   }, [account]);
   const [similar, setSimilar] = useState<WishlistGame>();
   const [hotDealsSort, setHotDealsSort] = useState<HotDealsSortMode>(() =>
-    HOT_DEALS_SORT_OPTIONS.some((opt) => opt.data === uiStateCache.hotDealsSort)
+    DISCOVER_FEEDS.some((opt) => opt.data === uiStateCache.hotDealsSort)
       ? uiStateCache.hotDealsSort
-      : "hot"
+      : "for_you"
   );
-  const [hotDealsFilters, setHotDealsFilters] = useState<WishlistFilters>(() => ({
+  const [order, setOrder] = useState(() => uiStateCache.discoverOrder);
+  const restoreFeed = useRef(false);
+  const chooseFeed = useCallback((next: HotDealsSortMode) => {
+    if (next === uiStateCache.hotDealsSort) return;
+    setSimilar(undefined);
+    setOrder(switchDiscoverFeed(next));
+    setHotDealsSort(next);
+    restoreFeed.current = uiStateCache.hotDealsLastAppId != null;
+  }, []);
+  const chart = hotDealsSort === "popular" || hotDealsSort === "trending";
+  const [sharedFilters, setHotDealsFilters] = useState<WishlistFilters>(() => ({
     ...uiStateCache.hotDealsFilters,
   }));
+  // Price history is unavailable on Steam-only charts. Keep those filters for ITAD feeds.
+  const hotDealsFilters = useMemo(() => chart
+    ? { ...sharedFilters, historicalLowOnly: false, nearLowOnly: false } : sharedFilters, [chart, sharedFilters]);
   const [hotDealsIncludeFamily, setHotDealsIncludeFamily] = useState<boolean>(
     () => uiStateCache.hotDealsIncludeFamily
   );
@@ -342,10 +365,11 @@ export const WishlistPage: React.FC = () => {
 
   useLayoutEffect(() => {
     enteringBrowser.current = false;
+    restoreFeed.current = false;
     const target = bumperTarget.current;
     bumperTarget.current = null;
     if (target?.isConnected) focusGamepadElement(null, target);
-  }, [activeTab]);
+  }, [activeTab, hotDealsSort]);
 
   useEffect(() => {
     uiStateCache.activeTab = activeTab;
@@ -368,12 +392,12 @@ export const WishlistPage: React.FC = () => {
   }, [visibleLimit]);
 
   useEffect(() => {
-    uiStateCache.hotDealsSort = hotDealsSort;
-  }, [hotDealsSort]);
+    uiStateCache.discoverOrder = order;
+  }, [order]);
 
   useEffect(() => {
-    uiStateCache.hotDealsFilters = hotDealsFilters;
-  }, [hotDealsFilters]);
+    uiStateCache.hotDealsFilters = sharedFilters;
+  }, [sharedFilters]);
 
   useEffect(() => {
     uiStateCache.hotDealsIncludeFamily = hotDealsIncludeFamily;
@@ -757,7 +781,7 @@ export const WishlistPage: React.FC = () => {
           mode="hot_deals"
           initialFilters={hotDealsFilters}
           country={country}
-          itadConfigured
+          itadConfigured={!chart}
           showFamilyOption={familyLibrary.inFamily || hotDealsIncludeFamily}
           initialIncludeFamilyGames={hotDealsIncludeFamily}
           gamesForCount={hotDealsUnexcludedRef.current}
@@ -771,7 +795,8 @@ export const WishlistPage: React.FC = () => {
               uiStateCache.hotDealsLastAppId = null;
               setHotDealsIncludeFamily(nextIncludeFamily);
             }
-            setHotDealsFilters(nextFilters);
+            setHotDealsFilters(chart ? { ...nextFilters, historicalLowOnly: sharedFilters.historicalLowOnly,
+              nearLowOnly: sharedFilters.nearLowOnly } : nextFilters);
           }}
         />
       );
@@ -957,11 +982,13 @@ export const WishlistPage: React.FC = () => {
       setSortMode(selection.sort);
       setVisibleLimit(PAGE_SIZE);
     } else {
+      switchDiscoverFeed(selection.sort);
       uiStateCache.hotDealsScrollTop = 0;
       uiStateCache.hotDealsLastAppId = null;
       setHotDealsFilters(selection.filters);
       setSimilar(undefined);
       setHotDealsSort(selection.sort);
+      setOrder(selection.order ?? "default");
       setHotDealsIncludeFamily(selection.includeFamily);
     }
     if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = 0;
@@ -974,7 +1001,7 @@ export const WishlistPage: React.FC = () => {
     }
     const discover = activeTab === "hot_deals";
     const current: Selection = discover
-      ? { mode: "hot_deals", filters: hotDealsFilters, sort: hotDealsSort, includeFamily: hotDealsIncludeFamily }
+      ? { mode: "hot_deals", filters: hotDealsFilters, sort: hotDealsSort, order, includeFamily: hotDealsIncludeFamily }
       : { mode: "wishlist", filters, sort: sortMode };
     showModal(
       <CollectionsModal batchGames={game ? undefined : discover ? discoverDetails.current?.games : detailGames.current}
@@ -983,11 +1010,11 @@ export const WishlistPage: React.FC = () => {
           showModal(<PriceAlertsModal batch={batch} scope={discover ? "loaded Discover matches" : "wishlist matches"} />);
         }}
         initial={organizer} game={game} current={current}
-        country={country} itad={itadConfigured || discover} games={releasedGamesRef.current}
-        sortLabels={discover ? HOT_DEALS_SORT_OPTIONS : SORT_OPTIONS}
+        country={country} itad={discover ? !chart : itadConfigured} games={releasedGamesRef.current}
+        sortLabels={discover ? [...DISCOVER_FEEDS, ...DISCOVER_ORDERS] : SORT_OPTIONS}
         onSave={saveOrganizer} onApply={applySelection} />
     );
-  }, [activeTab, hotDealsFilters, hotDealsSort, hotDealsIncludeFamily, filters, sortMode,
+  }, [activeTab, hotDealsFilters, hotDealsSort, order, chart, hotDealsIncludeFamily, filters, sortMode,
     account, organizer, country, itadConfigured, saveOrganizer, applySelection]);
 
   const discoverDetails = useRef<DiscoverDetails | null>(null);
@@ -999,6 +1026,8 @@ export const WishlistPage: React.FC = () => {
     : filteredGames;
 
   const findSimilar = useCallback((game: WishlistGame) => {
+    switchDiscoverFeed("for_you");
+    setOrder("default");
     uiStateCache.hotDealsScrollTop = 0;
     uiStateCache.hotDealsLastAppId = null;
     setSimilar(game);
@@ -1123,7 +1152,19 @@ export const WishlistPage: React.FC = () => {
               setActiveTab(tabs[index]);
             }
           } else if (button === GamepadButton.TRIGGER_LEFT || button === GamepadButton.TRIGGER_RIGHT) {
-            pageCards(button === GamepadButton.TRIGGER_LEFT ? -1 : 1);
+            const step = button === GamepadButton.TRIGGER_LEFT ? -1 : 1;
+            if (activeTab !== "hot_deals") pageCards(step);
+            else if (!is_repeat) {
+              const index = DISCOVER_FEEDS.findIndex(f => f.data === hotDealsSort);
+              const next = (index + step + DISCOVER_FEEDS.length) % DISCOVER_FEEDS.length;
+              chooseFeed(DISCOVER_FEEDS[next].data);
+              const bar = scrollContainerRef.current;
+              if (bar && !restoreFeed.current) {
+                bar.scrollTop = 0;
+                const target = bar.querySelectorAll<HTMLElement>(".dwb-feed-bar .dwb-chip")[next];
+                if (target) focusGamepadElement(null, target);
+              }
+            }
           } else if (activeTab !== "calendar" && button === GamepadButton.LSTICK_CLICK) {
             if (!is_repeat) handleOpenSearch();
           } else if (activeTab !== "calendar" && button === GamepadButton.RSTICK_CLICK) {
@@ -1202,13 +1243,13 @@ export const WishlistPage: React.FC = () => {
             !hotDealsSummary.loading &&
             !hotDealsSummary.needsItadKey && (
               <span className="dwb-summary">
-                {hasActiveHotDealsFilters
-                  ? `${hotDealsSummary.visibleCount} of ${hotDealsSummary.loadedCount} deals`
-                  : `${hotDealsSummary.loadedCount} deals`}
+                {hotDealsSummary.visibleCount !== hotDealsSummary.loadedCount
+                  ? `${hotDealsSummary.visibleCount} of ${hotDealsSummary.loadedCount} games`
+                  : `${hotDealsSummary.loadedCount} games`}
                 {hotDealsSummary.excludedCount > 0
                   ? ` · ${hotDealsSummary.excludedCount} hidden`
                   : ""}
-                {` · ${country}`}
+                {` · ${chart ? "Steam " : ""}${country}`}
                 {hotDealsSummary.checkingPlaytimes ? " · Checking playtimes" : ""}
                 {hotDealsSummary.checkingRatings
                   ? ` · Scanning MC ${hotDealsSummary.mcLoadedCount}/${hotDealsSummary.loadedCount}`
@@ -1268,13 +1309,13 @@ export const WishlistPage: React.FC = () => {
         pickRandom={pickRandom} handleRemoveFilterTag={handleRemoveFilterTag}
         reset={activeTab === "hot_deals" ? resetHotDealsFilters : resetFilters}
         clearSearch={() => (activeTab === "hot_deals" ? setHotDealsFilters : setFilters)(prev => ({ ...prev, searchQuery: "" }))}
-        sortMode={sortMode} setSortMode={setSortMode} hotDealsSort={hotDealsSort} setHotDealsSort={sort => { setSimilar(undefined); setHotDealsSort(sort); }}
+        sortMode={sortMode} setSortMode={setSortMode} hotDealsSort={hotDealsSort} setHotDealsSort={chooseFeed} order={order} setOrder={setOrder}
       />
 
       {activeTab === "hot_deals" ? (
-        <HotDealsTab
+        <HotDealsTab key={hotDealsSort} order={order}
           detailsOpen={!!detailsPage}
-          restoreCardFocus={enteringBrowser.current}
+          restoreCardFocus={enteringBrowser.current || restoreFeed.current}
           playtimeAccount={revision.current && organizer.usePlaytime !== false ? account : ""}
           feedback={organizer.feedback} onRate={revision.current ? rateMatch : undefined}
           hidden={organizer.hiddenRecommendations} onDismiss={dismissMatch}
