@@ -1,4 +1,5 @@
 import { smartPresets, toggleMembership, collectionGames, randomGame, removeItem, storageKey } from "../src/collections.ts";
+import { DAY, historyStats, rangeStart, rateDeal } from "../src/priceHistory.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -13,6 +14,9 @@ import {
   chunkIntoRows,
   clearSingleFilter,
   computeDealMetrics,
+  bestBuyScore,
+  countdown,
+  detailPrices,
   computeLoadMoreScrollTop,
   countActiveModalFilters,
   countMatchingHotDeals,
@@ -1002,4 +1006,79 @@ test("collections intersect the wishlist and random picks respect the filtered p
   assert.equal(data.presets[0].filters.collectionId, undefined);
   assert.equal(data.presets[0].filters.searchQuery, "Game 2");
   assert.equal(removeItem(data, "b").presets.length, 0);
+});
+
+test("history observes daily lows, currencies, store scopes and distinct sale starts", () => {
+  const p = (day, price, cut, shopId = 61, currency = "GBP") =>
+    ({ time: day * DAY, shopId, price, cut, currency });
+  const changes = [
+    p(1, 1000, 50), p(1.1, 800, 60, 6), p(1.3, 900, 55, 8),
+    p(2, 2000, 0), p(3, 1, 99, 61, "USD"), p(15, 800, 60), p(18, 900, 55),
+    p(30, 50, 95),
+  ];
+  const all = historyStats(changes, "GBP", "Both", 0, DAY * 20);
+  assert.deepEqual(all.points.map(p => p.price), [1000, 800, 2000, 800, 900]);
+  assert.equal(all.low.time, DAY * 15);
+  assert.equal(all.typical, 60);
+  assert.equal(all.interval, 14);
+  assert.equal(all.average, 833);
+  assert.equal(historyStats(changes, "GBP", "Steam", DAY * 2, DAY * 20).points.length, 3);
+  assert.equal(historyStats(changes, "GBP", "Other stores", 0, DAY * 20).low.shopId, 6);
+  assert.equal(historyStats([], "GBP", "Both", 0, 99).average, null);
+  assert.equal(rangeStart(Date.UTC(2024, 4, 31) / 1000, 3), Date.UTC(2024, 1, 29) / 1000);
+});
+
+test("deal ratings have explicit boundaries and tolerate missing history", () => {
+  assert.equal(rateDeal(null, 100), null);
+  assert.equal(rateDeal(999, null), null);
+  for (const [price, name] of [[999, "Outstanding"], [1050, "Excellent"], [1150, "Great"],
+    [1200, "Good"], [1240, "Fair"], [1250, "Consider waiting"]]) {
+    assert.equal(rateDeal(price, 1000, 1220).name, name);
+  }
+});
+
+test("expiry follows the winning offer, falls back to Steam and invalidates cached filters", () => {
+  const now = 1800000000;
+  const offer = { shopName: "Shop", shopId: 6, currency: "USD", priceCents: 799, cut: 60,
+    expiry: new Date((now + 3600) * 1000).toISOString() };
+  const game = makeGame({ appId: 1, discountPct: 40, discountEndDate: now + DAY * 2,
+    itad: { current: offer }, priceCents: 1199 });
+  const later = makeGame({ appId: 2, discountPct: 50, discountEndDate: now + DAY });
+  const unknown = makeGame({ appId: 3, discountPct: 60 });
+  const games = [unknown, later, game];
+  const filters = { ...createResetFilters(), endingSoon: true };
+  assert.deepEqual(filterAndSortWishlist(games, filters, "ending_soon", now).map(g => g.appId), [1, 2]);
+  assert.equal(countMatchingHotDeals(games, filters, now), 2);
+  assert.equal(countdown(computeDealMetrics(game, now).expiry, now), "Ends in 1h 0m");
+  assert.equal(computeDealMetrics(game, now + 3600).bestPriceCents, 1199);
+  assert.equal(computeDealMetrics(game, now + 3600).expiry, now + DAY * 2);
+  assert.equal(computeDealMetrics(game, now + DAY * 2).bestPriceCents, null);
+  assert.equal(computeDealMetrics(game, now).bestPriceCents, 799);
+  assert.equal(countMatchingWishlist(games, filters, now + 3600), 1);
+  assert.equal(countMatchingWishlist(games, filters, now + DAY * 2), 0);
+  assert.equal(countdown(null, now), "");
+  assert.equal(countdown(now, now), "");
+  assert.equal(countdown(now + 10, now), "Ends in 1m");
+  const steam = { ...offer, shopId: 61, shopName: "Steam", priceCents: 599 };
+  const fresh = detailPrices(game, { itadConfigured: true, deals: [steam, offer] }, now);
+  assert.equal(computeDealMetrics(fresh, now).bestPriceCents, 599);
+  assert.equal(computeDealMetrics(fresh, now).bestShopName, "Steam");
+  const expiredSteam = { ...game, priceCents: 599, discountEndDate: null, itad: { current: steam } };
+  assert.equal(computeDealMetrics(detailPrices(expiredSteam, null, now + 3601), now + 3601).bestPriceCents, null);
+  assert.equal(computeDealMetrics({ ...game, country: "GB" }, now).bestShopName, "Steam");
+  assert.equal(countActiveModalFilters(filters, { mode: "wishlist" }), 1);
+  assert.equal(clearSingleFilter(filters, "endingSoon").endingSoon, false);
+});
+
+test("Best Buys considers priority, reviews, Deck, urgency, family access and price quality", () => {
+  const now = 1800000000;
+  const top = makeGame({ priority: 1, discountPct: 50, discountEndDate: now + DAY,
+    itad: { lowest: { priceCents: 1999, currency: "USD" } } });
+  for (const patch of [{ familyCopies: 1 }, { priority: 100 }, { reviewCount: 1 },
+    { reviewPercent: 50 }, { deckCategory: 1 }, { discountEndDate: null },
+    { priceCents: null }, { itad: null }, { discountPct: 10 }]) {
+    const other = { ...top, ...patch };
+    assert.ok(bestBuyScore(top, now) > bestBuyScore(other, now));
+    assert.equal(filterAndSortWishlist([other, top], createResetFilters(), "best_buys", now)[0], top);
+  }
 });

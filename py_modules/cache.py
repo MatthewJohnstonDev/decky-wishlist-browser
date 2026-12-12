@@ -107,6 +107,9 @@ class CacheStore:
         self.mc_mem: BoundedLRUDict[int, Tuple[Dict[str, Any], float]] = BoundedLRUDict(
             L1_MC_MAX_ENTRIES
         )
+        self.history_mem: BoundedLRUDict = BoundedLRUDict(12)
+        self.history_lock = threading.Lock()
+        self.history_retry_at = 0.0
         self.game_prices_mem: BoundedLRUDict[Tuple[int, str], Tuple[List[Dict[str, Any]], float]] = (
             BoundedLRUDict(L1_GAME_PRICES_MAX_ENTRIES)
         )
@@ -1116,6 +1119,7 @@ class CacheStore:
             self.hltb_mem.clear()
             self.mc_mem.clear()
             self.game_prices_mem.clear()
+            self.history_mem.clear()
             self.wishlist_mem.clear()
             self.itad_hot_deals_cache.clear()
             self.itad_shops_cache.clear()

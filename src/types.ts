@@ -8,6 +8,8 @@ export type SortMode =
   | "savings"
   | "price_asc"
   | "deal_score"
+  | "best_buys"
+  | "ending_soon"
   | "reviews"
   | "metacritic"
   | "hltb_asc"
@@ -148,6 +150,7 @@ export interface WishlistResponse {
 
 export interface WishlistFilters {
   onSaleOnly: boolean;
+  endingSoon?: boolean;
   historicalLowOnly: boolean;
   deckVerifiedOnly: boolean;
   deckPlayableOnly?: boolean;
@@ -174,6 +177,9 @@ export interface KeySetupStatus {
 }
 
 export interface DealMetrics {
+  expiry: number | null;
+  currency: string;
+  steamCents: number | null;
   offer: ItadPriceSummary | null;
   bestPriceCents: number | null;
   bestShopName: string;
@@ -226,7 +232,7 @@ export type BrowserTab = "wishlist" | "hot_deals" | "calendar";
 
 export type CalendarSubTab = "upcoming" | "recent";
 
-export type HotDealsSortMode = "hot" | "popular" | "waitlisted";
+export type HotDealsSortMode = "hot" | "popular" | "waitlisted" | "ending_soon";
 
 export interface HotDealsResponse {
   status: "ok" | "no_itad_key" | "error";

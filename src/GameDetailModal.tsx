@@ -7,6 +7,7 @@ import {
   DialogFooter,
   Focusable,
   ModalRoot,
+  showModal,
   Spinner,
 } from "@decky/ui";
 import { FaSteam, FaUsers } from "react-icons/fa";
@@ -15,12 +16,15 @@ import {
   DeckCompatIcon,
   getControllerSupportLabel,
 } from "./DeckCompatIcon";
+import { PriceInsights } from "./PriceInsights";
 import { ItadIcon } from "./ItadIcon";
 import { fetchHltb, fetchMetacritic } from "./metadata";
-import type { GameDealsResponse, HltbData, ItadPriceSummary, WishlistGame } from "./types";
+import type { GameDealsResponse, HltbData, WishlistGame } from "./types";
 import { fetchAppFamilyCopyCount, openSteamStorePage, openWebUrl } from "./steamClient";
 import {
   computeDealMetrics,
+  detailPrices,
+  countdown,
   formatHltbPill,
   formatPrice,
   formatReviewCount,
@@ -47,6 +51,7 @@ const MODAL_CSS = `
   width: min(760px, calc(100vw - 80px)) !important;
   max-width: min(760px, calc(100vw - 80px)) !important;
   max-height: calc(100vh - 64px) !important;
+  overflow-y: auto !important;
   padding: 16px 20px !important;
   box-sizing: border-box !important;
 }
@@ -198,25 +203,21 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
 
   const deckInfo = getDeckCompatInfo(game.deckCategory);
   const playtimes = formatHltbPill(hltb, "all") || formatHltbPill(hltb, "main");
-  const dealMetrics = computeDealMetrics(game);
+  const [now, setNow] = useState(() => Date.now() / 1000);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now() / 1000), 60000);
+    return () => clearInterval(timer);
+  }, []);
+  const snapshot = detailPrices(game, dealsResp, now);
+  const dealMetrics = computeDealMetrics(snapshot, now);
+  const id = dealsResp?.itadId ?? game.itad?.itadId ?? game.itadId;
   const lowest = game.itad?.lowest ?? null;
   const itadUrl =
     dealsResp?.itadUrl || game.itad?.itadUrl || `https://isthereanydeal.com/steam/app/${game.appId}/`;
-  const steamPriceStr = game.isFree
-    ? "Free"
-    : formatPrice(game.priceCents, country, game.formattedPrice) || "Price unavailable";
-
-  const isThirdPartyOffer = (offer: ItadPriceSummary | null | undefined): offer is ItadPriceSummary =>
-    Boolean(
-      offer &&
-        offer.priceCents !== null &&
-        offer.shopId !== 61 &&
-        offer.shopName.trim().toLowerCase() !== "steam"
-    );
-
-  const topItadOffer: ItadPriceSummary | null =
-    dealsResp?.deals?.find((offer) => isThirdPartyOffer(offer)) ??
-    (isThirdPartyOffer(game.itad?.current) ? game.itad!.current : null);
+  const steamPriceStr = dealMetrics.steamCents == null ? "Price unavailable" :
+    formatPrice(dealMetrics.steamCents, dealMetrics.currency, snapshot.formattedPrice);
+  const steamCut = dealMetrics.steamCents == null ? 0 : snapshot.discountPct;
+  const topItadOffer = snapshot.itad?.current?.shopId === 61 ? null : snapshot.itad?.current;
   const topStoreUrl = topItadOffer?.url?.trim() || null;
   const actionCount = 3 + (topStoreUrl ? 1 : 0) + (onRequestRemoveFromWishlist ? 1 : 0);
 
@@ -432,9 +433,13 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                 flexWrap: "wrap",
               }}
             >
-              <span style={{ fontSize: "12px", fontWeight: 700, color: "#a4d007", letterSpacing: "0.4px" }}>
-                PRICES
-              </span>
+              <DialogButton disabled={loading} style={{ fontSize: 13, width: "auto", minWidth: 0, padding: "5px 12px" }}
+                onClick={() => showModal(<PriceInsights game={snapshot} id={id} country={country} />)}>
+                Price insights
+              </DialogButton>
+              {dealMetrics.expiry && <span style={{ color: "#ffce81", fontSize: 12 }}>
+                {dealMetrics.bestShopName} · {countdown(dealMetrics.expiry, now)}
+              </span>}
               {lowest && (
                 <span
                   style={{
@@ -497,12 +502,12 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                     style={{
                       fontSize: "16px",
                       fontWeight: 800,
-                      color: game.discountPct > 0 ? "#beee11" : "#ffffff",
+                      color: steamCut > 0 ? "#beee11" : "#ffffff",
                     }}
                   >
                     {steamPriceStr}
                   </span>
-                  {game.discountPct > 0 && (
+                  {steamCut > 0 && (
                     <span
                       style={{
                         backgroundColor: "#4c6b22",
@@ -513,10 +518,10 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                         borderRadius: "4px",
                       }}
                     >
-                      -{game.discountPct}%
+                      -{steamCut}%
                     </span>
                   )}
-                  {game.discountPct > 0 && game.formattedOriginalPrice && (
+                  {steamCut > 0 && snapshot.formattedOriginalPrice && (
                     <span
                       style={{
                         fontSize: "11px",
@@ -524,7 +529,7 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                         textDecoration: "line-through",
                       }}
                     >
-                      {game.formattedOriginalPrice}
+                      {snapshot.formattedOriginalPrice}
                     </span>
                   )}
                 </div>
@@ -629,7 +634,7 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
                   </>
                 ) : (
                   <div style={{ fontSize: "12px", color: "#8f98a0" }}>
-                    No cheaper third-party deals right now.
+                    No matching third-party offers.
                   </div>
                 )}
               </div>

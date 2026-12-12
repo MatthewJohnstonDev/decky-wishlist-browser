@@ -6,6 +6,7 @@ import { DEFAULT_VIEW } from "./ViewModal";
 import type { CardView, HltbDisplayMode, WishlistGame } from "./types";
 import {
   computeDealMetrics,
+  countdown,
   formatCalendarDate,
   formatRelativeReleaseAge,
   formatFamilyBadgeLabel,
@@ -140,11 +141,13 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
     };
 
     const { fields, layout } = view;
-    const deal = computeDealMetrics(game);
+    const now = nowEpochSec ?? Date.now() / 1000;
+    const deal = computeDealMetrics(game, now);
+    const remaining = countdown(deal.expiry, now);
     const { offer } = deal;
-    const price = game.isFree ? "Free" : offer
+    const price = deal.bestPriceCents === null ? "" : game.isFree ? "Free" : offer
       ? formatPrice(offer.priceCents, offer.currency)
-      : formatPrice(game.priceCents, country, game.formattedPrice);
+      : formatPrice(game.priceCents, deal.currency || country, game.formattedPrice);
     const original = !offer ? game.formattedOriginalPrice
       : offer.regularCents && offer.regularCents > (offer.priceCents ?? 0)
         ? formatPrice(offer.regularCents, offer.currency)
@@ -173,6 +176,9 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
       >
         <div className={`dwb-card-cover ${DCC_IGNORE_CLASS}`} data-dcc-ignore="true">
           <img src={game.headerImage} alt="" loading="lazy" decoding="async" />
+          {remaining && deal.expiry !== null && <span className="dwb-expiry" style={{
+            color: deal.expiry - now <= 86400 ? "#ffcc83" : "#e1effb",
+          }}>{remaining}</span>}
           <DeckCompatBadge category={game.deckCategory}
             controllerSupport={fields.includes("controller") ? game.controllerSupport : undefined} />
         </div>
@@ -222,6 +228,8 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
 export const CARD_CSS = `
   .dwb-card .dwb-card-cover { position:relative; aspect-ratio:460/215; background:#101720; }
   .dwb-card-cover img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; display:block; }
+  .dwb-expiry { position:absolute; top:6px; left:6px; padding:3px 7px; font-size:12px;
+    font-weight:700; background:rgba(10,17,24,.92); border-radius:4px; }
   .dwb-card .dwb-title { padding:10px 12px 0; min-width:0; flex:1; }
   .dwb-title strong { font-size:16px; line-height:1.25; color:white; overflow:hidden;
     display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow-wrap:anywhere; }

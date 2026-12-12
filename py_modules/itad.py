@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime
+from uuid import UUID
 import threading
 import time
 import urllib.error
@@ -173,7 +175,7 @@ def parse_itad_prices_response(data: Any) -> List[Dict[str, Any]]:
             if parsed is not None:
                 offers.append(parsed)
 
-    offers.sort(key=lambda o: (o.get("priceCents") or 10**9, -(o.get("cut") or 0)))
+    offers.sort(key=lambda o: (o["priceCents"], -(o.get("cut") or 0)))
     return offers
 
 
@@ -573,6 +575,79 @@ def resolve_itad_for_ids_sync(
         return itad_id_map, {}, None
     except Exception as exc:
         return {}, {}, f"ITAD integration warning: {exc}"
+
+
+def parse_price_history(raw: Any) -> List[Dict[str, Any]]:
+    """Keep observed changes, not inferred daily prices or unverified DRM labels."""
+    if not isinstance(raw, list):
+        raise ValueError("Unexpected history response")
+    changes = []
+    for row in raw:
+        if not isinstance(row, dict) or not isinstance(row.get("shop"), dict):
+            continue
+        shop = row["shop"]
+        sid = to_int(shop.get("id"))
+        deal = row.get("deal")
+        if not sid or not isinstance(deal, dict):
+            continue
+        try:
+            stamp = datetime.fromisoformat(str(row.get("timestamp")).replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                continue
+            epoch = int(stamp.timestamp())
+            _, cents, currency = _parse_itad_money(deal.get("price"))
+        except (ValueError, OverflowError, OSError):
+            continue
+        if cents is None or cents < 0 or not currency or epoch <= 0:
+            continue
+        changes.append({
+            "time": epoch, "shopId": sid, "shop": str(shop.get("name") or "Store"),
+            "price": cents, "currency": currency.upper(),
+            "cut": max(0, min(100, to_int(deal.get("cut")) or 0)),
+        })
+    return sorted(changes, key=lambda point: point["time"])
+
+
+def fetch_price_history_sync(
+    game_id: str, country: str, api_key: str, shops: List[int], *,
+    cache: CacheStore, http_get_json: Callable[..., Any],
+) -> Dict[str, Any]:
+    if not api_key:
+        return {"error": "Add an IsThereAnyDeal key in Decky settings to see history."}
+    try:
+        gid = str(UUID(str(game_id)))
+    except ValueError:
+        return {"error": "No IsThereAnyDeal match for this game."}
+    # Steam is the comparison baseline even when a custom shop list is active.
+    selected = sorted(set(shops) | {61}) if shops else []
+    params = {"id": gid, "country": country, "since": "1970-01-01T00:00:00Z"}
+    if selected:
+        params["shops"] = ",".join(map(str, selected))
+    query = urllib.parse.urlencode(params)
+    with cache.history_lock:
+        now = time.time()
+        with cache._mem_lock:
+            cached = cache.history_mem.get(query)
+        if cached and now - cached[1] < 6 * 3600:
+            return {"changes": cached[0]}
+        if cache.history_retry_at > now:
+            return {"error": "IsThereAnyDeal request limit reached. Try again later."}
+        try:
+            raw = http_get_json("https://api.isthereanydeal.com/games/history/v2?" + query,
+                                headers={"ITAD-API-Key": api_key})
+            changes = parse_price_history(raw)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429:
+                cache.history_retry_at = time.time() + max(1, to_int((exc.headers or {}).get("Retry-After")) or 60)
+                return {"error": "IsThereAnyDeal request limit reached. Try again later."}
+            if exc.code in (401, 403):
+                return {"error": "Check your IsThereAnyDeal key in Decky settings."}
+            return {"error": f"Price history unavailable (HTTP {exc.code})."}
+        except Exception:
+            return {"error": "Could not load price history. Try again later."}
+        with cache._mem_lock:
+            cache.history_mem[query] = (changes, time.time())
+        return {"changes": changes}
 
 
 def fetch_game_itad_deals_sync(

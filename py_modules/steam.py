@@ -25,6 +25,8 @@ ALLOWED_SORTS = (
     "savings",
     "price_asc",
     "deal_score",
+    "best_buys",
+    "ending_soon",
     "reviews",
     "metacritic",
     "hltb_asc",

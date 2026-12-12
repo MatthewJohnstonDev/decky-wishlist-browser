@@ -219,7 +219,12 @@ class HttpConnectionPool:
             if status in (301, 302, 303, 307, 308):
                 location = resp_headers.get("Location")
                 if location:
-                    current_url = urllib.parse.urljoin(current_url, location)
+                    target_url = urllib.parse.urljoin(current_url, location)
+                    if "ITAD-API-Key" in req_headers:
+                        target_parts = urllib.parse.urlsplit(target_url)
+                        if target_parts.scheme != "https" or target_parts.netloc != "api.isthereanydeal.com":
+                            raise urllib.error.URLError("Unexpected ITAD redirect")
+                    current_url = target_url
                     if status == 303 or (status in (301, 302) and current_method == "POST"):
                         current_method = "GET"
                         current_body = None

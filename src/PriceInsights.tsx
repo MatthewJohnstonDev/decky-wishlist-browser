@@ -1,0 +1,176 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { call } from "@decky/api";
+import { DialogButton, Focusable, ModalRoot } from "@decky/ui";
+import { historyStats, rangeStart, rateDeal, DAY, type Change, type Scope } from "./priceHistory";
+import { computeDealMetrics, countdown, formatPrice } from "./utils";
+import type { WishlistGame } from "./types";
+
+type Response = { changes?: Change[]; error?: string };
+const ranges = [[3, "3M"], [6, "6M"], [12, "1Y"], [0, "All"]] as const;
+const scopes: Scope[] = ["Both", "Steam", "Other stores"];
+const row = { display: "flex", gap: 6, alignItems: "center" };
+const button = { minWidth: 0, width: "auto", fontSize: 13, padding: "5px 10px" };
+const blue = "#72ccff";
+const green = "#b9e971";
+const color = (p: Change) => p.shopId === 61 ? blue : green;
+const date = (time: number) => new Date(time * 1000).toLocaleDateString(undefined,
+  { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+
+interface ChartProps {
+  data: ReturnType<typeof historyStats>;
+  start: number;
+  now: number;
+  money: (price: number) => string;
+}
+
+function HistoryChart({ data, start, now, money }: ChartProps) {
+  const { points, low, average } = data;
+  const [cursor, setCursor] = useState<number | null>(null);
+  if (!low || !points.length) return <div style={{ padding: "40px 0", textAlign: "center" }}>
+    No recorded price changes in this range. Try All or another store selection.
+  </div>;
+  const index = Math.min(cursor ?? points.length - 1, points.length - 1);
+  const selected = points[index];
+  const from = start || Math.min(points[0].time, now - DAY);
+  const peak = points.reduce((max, p) => Math.max(max, p.price), average ?? 0);
+  const x = (time: number) => 90 + 560 * (time - from) / (now - from);
+  const y = (price: number) => 137 - price * 120 / Math.max(1, peak);
+  const guide = (price: number, stroke: string) => (
+    <line x1={90} x2={650} y1={y(price)} y2={y(price)} stroke={stroke} strokeDasharray="4 4" />
+  );
+  return <>
+    <svg viewBox="0 0 664 162" role="img" aria-label="Lowest recorded price changes per day"
+      style={{ width: "100%", display: "block", background: "#101923", borderRadius: 6, cursor: "pointer" }}
+      onClick={event => {
+        const rect = event.currentTarget.getBoundingClientRect();
+        const target = (event.clientX - rect.left) * 664 / rect.width;
+        setCursor(points.reduce((best, p, i) =>
+          Math.abs(x(p.time) - target) < Math.abs(x(points[best].time) - target) ? i : best, 0));
+      }}>
+      {[0, 0.5, 1].map(f => <g key={f}>
+        <line x1="90" x2="650" y1={137 - f * 120} y2={137 - f * 120} stroke="#304153" />
+        <text x={81} y={141 - f * 120} textAnchor="end" fill="#bdcedb" fontSize="11">
+          {money(Math.round(peak * f))}
+        </text>
+      </g>)}
+      {average !== null && guide(average, "#afbdcb")}
+      {guide(low.price, "#ffdb77")}
+      {points.map(p => <circle key={p.shopId + "-" + p.time} cx={x(p.time)} cy={y(p.price)}
+        r="2.8" fill={color(p)} opacity="0.85" />)}
+      <line x1={x(selected.time)} x2={x(selected.time)} y1="8" y2="137" stroke="#ffffff80" />
+      <circle cx={x(selected.time)} cy={y(selected.price)} r="5" stroke="white" strokeWidth="2" fill={color(selected)} />
+      <text x="90" y="155" fill="#bdcedb" fontSize="11">{date(from)}</text>
+      <text x="650" y="155" fill="#bdcedb" fontSize="11" textAnchor="end">{date(now)}</text>
+    </svg>
+    <Focusable flow-children="row" style={{ ...row, marginTop: 5 }}>
+      <DialogButton style={button} disabled={index === 0} onClick={() => setCursor(index - 1)}>‹ Earlier</DialogButton>
+      <div style={{ flex: 1, textAlign: "center", color: color(selected), overflow: "hidden",
+        textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+        {date(selected.time)} · {selected.shop} · <b>{money(selected.price)}</b>
+        {selected.cut > 0 && ` (−${selected.cut}%)`}
+      </div>
+      <DialogButton style={button} disabled={index === points.length - 1} onClick={() => setCursor(index + 1)}>Later ›</DialogButton>
+    </Focusable>
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 8, margin: "10px 0" }}>
+      {[
+        ["Range low", money(low.price), date(low.time)],
+        ["Average sale", average === null ? "—" : money(average), data.saleDays + " sampled days"],
+        ["Typical discount", data.typical === null ? "—" : data.typical + "%", "Median"],
+        ["Sale interval", data.interval == null ? "—" : Math.round(data.interval) + " days", "Same-store gaps"],
+      ].map(([label, value, note]) => <div key={label} style={{ background: "#ffffff0c", borderRadius: 5, padding: 8 }}>
+        {label}<strong style={{ display: "block", fontSize: 17, margin: "3px 0", color: "white" }}>{value}</strong>
+        <small>{note}</small>
+      </div>)}
+    </div>
+  </>;
+}
+
+interface Props {
+  game: WishlistGame;
+  id: string | null;
+  country: string;
+  closeModal?: () => void;
+}
+
+export function PriceInsights({ game, id, country, closeModal }: Props) {
+  const [months, setMonths] = useState(12);
+  const [scope, setScope] = useState<Scope>("Both");
+  const [result, setResult] = useState<Response>();
+  const [now, setNow] = useState(() => Date.now() / 1000);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now() / 1000), 60000);
+    return () => clearInterval(timer);
+  }, []);
+  useEffect(() => {
+    let cancelled = false;
+    setResult(undefined);
+    call<[string, string], Response>("get_price_history", id ?? "", country)
+      .then(r => { if (!cancelled) setResult(r); })
+      .catch(() => { if (!cancelled) setResult({ error: "Price history unavailable. Try again later." }); });
+    return () => { cancelled = true; };
+  }, [id, country]);
+
+  const deal = computeDealMetrics(game, now);
+  const { bestPriceCents: price, steamCents } = deal;
+  const currency = deal.currency?.length === 3 ? deal.currency : result?.changes?.[0]?.currency || deal.currency;
+  const money = (value: number) => formatPrice(value, currency);
+  const start = rangeStart(now, months);
+  const data = useMemo(() => historyStats(result?.changes ?? [], currency, scope, start, now),
+    [result, scope, currency, start, now]);
+  const all = useMemo(() => historyStats(result?.changes ?? [], currency, "Both", 0, now),
+    [result, currency, now]);
+  const recorded = game.itad?.lowest;
+  const known = recorded?.currency === currency ? recorded.priceCents : null;
+  const low = known == null ? all.low?.price : Math.min(known, all.low?.price ?? Infinity);
+  const overviewDate = recorded?.timestamp && recorded.currency === currency && known === low
+    ? Date.parse(recorded.timestamp) / 1000 : NaN;
+  const last = Math.max(all.low && all.low.price === low ? all.low.time : 0,
+    Number.isFinite(overviewDate) ? overviewDate : 0);
+  const rating = rateDeal(price, low, all.average);
+  const difference = price != null && low != null ? price - low : null;
+  return (
+    <ModalRoot closeModal={closeModal} onCancel={closeModal} bAllowFullSize className="dwb-insights">
+      <style>{`
+        .dwb-insights { width:min(740px, 92vw) !important; max-width:92vw !important;
+          max-height:90vh !important; overflow-y:auto; box-sizing:border-box; padding:18px !important; }
+        .dwb-insights [class*="DialogContent_InnerWidth"] { width:100% !important; max-width:none !important; }
+      `}</style>
+      <Focusable flow-children="column" style={{ fontSize: 13, color: "#c6d5e1" }}>
+        <div style={{ fontSize: 18, fontWeight: 700, color: "white", marginBottom: 8 }}>Price insights · {game.name}</div>
+        <div style={{ ...row, flexWrap: "wrap", gap: 12 }}>
+          <strong style={{ fontSize: 20, color: "white" }}>
+            {price == null ? "Price unavailable" : money(price) + " · " + deal.bestShopName}
+          </strong>
+          {rating && <strong style={{ color: rating.color }}>{rating.name} · {rating.reason}</strong>}
+        </div>
+        <div style={{ lineHeight: 1.7 }}>
+          {low != null && <>Recorded low <b style={{ color: "#ffdb77" }}>{money(low)}</b>
+            {last ? " · Last seen " + date(last) : ""}
+            {difference !== null && difference !== 0 && ` · ${money(Math.abs(difference))} ${difference > 0 ? "above" : "below"} low`}
+          </>}
+          <div>{steamCents != null && "Steam " + money(steamCents)}
+            {price != null && steamCents != null && price < steamCents && " · Save " + money(steamCents - price) + " vs Steam"}
+            {deal.expiry && <span style={{ color: "#ffce81" }}> {countdown(deal.expiry, now)}</span>}
+          </div>
+        </div>
+        <Focusable flow-children="row" style={{ ...row, margin: "10px 0" }}>
+          {ranges.map(([value, label]) => <DialogButton key={label} style={button} aria-pressed={months === value}
+            onClick={() => setMonths(value)}>{months === value && "✓ "}{label}</DialogButton>)}
+          <span style={{ flex: 1 }} />
+          {scopes.map(s => <DialogButton key={s} style={button} aria-pressed={scope === s}
+            onClick={() => setScope(s)}>{scope === s && "✓ "}{s}</DialogButton>)}
+        </Focusable>
+        {!result ? <p>Loading price history…</p> : result.error ? <p>{result.error}</p> : <>
+          <div style={{ ...row, marginBottom: 6, gap: 16 }}>
+            <span style={{ color: blue }}>● Steam</span><span style={{ color: green }}>● Other stores</span>
+            <span style={{ color: "#ffdb77" }}>┄ Range low</span><span>┄ Average sale</span>
+          </div>
+          <HistoryChart key={scope + months} data={data} start={start} now={now} money={money} />
+          <div style={{ fontSize: 12, lineHeight: 1.4 }}>IsThereAnyDeal · {country} · {currency} · Steam and selected stores.
+            History has no DRM filter. Dots show daily lows among recorded changes. The rating uses all available history.</div>
+        </>}
+        <DialogButton style={{ ...button, marginTop: 10 }} onClick={closeModal}>Back to details</DialogButton>
+      </Focusable>
+    </ModalRoot>
+  );
+}

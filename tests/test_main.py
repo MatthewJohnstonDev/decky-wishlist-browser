@@ -293,6 +293,55 @@ class PluginEndToEndTest(unittest.TestCase):
         asyncio.run(self.plugin._unload())
         self.tmpdir.cleanup()
 
+    def test_price_history_normalization_cache_and_scope(self):
+        gid = "95f24493-7f9e-4398-a173-d15f7866dac5"
+        def get(region="GB"):
+            return asyncio.run(self.plugin.get_price_history(gid, region))
+
+        def point(when, price):
+            return {"shop": {"id": 61, "name": "Steam"}, "timestamp": when,
+                    "deal": {"price": {"amountInt": price, "currency": "GBP"}, "cut": 50}}
+
+        raw = [point("2025-03-03T02:00:00+02:00", 1299), {}, None,
+               point("invalid", 1), point("2025-02-01T12:00:00Z", 999)]
+        with mock.patch.object(self.plugin, "_http_get_json", return_value=raw) as request:
+            self.assertIn("error", get())
+            asyncio.run(self.plugin.save_settings({"itadApiKey": "test-only", "itadShops": [6]}))
+            self.assertIn("error", asyncio.run(self.plugin.get_price_history("bad id")))
+            request.assert_not_called()
+            result = get()
+            self.assertEqual([p["price"] for p in result["changes"]], [999, 1299])
+            self.assertEqual(result["changes"][0]["shopId"], 61)
+            self.assertEqual(get(), result)
+            self.assertEqual(request.call_count, 1)
+            url, headers = request.call_args.args
+            self.assertIn("/games/history/v2?", url)
+            self.assertIn("since=1970", url)
+            self.assertIn("country=GB", url)
+            self.assertIn("shops=6%2C61", url)
+            self.assertNotIn("test-only", url)
+            self.assertEqual(headers["ITAD-API-Key"], "test-only")
+            get("US")
+            asyncio.run(self.plugin.save_settings({"itadShops": [35]}))
+            get()
+            self.assertEqual(request.call_count, 3)
+            asyncio.run(self.plugin.clear_cache())
+            get()
+            self.assertEqual(request.call_count, 4)
+
+    def test_history_rate_limit_and_error_recovery(self):
+        gid = "95f24493-7f9e-4398-a173-d15f7866dac5"
+        asyncio.run(self.plugin.save_settings({"itadApiKey": "test-only"}))
+        failure = urllib.error.HTTPError("url", 429, "limit", {"Retry-After": "120"}, None)
+        self.addCleanup(failure.close)
+        with mock.patch.object(self.plugin, "_http_get_json", side_effect=[failure, []]) as request:
+            for _ in range(2):
+                self.assertIn("limit", asyncio.run(self.plugin.get_price_history(gid))["error"])
+            self.assertEqual(request.call_count, 1)
+            self.assertGreater(self.plugin._cache.history_retry_at, time.time() + 100)
+            self.plugin._cache.history_retry_at = 0
+            self.assertEqual(asyncio.run(self.plugin.get_price_history(gid)), {"changes": []})
+
     def test_no_itad_key_skips_id_resolution_and_price_only_skips_metadata(self):
         with mock.patch.object(self.plugin, "_http_post_json") as post, \
                 mock.patch.object(self.plugin, "_http_get_json", return_value={}) as get, \

@@ -55,6 +55,8 @@ const DEFAULT_SORT_OPTIONS: { data: SortMode; label: string }[] = [
   { data: "savings", label: "Biggest Savings (Amount Off)" },
   { data: "priority", label: "Wishlist Priority" },
   { data: "price_asc", label: "Price (Low → High)" },
+  { data: "best_buys", label: "Best Buys" },
+  { data: "ending_soon", label: "Ending Soon" },
   { data: "deal_score", label: "Best vs Historical Low" },
   { data: "reviews", label: "Highest Rated" },
   { data: "metacritic", label: "Highest Metacritic" },

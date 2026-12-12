@@ -1,6 +1,7 @@
 import type {
   CalendarSection,
   DealMetrics,
+  GameDealsResponse,
   HltbData,
   HltbDisplayMode,
   LengthFilter,
@@ -86,7 +87,8 @@ export function formatPrice(
   if (cents <= 0) {
     return "Free";
   }
-  const upperCurr = (currency || "USD").toUpperCase();
+  const code = (currency || "USD").toUpperCase();
+  const upperCurr = COUNTRY_TO_CURRENCY[code] || code;
   const sym = CURRENCY_SYMBOLS[upperCurr] ?? `${upperCurr} `;
   if (upperCurr === "JPY") {
     return `${sym}${Math.round(cents / 100)}`;
@@ -143,7 +145,7 @@ export function formatHltbPill(
   return formatted ? `${prefix}${formatted}` : null;
 }
 
-const dealMetricsCache = new WeakMap<WishlistGame, DealMetrics>();
+const dealMetricsCache = new WeakMap<WishlistGame, { from: number; until: number; value: DealMetrics }>();
 const searchHaystackCache = new WeakMap<WishlistGame, string>();
 
 function getSearchHaystack(game: WishlistGame): string {
@@ -157,14 +159,71 @@ function getSearchHaystack(game: WishlistGame): string {
   return cached;
 }
 
-export function computeDealMetrics(game: WishlistGame): DealMetrics {
-  const cached = dealMetricsCache.get(game);
-  if (cached !== undefined) {
-    return cached;
-  }
+// Reconcile the details response with the Steam listing. Discover cards can
+// arrive with only a third-party offer, and the overview may predate a sale.
+export function detailPrices(game: WishlistGame, response: GameDealsResponse | null, now: number) {
+  const region = COUNTRY_TO_CURRENCY[game.country];
+  const live = response?.itadConfigured && !response.itadError;
+  const offers = (live ? response.deals : [game.itad?.current]).filter(o =>
+    o && o.priceCents != null && (!region || region === o.currency) &&
+    (offerExpiry(o.expiry) ?? Infinity) > now);
+  const steam = offers.find(o => o?.shopId === 61);
+  const other = offers.find(o => o && o.shopId !== 61 && o.shopName.toLowerCase() !== "steam") ?? null;
+  const steamPrice = steam?.priceCents ?? game.priceCents;
+  const useSteam = steam && !game.isFree;
+  const prior = game.itad?.current;
+  const priorEnd = prior?.shopId === 61 && prior.priceCents === game.priceCents
+    ? offerExpiry(prior.expiry) : null;
+  const snapshot: WishlistGame = {
+    ...game,
+    discountEndDate: game.discountEndDate || priorEnd,
+    ...(useSteam ? {
+      priceCents: steamPrice,
+      originalPriceCents: steam.regularCents,
+      formattedPrice: formatPrice(steamPrice, steam.currency),
+      formattedOriginalPrice: formatPrice(steam.regularCents, steam.currency),
+      discountPct: steam.cut,
+      discountEndDate: offerExpiry(steam.expiry) ??
+        (steamPrice === game.priceCents ? game.discountEndDate : null),
+    } : {}),
+    itad: {
+      itadId: response?.itadId ?? game.itadId,
+      itadUrl: response?.itadUrl ?? game.itad?.itadUrl ?? null,
+      lowest: game.itad?.lowest ?? null,
+      bundledCount: game.itad?.bundledCount ?? 0,
+      current: other ?? steam ?? null,
+    },
+  };
+  return snapshot;
+}
 
-  const steamCents = game.isFree ? 0 : game.priceCents;
-  const itadCurrent = game.itad?.current ?? null;
+export function offerExpiry(value?: string | null): number | null {
+  const seconds = value ? Date.parse(value) / 1000 : NaN;
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+}
+
+export function countdown(end: number | null, now: number): string {
+  if (!end || end <= now) return "";
+  const minutes = Math.ceil((end - now) / 60);
+  if (minutes < 60) return `Ends in ${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  return hours >= 24 ? `Ends in ${Math.floor(hours / 24)}d ${hours % 24}h`
+    : `Ends in ${hours}h ${minutes % 60}m`;
+}
+
+export function computeDealMetrics(game: WishlistGame, now = Date.now() / 1000): DealMetrics {
+  const cached = dealMetricsCache.get(game);
+  if (cached && now >= cached.from && now < cached.until) return cached.value;
+
+  const current = game.itad?.current;
+  const externalEnd = offerExpiry(current?.expiry);
+  const steamEnd = game.discountPct > 0 && game.discountEndDate && game.discountEndDate > 0 ? game.discountEndDate :
+    current?.shopId === 61 && current.priceCents === game.priceCents && game.discountPct > 0 ? externalEnd : null;
+  const steamCents = steamEnd && steamEnd <= now ? null : game.isFree ? 0 : game.priceCents;
+  const regional = COUNTRY_TO_CURRENCY[game.country];
+  const itadCurrent = current && (!externalEnd || externalEnd > now) &&
+    !(current.shopId === 61 && steamEnd && steamEnd <= now && !externalEnd) &&
+    (!regional || !current.currency || current.currency === regional) ? current : null;
   const itadLowest = game.itad?.lowest ?? null;
 
   const hasDistinctItadDeal = Boolean(
@@ -184,7 +243,9 @@ export function computeDealMetrics(game: WishlistGame): DealMetrics {
   const bestShopName = bestPriceSource === "steam" ? "Steam" : offer?.shopName || "ITAD";
   const isCheaperElsewhere = bestPriceSource === "itad" && steamCents !== null &&
     bestPriceCents !== null && bestPriceCents + 10 < steamCents;
-  const bestDiscountPct = Math.max(0, (offer ? offer.cut : game.discountPct) || 0);
+  const bestDiscountPct = bestPriceCents === null ? 0 : Math.max(0, (offer ? offer.cut : game.discountPct) || 0);
+  const currency = offer?.currency || regional || itadCurrent?.currency || itadLowest?.currency || game.country;
+  const expiry = bestDiscountPct > 0 ? (offer ? externalEnd : steamEnd) : null;
   const regular = offer ? offer.regularCents : game.originalPriceCents;
   const bestSavingsCents = regular != null && bestPriceCents != null
     ? Math.max(0, regular - bestPriceCents) : 0;
@@ -196,19 +257,20 @@ export function computeDealMetrics(game: WishlistGame): DealMetrics {
   if (
     bestPriceCents !== null &&
     bestPriceCents > 0 &&
-    itadLowest &&
+    itadLowest && (!itadLowest.currency || currency === itadLowest.currency) &&
     itadLowest.priceCents !== null &&
     itadLowest.priceCents > 0
   ) {
     ratioToLow = bestPriceCents / itadLowest.priceCents;
     if (bestPriceCents <= itadLowest.priceCents) {
       isHistoricalLow = true;
-    } else if (ratioToLow <= 1.15) {
+    } else if (bestPriceCents * 100 <= itadLowest.priceCents * 115) {
       isNearHistoricalLow = true;
     }
   }
 
   const result: DealMetrics = {
+    steamCents, currency, expiry,
     bestPriceCents,
     bestShopName,
     bestPriceSource,
@@ -223,7 +285,11 @@ export function computeDealMetrics(game: WishlistGame): DealMetrics {
     isNearHistoricalLow,
     ratioToLow,
   };
-  dealMetricsCache.set(game, result);
+  const until = Math.min(steamEnd && steamEnd > now ? steamEnd : Infinity,
+    externalEnd && externalEnd > now ? externalEnd : Infinity);
+  const from = Math.max(steamEnd && steamEnd <= now ? steamEnd : 0,
+    externalEnd && externalEnd <= now ? externalEnd : 0);
+  dealMetricsCache.set(game, { from, until, value: result });
   return result;
 }
 
@@ -313,8 +379,12 @@ function matchesCommonFilters(
     } else if (game.reviewCount < Number(count)) return false;
   }
 
+  if (filters.endingSoon) {
+    const end = computeDealMetrics(game, nowEpochSec).expiry;
+    if (!end || end <= nowEpochSec || end - nowEpochSec > 86400) return false;
+  }
   if (checkOnSale && filters.onSaleOnly) {
-    if (computeDealMetrics(game).bestDiscountPct <= 0) {
+    if (computeDealMetrics(game, nowEpochSec).bestDiscountPct <= 0) {
       return false;
     }
   }
@@ -364,7 +434,7 @@ function matchesCommonFilters(
   }
 
   if (filters.historicalLowOnly || filters.nearLowOnly || maxCents > 0) {
-    const deals = computeDealMetrics(game);
+    const deals = computeDealMetrics(game, nowEpochSec);
     if ((filters.historicalLowOnly || filters.nearLowOnly) &&
         !(filters.historicalLowOnly && deals.isHistoricalLow) &&
         !(filters.nearLowOnly && deals.isNearHistoricalLow)) {
@@ -380,6 +450,25 @@ function matchesCommonFilters(
   }
 
   return true;
+}
+
+export function sortEndingSoon(games: WishlistGame[], now: number) {
+  return games.sort((a, b) =>
+    (computeDealMetrics(a, now).expiry ?? Infinity) - (computeDealMetrics(b, now).expiry ?? Infinity));
+}
+
+// Use only overview data so sorting never triggers per-game history requests.
+export function bestBuyScore(game: WishlistGame, now: number): number {
+  const deal = computeDealMetrics(game, now);
+  if (deal.bestPriceCents === null) return -1;
+  const proximity = deal.ratioToLow === null ? 0 : Math.max(0, 1 - (deal.ratioToLow - 1) * 2);
+  const price = 30 * Math.min(1, proximity) + 15 * Math.min(1, deal.bestDiscountPct / 100);
+  const priority = game.priority > 0 ? 20 / (1 + (game.priority - 1) / 20) : 0;
+  const count = game.reviewCount || 0;
+  const reviews = 20 * ((game.reviewPercent ?? 0) / 100) * count / (count + 100);
+  const deck = game.deckCategory === 3 ? 10 : game.deckCategory === 2 ? 5 : 0;
+  const urgency = deal.expiry && deal.expiry - now <= 86400 ? 5 : 0;
+  return Math.max(0, price + priority + reviews + deck + urgency - (game.familyCopies ? 20 : 0));
 }
 
 export function countMatchingWishlist(
@@ -438,16 +527,21 @@ export function filterAndSortWishlist(
     }
   }
 
-  if (sortMode === "discount") {
+  if (sortMode === "ending_soon") {
+    sortEndingSoon(sorted, nowEpochSec);
+  } else if (sortMode === "best_buys") {
+    const scores = new Map(sorted.map(game => [game, bestBuyScore(game, nowEpochSec)]));
+    sorted.sort((a, b) => scores.get(b)! - scores.get(a)! || a.wishlistOrder - b.wishlistOrder);
+  } else if (sortMode === "discount") {
     sorted.sort((a, b) => {
-      const discA = computeDealMetrics(a).bestDiscountPct;
-      const discB = computeDealMetrics(b).bestDiscountPct;
+      const discA = computeDealMetrics(a, nowEpochSec).bestDiscountPct;
+      const discB = computeDealMetrics(b, nowEpochSec).bestDiscountPct;
       return discB !== discA ? discB - discA : a.wishlistOrder - b.wishlistOrder;
     });
   } else if (sortMode === "savings") {
     sorted.sort((a, b) => {
-      const dA = computeDealMetrics(a);
-      const dB = computeDealMetrics(b);
+      const dA = computeDealMetrics(a, nowEpochSec);
+      const dB = computeDealMetrics(b, nowEpochSec);
       if (dB.bestSavingsCents !== dA.bestSavingsCents) {
         return dB.bestSavingsCents - dA.bestSavingsCents;
       }
@@ -458,14 +552,14 @@ export function filterAndSortWishlist(
     });
   } else if (sortMode === "price_asc") {
     sorted.sort((a, b) => {
-      const pA = computeDealMetrics(a).bestPriceCents ?? Number.MAX_SAFE_INTEGER;
-      const pB = computeDealMetrics(b).bestPriceCents ?? Number.MAX_SAFE_INTEGER;
+      const pA = computeDealMetrics(a, nowEpochSec).bestPriceCents ?? Number.MAX_SAFE_INTEGER;
+      const pB = computeDealMetrics(b, nowEpochSec).bestPriceCents ?? Number.MAX_SAFE_INTEGER;
       return pA !== pB ? pA - pB : a.wishlistOrder - b.wishlistOrder;
     });
   } else if (sortMode === "deal_score") {
     sorted.sort((a, b) => {
-      const dA = computeDealMetrics(a);
-      const dB = computeDealMetrics(b);
+      const dA = computeDealMetrics(a, nowEpochSec);
+      const dB = computeDealMetrics(b, nowEpochSec);
       const rA = dA.isHistoricalLow
         ? 0
         : dA.isNearHistoricalLow
@@ -553,7 +647,7 @@ export function filterHotDeals(
   return out;
 }
 
-export function summarizeWishlist(games: WishlistGame[]): {
+export function summarizeWishlist(games: WishlistGame[], now = Date.now() / 1000): {
   total: number;
   onSaleCount: number;
   historicalLowCount: number;
@@ -566,7 +660,7 @@ export function summarizeWishlist(games: WishlistGame[]): {
   let inFamilyCount = 0;
 
   for (const game of games) {
-    const deal = computeDealMetrics(game);
+    const deal = computeDealMetrics(game, now);
     if (deal.bestDiscountPct > 0) {
       onSaleCount += 1;
     }
@@ -1104,6 +1198,7 @@ export function groupWishlistCalendar(
 
 export type ActiveFilterKey =
   | "onSaleOnly"
+  | "endingSoon"
   | "historicalLowOnly"
   | "deckVerifiedOnly"
   | "deckPlayableOnly"
@@ -1157,6 +1252,7 @@ export function getActiveFilterTags(
   if (opts.mode === "wishlist" && filters.onSaleOnly) {
     tags.push({ key: "onSaleOnly", label: "On Sale" });
   }
+  if (filters.endingSoon) tags.push({ key: "endingSoon", label: "Ends within 24h" });
   if (filters.historicalLowOnly) {
     tags.push({ key: "historicalLowOnly", label: "★ Historical Low" });
   }
@@ -1217,6 +1313,7 @@ export function clearSingleFilter(
       return { ...filters, onSaleOnly: false };
     case "historicalLowOnly":
       return { ...filters, historicalLowOnly: false };
+    case "endingSoon":
     case "deckVerifiedOnly":
     case "deckPlayableOnly":
     case "nearLowOnly":

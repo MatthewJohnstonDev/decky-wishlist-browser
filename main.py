@@ -74,6 +74,7 @@ from py_modules.itad import (  # noqa: E402
     extract_steam_app_id_from_shop_ids,
     extract_steam_app_ids_from_shop_ids,
     fetch_game_itad_deals_sync,
+    fetch_price_history_sync,
     fetch_itad_overview_sync,
     fetch_itad_shops_sync,
     lookup_itad_ids_sync,
@@ -648,6 +649,17 @@ class Plugin:
             rate_limit_state=self._steam_rate_limit_state,
         )
         return {"results": results}
+
+    async def get_price_history(self, game_id: str, country: str = "US") -> Dict[str, Any]:
+        with self._settings_lock:
+            settings = dict(self._settings)
+        region = normalize_country(settings["country"], fallback=country or "US")
+        return await asyncio.to_thread(
+            fetch_price_history_sync, game_id, region, settings["itadApiKey"], settings["itadShops"],
+            cache=self._cache, http_get_json=lambda url, headers: self._itad_pool.run(
+                self._http_get_json, url, headers
+            ),
+        )
 
     async def get_game_deals(
         self, app_id: int, country: str = "US", game_name: str = "", include_metadata: bool = True

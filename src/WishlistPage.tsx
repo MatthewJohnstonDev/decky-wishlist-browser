@@ -100,6 +100,8 @@ const SORT_OPTIONS: { data: SortMode; label: string }[] = [
   { data: "savings", label: "Sort: Savings" },
   { data: "priority", label: "Sort: Priority" },
   { data: "price_asc", label: "Sort: Price (Low → High)" },
+  { data: "best_buys", label: "Sort: Best Buys" },
+  { data: "ending_soon", label: "Sort: Ending Soon" },
   { data: "deal_score", label: "Sort: Best vs Low" },
   { data: "reviews", label: "Sort: Highest Rated" },
   { data: "metacritic", label: "Sort: Metacritic" },
@@ -374,6 +376,10 @@ export const WishlistPage: React.FC = () => {
   const familyEnrichedAppIdsRef = useRef<Set<number>>(new Set());
   const loadGenRef = useRef(0);
   const [nowEpochSec, setNowEpochSec] = useState<number>(() => Date.now() / 1000);
+  useEffect(() => {
+    const timer = setInterval(() => setNowEpochSec(Date.now() / 1000), 60_000);
+    return () => clearInterval(timer);
+  }, []);
 
   const loadWishlist = useCallback(async (forceRefresh: boolean = false) => {
     const gen = ++loadGenRef.current;
@@ -816,7 +822,7 @@ export const WishlistPage: React.FC = () => {
     setVisibleLimit((prev) => prev + PAGE_SIZE);
   };
 
-  const summary = useMemo(() => summarizeWishlist(gamesWithFamily), [gamesWithFamily]);
+  const summary = useMemo(() => summarizeWishlist(gamesWithFamily, nowEpochSec), [gamesWithFamily, nowEpochSec]);
   const visibleGamesRef = useRef(visibleGames);
   visibleGamesRef.current = visibleGames;
 
@@ -1611,6 +1617,7 @@ export const WishlistPage: React.FC = () => {
           settings={settings}
           hltbDisplay={settings.hltbDisplay}
           cardsPerRow={columns}
+          nowEpochSec={nowEpochSec}
           refreshNonce={hotDealsRefreshNonce}
           sortMode={hotDealsSort}
           filters={hotDealsFilters}
@@ -1652,6 +1659,7 @@ export const WishlistPage: React.FC = () => {
           />
         ) : (
           <ReleaseCalendarTab
+            nowEpochSec={nowEpochSec}
             sections={calendarSections}
             country={country}
             hltbDisplay={settings.hltbDisplay}
@@ -1809,6 +1817,7 @@ export const WishlistPage: React.FC = () => {
                   hltbDisplay={settings.hltbDisplay}
                   view={view}
                   onOpenDetails={handleOpenWishlistCardDetails}
+                  nowEpochSec={nowEpochSec}
                   onOpenStore={handleOpenSteamStoreForGame}
                   onCollections={openCollections}
                   onRemoveOrIgnore={handleRequestRemoveFromWishlist}

@@ -36,6 +36,7 @@ import {
   chunkIntoRows,
   computeLoadMoreScrollTop,
   filterHotDeals,
+  sortEndingSoon,
 } from "./utils";
 
 const HOT_DEALS_PAGE_LIMIT = 100;
@@ -46,6 +47,7 @@ export const HOT_DEALS_SORT_OPTIONS: { data: HotDealsSortMode; label: string }[]
   { data: "hot", label: "Sort: Hottest Deals" },
   { data: "popular", label: "Sort: Most Popular" },
   { data: "waitlisted", label: "Sort: Most Wishlisted" },
+  { data: "ending_soon", label: "Sort: Ending Soon (loaded)" },
 ];
 
 export interface HotDealsSummary {
@@ -68,6 +70,7 @@ interface HotDealsTabProps {
   cardsPerRow: number;
   refreshNonce: number;
   sortMode: HotDealsSortMode;
+  nowEpochSec: number;
   filters: WishlistFilters;
   includeFamilyGames: boolean;
   hasActiveFilters: boolean;
@@ -97,6 +100,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
   cardsPerRow,
   refreshNonce,
   sortMode,
+  nowEpochSec,
   filters,
   includeFamilyGames,
   hasActiveFilters,
@@ -148,11 +152,13 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
     [familyLibrary.copiesByAppId]
   );
 
+  // Expiry is not an ITAD feed. Sort the loaded Hottest Deals locally.
+  const feed = sortMode === "ending_soon" ? "hot" : sortMode;
   const requestKey = useMemo(
     () =>
       JSON.stringify([
         country,
-        sortMode,
+        feed,
         includeFamilyGames,
         settings.itadApiKey ? "key" : "nokey",
         [...settings.itadShops].sort((a, b) => a - b),
@@ -160,7 +166,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
       ]),
     [
       country,
-      sortMode,
+      feed,
       includeFamilyGames,
       settings.itadApiKey,
       settings.itadShops,
@@ -210,7 +216,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
           "get_hot_deals",
           country,
           excludedIds,
-          sortMode,
+          feed,
           opts.offset,
           HOT_DEALS_PAGE_LIMIT,
           opts.forceRefresh
@@ -286,7 +292,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
         }
       }
     },
-    [country, sortMode, wishlistAppIds, includeFamilyGames, familyAppIds, requestKey]
+    [country, feed, wishlistAppIds, includeFamilyGames, familyAppIds, requestKey]
   );
 
   useEffect(() => {
@@ -328,8 +334,11 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
   }, [items, wishlistIdSet, includeFamilyGames, familyLibrary.copiesByAppId]);
 
   const visibleDeals = useMemo(
-    () => filterHotDeals(unexcludedItems, filters),
-    [unexcludedItems, filters]
+    () => {
+      const matches = filterHotDeals(unexcludedItems, filters, nowEpochSec);
+      return sortMode === "ending_soon" ? sortEndingSoon(matches, nowEpochSec) : matches;
+    },
+    [unexcludedItems, filters, sortMode, nowEpochSec]
   );
 
   // Reset display pagination only when filters/sort/family toggle change after mount
@@ -843,6 +852,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
                   country={country}
                   hltbDisplay={hltbDisplay}
                   view={settings.cardView}
+                  nowEpochSec={nowEpochSec}
                   onOpenDetails={handleOpenCardDetails}
                   onAdd={handleQuickWishlistAction}
                   onRemoveOrIgnore={handleQuickIgnore}

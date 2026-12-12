@@ -4,6 +4,7 @@ import test from "node:test";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import ts from "typescript";
+import * as priceHistory from "../src/priceHistory.ts";
 import * as collections from "../src/collections.ts";
 import * as ui from "../src/uiStateCache.ts";
 import * as utils from "../src/utils.ts";
@@ -421,4 +422,51 @@ test("collection manager saves membership and restores a named selection after r
   assert.equal(collections.readOrganizer(key).groups.length, 0);
   assert.equal(collections.readOrganizer(key).presets[0].filters.collectionId, undefined);
   assert.equal(game.appId, 42);
+});
+
+test("price insights switches ranges and stores without repeating the history request", async (t) => {
+  const now = Math.floor(Date.now() / 1000);
+  const changes = [200, 10, 1].map((days, i) => ({
+    time: now - days * 86400, currency: "GBP", shopId: i === 2 ? 6 : 61,
+    shop: i === 2 ? "Shop" : "Steam", price: 1000 + i * 100, cut: 50,
+  }));
+  const calls = [];
+  const { PriceInsights } = load("PriceInsights.tsx", {
+    react: React, "./priceHistory": priceHistory, "./utils": utils,
+    "@decky/api": { call: async (...args) => { calls.push(args); return { changes }; } },
+  });
+  const root = createRoot({
+    nodeType: 1, tagName: "DIV", addEventListener() {}, ownerDocument: { addEventListener() {} },
+  });
+  t.after(() => act(async () => root.unmount()));
+  const game = { name: "Example", priceCents: 1200, discountPct: 50, country: "GB", itad: null };
+  let tree;
+  function Insights() {
+    tree = PriceInsights({ game, id: "game-id", country: "GB" });
+    return null;
+  }
+  function nodes(node) {
+    return React.isValidElement(node) ? [node, ...React.Children.toArray(node.props.children).flatMap(nodes)] : [];
+  }
+  const chart = () => nodes(tree).find(n => n.props.data?.points);
+  const click = label => act(async () => {
+    const control = nodes(tree).find(n => n.props.onClick && React.Children.toArray(n.props.children).includes(label));
+    assert.ok(control, label);
+    control.props.onClick();
+  });
+  await act(async () => root.render(React.createElement(Insights)));
+  assert.equal(chart().props.data.points.length, 3);
+  await click("3M");
+  assert.equal(chart().props.data.points.length, 2);
+  await click("Other stores");
+  assert.equal(chart().props.data.points[0].shopId, 6);
+  await click("Steam");
+  assert.equal(chart().props.data.points.length, 1);
+  await click("All");
+  assert.equal(chart().props.data.points.length, 2);
+  assert.deepEqual(calls, [["get_price_history", "game-id", "GB"]]);
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const markup = renderToStaticMarkup(chart());
+  assert.match(markup, /<svg/);
+  assert.match(markup, /£11.00/);
 });
