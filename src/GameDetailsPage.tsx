@@ -8,7 +8,7 @@ import { SiEa, SiEpicgames, SiGogdotcom, SiHumblebundle, SiItchdotio, SiUbisoft 
 import { ControllerSupportIcon, DeckCompatIcon, getControllerSupportLabel } from "./DeckCompatIcon";
 import { ActionMenu } from "./GameCard";
 import { GameOverview } from "./GameOverview";
-import { PriceInsights } from "./PriceInsights";
+import { HeaderPrice, PriceInsights, usePriceHistory } from "./PriceInsights";
 import { fetchHltb, fetchMetacritic } from "./metadata";
 import type { GameDealsResponse, HltbData, WishlistGame } from "./types";
 import { fetchAppFamilyCopyCount, openSteamStorePage, openWebUrl } from "./steamClient";
@@ -183,6 +183,9 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   const money = (price: number) => formatPrice(price, metrics.currency);
   const controller = getControllerSupportLabel(game.controllerSupport);
   const release = formatCalendarDate(game.releaseDate, game.releaseText);
+  const publisher = game.publishers?.join(", ") || game.developers?.join(", ");
+  const prices = { game: snapshot, listing: game, tab, best, now, id, country, configured: dealsResp?.itadConfigured, loading };
+  const history = usePriceHistory(prices);
   const close = () => onReturn(game.appId);
   const back = () => cinema ? setCinema(false) : close();
   const visit = (offer?: StoreOffer) => {
@@ -229,8 +232,6 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
       const selected = root.querySelector<HTMLElement>(".dwb-detail-tabs .is-selected");
       if (!selected) return;
       revealControl(root, selected);
-      const header = root.querySelector(".dwb-detail-info");
-      if (header) header.scrollTop = 0;
       focusGamepadElement(null, selected);
     });
     return () => window.cancelAnimationFrame(frame);
@@ -308,10 +309,12 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
         </Focusable>
         <div className="dwb-detail-layout">
           <div className="dwb-detail-info">
-            <img src={game.headerImage} alt="" className="dwb-dcc-ignore-modaloverlay" data-dcc-ignore="true" />
-            <div>
-              <div className="dwb-detail-name" title={game.name}>{game.name}</div>
-              <div className="dwb-byline" title={game.developers.join(", ")}>{[game.developers.join(", "), release].filter(Boolean).join(" · ")}</div>
+            <div className="dwb-detail-copy">
+              <div className="dwb-heading">
+                <div className="dwb-detail-name" title={game.name}>{game.name}</div>
+                {publisher && <span title={publisher}>{publisher}</span>}
+                {release && <span>{release}</span>}
+              </div>
               <div className="dwb-detail-badges">
                 <span><DeckCompatIcon category={game.deckCategory} size={17} />{deckInfo.label}</span>
                 {controller && <span><ControllerSupportIcon support={game.controllerSupport} />{controller}</span>}
@@ -323,6 +326,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
               </div>
               {familyCopies > 0 && <div className="dwb-in-family"><FaUsers /> Available in {familyName || "Steam Family"} · {familyCopies} {familyCopies === 1 ? "copy" : "copies"}</div>}
             </div>
+            <HeaderPrice {...prices} history={history} />
           </div>
           <div className="dwb-detail-pane">
             <Focusable className="dwb-detail-tabs" flow-children="row">
@@ -338,8 +342,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
             </Focusable>
 
             <Focusable className="dwb-details-content" flow-children="column">
-              <PriceInsights key={game.appId} tab={tab} best={best} listing={game} game={snapshot} now={now}
-                id={id} country={country} configured={dealsResp?.itadConfigured} loading={loading} />
+              <PriceInsights key={game.appId} {...prices} history={history} />
               {tab === "Overview" && <GameOverview key={"overview-" + game.appId} game={game} country={country}
                 hltb={hltb} cinema={cinema} toggleCinema={() => setCinema(v => !v)} autoplay={autoplay} sound={sound} toggleSound={toggleSound} />}
 

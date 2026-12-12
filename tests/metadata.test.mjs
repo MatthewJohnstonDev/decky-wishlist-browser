@@ -97,6 +97,7 @@ async function mount(t, { tab = "wishlist", ready = false, length = "any", stale
   modules["./metadata"] = load("metadata.ts", modules);
   modules["./HotDealsTab"] = load("HotDealsTab.tsx", modules);
   const { HotDealsTab } = modules["./HotDealsTab"];
+  modules["./PriceInsights"] = load("PriceInsights.tsx", { ...modules, "./priceHistory": priceHistory });
   modules["./GameDetailsPage"] = load("GameDetailsPage.tsx", modules);
   const { GameDetailsPage } = modules["./GameDetailsPage"];
   const { WishlistPage } = load("WishlistPage.tsx", modules);
@@ -438,7 +439,7 @@ test("price insights switches ranges and stores without repeating the history re
     shop: i === 2 ? "Shop" : "Steam", price: 1000 + i * 100, cut: 50,
   }));
   const calls = [];
-  const { PriceInsights } = load("PriceInsights.tsx", {
+  const { PriceInsights, usePriceHistory } = load("PriceInsights.tsx", {
     react: React, "./priceHistory": priceHistory, "./utils": utils,
     "@decky/ui": { Focusable: ({ children }) => children, DialogButton: "button" },
     "@decky/api": { call: async (...args) => { calls.push(args); return { changes }; } },
@@ -450,7 +451,8 @@ test("price insights switches ranges and stores without repeating the history re
   const game = { name: "Example", priceCents: 1200, discountPct: 50, country: "GB", itad: null };
   let tree;
   function Insights() {
-    tree = PriceInsights({ game, id: "game-id", country: "GB" });
+    const props = { game, id: "game-id", country: "GB" };
+    tree = PriceInsights({ ...props, history: usePriceHistory(props) });
     return null;
   }
   function nodes(node) {
@@ -538,7 +540,7 @@ test("Details follows the supplied order, keeps the tab and returns the last gam
   window.requestAnimationFrame = cb => cb();
   t.after(() => { window.requestAnimationFrame = previous; });
   let tree, returned;
-  const games = [view.games[2], view.games[0], view.games[1]];
+  const games = [view.games[2], view.games[0], { ...view.games[1], publishers: ["Publisher"], developers: ["Developer"], releaseText: "Coming soon" }];
   function Modal() {
     tree = view.GameDetailsPage({ game: games[1], games, country: "US", onReturn: id => { returned = id; } });
     return null;
@@ -562,7 +564,10 @@ test("Details follows the supplied order, keeps the tab and returns the last gam
   const layout = child(panel(), "dwb-detail-layout");
   const info = child(layout, "dwb-detail-info");
   const pane = child(layout, "dwb-detail-pane");
-  assert.ok(child(React.Children.toArray(info.props.children)[1], "dwb-detail-name"));
+  const heading = child(child(info, "dwb-detail-copy"), "dwb-heading");
+  assert.ok(child(heading, "dwb-detail-name"));
+  assert.deepEqual(React.Children.toArray(heading.props.children).map(n => n.props.children), ["Game 2", "Publisher", "Coming soon"]);
+  assert.equal(React.Children.toArray(info.props.children)[1].props.listing.appId, 2);
   assert.ok(child(pane, "dwb-detail-tabs"));
   const content = child(pane, "dwb-details-content");
   const insights = React.Children.toArray(content.props.children)[0].props;
@@ -813,8 +818,8 @@ test("history navigation follows wrapped controls and skips unavailable chart bu
   assert.equal(verticalTarget(panel, earlier, 1), controls.at(-1));
 });
 
-test("Overview uses the Steam list price and leaves settled ratings in History", async t => {
-  const { PriceInsights } = load("PriceInsights.tsx", {
+test("Details header shows only meaningful Steam discounts and leaves settled ratings in History", async t => {
+  const { PriceInsights, usePriceHistory, HeaderPrice } = load("PriceInsights.tsx", {
     react: React, "./utils": utils, "./priceHistory": priceHistory,
     "@decky/ui": { Focusable: ({ children }) => children, DialogButton: "button" },
   });
@@ -822,13 +827,22 @@ test("Overview uses the Steam list price and leaves settled ratings in History",
   const game = { country: "GB", priceCents: 1050, discountPct: 50,
     itad: { lowest: { priceCents: 1000, currency: "GBP" } } };
   const props = { game, listing: { country: "GB", originalPriceCents: 2500 }, id: null, country: "GB", best: { price: 1050, regular: 2100, cut: 50, shop: "Steam" } };
-  const render = tab => renderToStaticMarkup(React.createElement(PriceInsights, { ...props, tab }));
+  function Prices(input) {
+    const history = usePriceHistory(input);
+    const Component = input.tab === "Overview" ? HeaderPrice : PriceInsights;
+    return React.createElement(Component, { ...input, history });
+  }
+  const render = (tab, extra = {}) => renderToStaticMarkup(React.createElement(Prices, { ...props, tab, ...extra }));
   const overview = render("Overview");
-  assert.match(overview, /Current · Steam.*£10.50.*Best ever.*£10.00.*Steam regular.*£25.00/);
+  assert.match(overview, /£10.50.*<s[^>]*>£25.00.*All-time low.*£10.00/);
+  for (const originalPriceCents of [null, 1050, 900]) {
+    assert.doesNotMatch(render("Overview", { listing: { originalPriceCents } }), /<s\b/);
+  }
+  assert.doesNotMatch(render("Overview", { best: undefined }), /<s\b/);
   assert.doesNotMatch(overview, /Excellent|£21.00/);
   assert.match(render("Price History"), /Excellent/);
   for (const wait of [{loading:true}, {id:"pending"}]) {
-    const history = renderToStaticMarkup(React.createElement(PriceInsights, { ...props, ...wait, tab:"Price History" }));
+    const history = render("Price History", wait);
     assert.doesNotMatch(history, /Excellent/);
   }
   assert.doesNotMatch(overview, /Average sale|Price comparison/);

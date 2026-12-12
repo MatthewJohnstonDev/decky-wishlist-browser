@@ -110,10 +110,8 @@ interface Props {
   loading?: boolean;
 }
 
-export function PriceInsights({ game, listing = game, id, country, tab = "Price History", best,
+export function usePriceHistory({ game, id, country, tab = "Price History",
   now = Date.now() / 1000, configured, loading }: Props) {
-  const [months, setMonths] = useState(12);
-  const [scope, setScope] = useState<Scope>("Both");
   const [history, setHistory] = useState<{ id: string; country: string; result: Response }>();
   const historyId = configured === false ? null : id;
   const result = history && history.id === historyId && history.country === country ? history.result : undefined;
@@ -133,38 +131,52 @@ export function PriceInsights({ game, listing = game, id, country, tab = "Price 
   }, [historyId, country]);
 
   const deal = computeDealMetrics(game, now);
-  const { bestPriceCents: price, steamCents } = deal;
   const currency = deal.currency?.length === 3 ? deal.currency : result?.changes?.[0]?.currency || deal.currency;
   const money = (value: number) => formatPrice(value, currency);
-  const start = rangeStart(now, months);
-  const data = useMemo(() => historyStats(result?.changes ?? [], currency, scope, start, now),
-    [result, scope, currency, start, now]);
   const all = useMemo(() => historyStats(result?.changes ?? [], currency, "Both", 0, now),
     [result, currency, now]);
   const recorded = game.itad?.lowest;
-  const known = recorded?.currency === currency ? recorded.priceCents : null;
+  const known = recorded && recorded.currency === currency ? recorded.priceCents : null;
   const low = known == null ? all.low?.price : Math.min(known, all.low?.price ?? Infinity);
   const overviewDate = recorded?.timestamp && recorded.currency === currency && known === low
     ? Date.parse(recorded.timestamp) / 1000 : NaN;
   const last = Math.max(all.low && all.low.price === low ? all.low.time : 0,
     Number.isFinite(overviewDate) ? overviewDate : 0);
   const pending = loading || (historyId && !result);
-  const rating = pending ? null : rateDeal(price, low, all.average);
+  return { result, deal, currency, money, all, low, last, pending, now };
+}
+
+type PriceProps = Props & { history: ReturnType<typeof usePriceHistory> };
+
+export function HeaderPrice({ game, listing = game, best, loading, history }: PriceProps) {
+  const { money, low, pending } = history;
   const regular = listing.originalPriceCents ?? (listing.discountPct === 0 ? listing.priceCents : null);
+  return (
+    <div className="dwb-header-price">
+      <div>
+        <strong title={best?.shop}>{loading ? "…" : best ? money(best.price) : game.isComingSoon ? "Price TBA" : "—"}</strong>
+        {!loading && best && regular != null && regular > best.price &&
+          <s title="Regular Steam price">{formatPrice(regular, listing.country, listing.formattedOriginalPrice)}</s>}
+      </div>
+      <span>All-time low <b>{pending ? "…" : low == null ? "—" : money(low)}</b></span>
+    </div>
+  );
+}
+
+export function PriceInsights({ game, id, country, tab = "Price History", best, configured, loading, history }: PriceProps) {
+  const [months, setMonths] = useState(12);
+  const [scope, setScope] = useState<Scope>("Both");
+  const { result, deal, currency, money, all, low, last, pending, now } = history;
+  const { bestPriceCents: price, steamCents } = deal;
+  const start = rangeStart(now, months);
+  const data = useMemo(() => historyStats(result?.changes ?? [], currency, scope, start, now),
+    [result, scope, currency, start, now]);
+  if (tab !== "Price History") return null;
+  const rating = pending ? null : rateDeal(price, low, all.average);
   const difference = price != null && low != null ? price - low : null;
   const position = price == null ? null : rangePosition(low, price, best?.regular ?? null);
   const unavailable = configured === false ? "Add an IsThereAnyDeal key in Decky settings for price history."
     : !id && !loading ? "No IsThereAnyDeal match for this title." : result?.error;
-  if (tab === "All Deals") return null;
-  if (tab === "Overview") return (
-    <div className="dwb-deal-strip">
-      <div><span title={best?.shop}>Current{best && " · " + best.shop}</span>
-        <strong>{loading ? "…" : best ? money(best.price) : "—"}</strong></div>
-      <div><span>Best ever</span><strong>{pending ? "…" : low == null ? "—" : money(low)}</strong></div>
-      <div><span>Steam regular</span>
-        <strong>{formatPrice(regular, listing.country, listing.formattedOriginalPrice) || "—"}</strong></div>
-    </div>
-  );
   const comparison = (
     <div className="dwb-comparison">
       <section>
