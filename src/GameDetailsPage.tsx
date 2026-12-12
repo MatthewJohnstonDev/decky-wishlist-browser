@@ -202,7 +202,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
       const content = root.querySelector(".dwb-details-content");
       root.scrollTop = 0;
       if (content) content.scrollTop = 0;
-      const header = root.querySelector("header");
+      const header = root.querySelector(".dwb-detail-info");
       if (header) header.scrollTop = 0;
       focusGamepadElement(null, root.querySelector<HTMLElement>(".dwb-detail-tabs .is-selected"));
     });
@@ -255,91 +255,95 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
           <span>{index + 1} of {sequence.length}</span>
           <DialogButton disabled={index === sequence.length - 1} onClick={() => move(1)}>Next RT <FaChevronRight /></DialogButton>
         </Focusable>
-        <header>
-          <img src={game.headerImage} alt="" className="dwb-dcc-ignore-modaloverlay" data-dcc-ignore="true" />
-          <div>
-            <div className="dwb-detail-name" title={game.name}>{game.name}</div>
-            <div className="dwb-byline" title={game.developers.join(", ")}>{[game.developers.join(", "), release].filter(Boolean).join(" · ")}</div>
-            <div className="dwb-detail-badges">
-              <span><DeckCompatIcon category={game.deckCategory} size={17} />{deckInfo.label}</span>
-              {controller && <span><ControllerSupportIcon support={game.controllerSupport} />{controller}</span>}
-              {game.reviewPercent != null && <span style={{ color: getReviewColor(game.reviewPercent) }}>
-                {game.reviewPercent}% positive ({formatReviewCount(game.reviewCount)})
-              </span>}
-              {mcScore != null && <span style={{ color: getMetacriticColor(mcScore) }}>Metacritic {mcScore}</span>}
-              {game.isEarlyAccess && <span>Early Access</span>}
+        <div className="dwb-detail-layout">
+          <div className="dwb-detail-info">
+            <img src={game.headerImage} alt="" className="dwb-dcc-ignore-modaloverlay" data-dcc-ignore="true" />
+            <div>
+              <div className="dwb-detail-name" title={game.name}>{game.name}</div>
+              <div className="dwb-byline" title={game.developers.join(", ")}>{[game.developers.join(", "), release].filter(Boolean).join(" · ")}</div>
+              <div className="dwb-detail-badges">
+                <span><DeckCompatIcon category={game.deckCategory} size={17} />{deckInfo.label}</span>
+                {controller && <span><ControllerSupportIcon support={game.controllerSupport} />{controller}</span>}
+                {game.reviewPercent != null && <span style={{ color: getReviewColor(game.reviewPercent) }}>
+                  {game.reviewPercent}% positive ({formatReviewCount(game.reviewCount)})
+                </span>}
+                {mcScore != null && <span style={{ color: getMetacriticColor(mcScore) }}>Metacritic {mcScore}</span>}
+                {game.isEarlyAccess && <span>Early Access</span>}
+              </div>
+              {familyCopies > 0 && <div className="dwb-in-family"><FaUsers /> Available in {familyName || "Steam Family"} · {familyCopies} {familyCopies === 1 ? "copy" : "copies"}</div>}
             </div>
-            {familyCopies > 0 && <div className="dwb-in-family"><FaUsers /> Available in {familyName || "Steam Family"} · {familyCopies} {familyCopies === 1 ? "copy" : "copies"}</div>}
           </div>
-        </header>
-        <Focusable className="dwb-detail-tabs" flow-children="row">
-          <span>LB</span>
-          {tabs.map((label, i) => (
-            <Focusable key={label} preferredFocus={i === tabIndex} focusClassName="dwb-highlight"
-              className={i === tabIndex ? "is-selected" : ""}
-              onActivate={() => selectTab(i)} onClick={() => selectTab(i)}>
-              {label}{i === 1 && !loading && ` (${rows.length})`}
-            </Focusable>
-          ))}
-          <span>RB</span>
-        </Focusable>
-
-        <Focusable className="dwb-details-content" flow-children="column">
-          <PriceInsights key={game.appId} tab={tab} best={best} game={snapshot} now={now}
-            id={id} country={country} configured={dealsResp?.itadConfigured} loading={loading} />
-          {tab === "Overview" && <>
-            {!game.isComingSoon && <div className="dwb-hltb">
-              <div className="dwb-kicker">HowLongToBeat</div>
-              {[["Main story", hltb?.mainHours], ["Main + extras", hltb?.mainExtraHours],
-                ["Completionist", hltb?.completionistHours]].map(([label, hours]) => (
-                <div key={String(label)}>{label}<strong>{formatHltbHours(Number(hours)) || "—"}</strong></div>
+          <div className="dwb-detail-pane">
+            <Focusable className="dwb-detail-tabs" flow-children="row">
+              <span>LB</span>
+              {tabs.map((label, i) => (
+                <Focusable key={label} preferredFocus={i === tabIndex} focusClassName="dwb-highlight"
+                  className={i === tabIndex ? "is-selected" : ""}
+                  onActivate={() => selectTab(i)} onClick={() => selectTab(i)}>
+                  {label}{i === 1 && !loading && ` (${rows.length})`}
+                </Focusable>
               ))}
-            </div>}
-            {game.shortDescription && <Focusable focusClassName="dwb-highlight" className="dwb-about"
-              onActivate={() => setExpanded(v => !v)} onClick={() => setExpanded(v => !v)}
-              onOKActionDescription={expanded ? "Collapse" : "Read more"}>
-              <span className={expanded ? "" : "clamped"}>{game.shortDescription}</span>
-              <b>{expanded ? "Less" : "More"}</b>
-            </Focusable>}
-          </>}
-          {tab === "All Deals" && <>
-            <div className="dwb-deal-sort">
-              <span>{loading ? "Checking offers…" : dealsResp?.itadError ||
-                (dealsResp?.itadConfigured === false ? "Add an ITAD key for other retailers." :
-                  !dealsResp ? "Couldn’t refresh offers. Showing available prices." : "Prices include applicable vouchers.")}</span>
-              <DialogButton onClick={() => setSort((sort + 1) % sorts.length)}>↻ {sorts[sort]}</DialogButton>
-            </div>
-            <div className="dwb-retail-row dwb-kicker">
-              <span>Store</span><span>Platform</span><span>Discount</span><span>Price</span><span>Ends in</span>
-            </div>
-            {offers.length === 0 && !loading && <p>No matching offers available.</p>}
-            {offers.map((offer, i) => (
-              <Focusable key={offer.shop + i} flow-children="row" className="dwb-retail-row"
-                focusClassName="dwb-highlight" onActivate={() => visit(offer)} onClick={() => visit(offer)}
-                onOKActionDescription={offer.steam || offer.url ? "Open store" : undefined}
-                onSecondaryActionDescription={offer.voucher ? "Copy voucher" : undefined}
-                onSecondaryButton={offer.voucher ? () => void copyVoucher(offer.voucher!) : undefined}>
-                <span className="dwb-store"><ShopIcon shop={offer.shop} /><span title={offer.shop}>{offer.shop}</span>
-                  {offer === best && <b className="dwb-cheapest">Best</b>}
-                  {!offer.steam && !offer.url && <small>No link</small>}
-                </span>
-                <span className="dwb-platform">{offer.platform}{offer.voucher && <small>Code · {offer.voucher}</small>}</span>
-                <span>{offer.cut ? "−" + offer.cut + "%" : "—"}</span>
-                <span><b>{money(offer.price)}</b>
-                  {metrics.steamCents != null && offer.price < metrics.steamCents &&
-                    <small>Save {money(metrics.steamCents - offer.price)}</small>}
-                </span>
-                <span className="dwb-ends">{countdown(offer.expiry, now).replace("Ends in ", "") || "—"}</span>
-              </Focusable>
-            ))}
-          </>}
-        </Focusable>
-        <Focusable flow-children="row" className="dwb-detail-actions">
-          {best && !best.steam && best.url &&
-            <DialogButtonPrimary onClick={() => visit(best)}>Open {best.shop}</DialogButtonPrimary>}
-          <SteamButton onClick={() => visit()}>Steam Store</SteamButton>
-          <DialogButton onClick={actions}>Game actions</DialogButton>
-        </Focusable>
+              <span>RB</span>
+            </Focusable>
+
+            <Focusable className="dwb-details-content" flow-children="column">
+              <PriceInsights key={game.appId} tab={tab} best={best} game={snapshot} now={now}
+                id={id} country={country} configured={dealsResp?.itadConfigured} loading={loading} />
+              {tab === "Overview" && <>
+                {!game.isComingSoon && <div className="dwb-hltb">
+                  <div className="dwb-kicker">HowLongToBeat</div>
+                  {[["Main story", hltb?.mainHours], ["Main + extras", hltb?.mainExtraHours],
+                    ["Completionist", hltb?.completionistHours]].map(([label, hours]) => (
+                    <div key={String(label)}>{label}<strong>{formatHltbHours(Number(hours)) || "—"}</strong></div>
+                  ))}
+                </div>}
+                {game.shortDescription && <Focusable focusClassName="dwb-highlight" className="dwb-about"
+                  onActivate={() => setExpanded(v => !v)} onClick={() => setExpanded(v => !v)}
+                  onOKActionDescription={expanded ? "Collapse" : "Read more"}>
+                  <span className={expanded ? "" : "clamped"}>{game.shortDescription}</span>
+                  <b>{expanded ? "Less" : "More"}</b>
+                </Focusable>}
+              </>}
+              {tab === "All Deals" && <>
+                <div className="dwb-deal-sort">
+                  <span>{loading ? "Checking offers…" : dealsResp?.itadError ||
+                    (dealsResp?.itadConfigured === false ? "Add an ITAD key for other retailers." :
+                      !dealsResp ? "Couldn’t refresh offers. Showing available prices." : "Prices include applicable vouchers.")}</span>
+                  <DialogButton onClick={() => setSort((sort + 1) % sorts.length)}>↻ {sorts[sort]}</DialogButton>
+                </div>
+                <div className="dwb-retail-row dwb-kicker">
+                  <span>Store</span><span>Platform</span><span>Discount</span><span>Price</span><span>Ends in</span>
+                </div>
+                {offers.length === 0 && !loading && <p>No matching offers available.</p>}
+                {offers.map((offer, i) => (
+                  <Focusable key={offer.shop + i} flow-children="row" className="dwb-retail-row"
+                    focusClassName="dwb-highlight" onActivate={() => visit(offer)} onClick={() => visit(offer)}
+                    onOKActionDescription={offer.steam || offer.url ? "Open store" : undefined}
+                    onSecondaryActionDescription={offer.voucher ? "Copy voucher" : undefined}
+                    onSecondaryButton={offer.voucher ? () => void copyVoucher(offer.voucher!) : undefined}>
+                    <span className="dwb-store"><ShopIcon shop={offer.shop} /><span title={offer.shop}>{offer.shop}</span>
+                      {offer === best && <b className="dwb-cheapest">Best</b>}
+                      {!offer.steam && !offer.url && <small>No link</small>}
+                    </span>
+                    <span className="dwb-platform">{offer.platform}{offer.voucher && <small>Code · {offer.voucher}</small>}</span>
+                    <span>{offer.cut ? "−" + offer.cut + "%" : "—"}</span>
+                    <span><b>{money(offer.price)}</b>
+                      {metrics.steamCents != null && offer.price < metrics.steamCents &&
+                        <small>Save {money(metrics.steamCents - offer.price)}</small>}
+                    </span>
+                    <span className="dwb-ends">{countdown(offer.expiry, now).replace("Ends in ", "") || "—"}</span>
+                  </Focusable>
+                ))}
+              </>}
+            </Focusable>
+            <Focusable flow-children="row" className="dwb-detail-actions">
+              {best && !best.steam && best.url &&
+                <DialogButtonPrimary onClick={() => visit(best)}>Open {best.shop}</DialogButtonPrimary>}
+              <SteamButton onClick={() => visit()}>Steam Store</SteamButton>
+              <DialogButton onClick={actions}>Game actions</DialogButton>
+            </Focusable>
+          </div>
+        </div>
       </Focusable>
     </main>
   );

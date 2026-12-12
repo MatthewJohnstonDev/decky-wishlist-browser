@@ -501,7 +501,13 @@ test("Details follows the supplied order, keeps the tab and returns the last gam
   await press(8);
   await press(8);
   await act(async () => requests()[0].resolve({ itadConfigured: true, deals: [], itadId: "old" }));
-  const content = React.Children.toArray(panel().props.children).find(c => c.props.className === "dwb-details-content");
+  const child = (parent, name) => React.Children.toArray(parent.props.children).find(c => c.props.className === name);
+  const layout = child(panel(), "dwb-detail-layout");
+  const info = child(layout, "dwb-detail-info");
+  const pane = child(layout, "dwb-detail-pane");
+  assert.ok(child(React.Children.toArray(info.props.children)[1], "dwb-detail-name"));
+  assert.ok(child(pane, "dwb-detail-tabs"));
+  const content = child(pane, "dwb-details-content");
   const insights = React.Children.toArray(content.props.children)[0].props;
   assert.equal(insights.tab, "All Deals");
   assert.equal(insights.game.appId, 2);
