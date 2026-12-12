@@ -57,7 +57,7 @@ export function ViewModal({ initial, onSave, closeModal }: Props) {
   const row = { display: "flex", gap: 8, marginBottom: 8 };
   return (
     <ModalRoot closeModal={closeModal} onCancel={closeModal}>
-      <DialogHeader>Browser view</DialogHeader>
+      <DialogHeader>Display settings</DialogHeader>
       <DialogBody>
         <Focusable flow-children="row" style={row}>
           {choice("Grid", layout === "grid", () => setLayout("grid"), <FaThLarge />)}

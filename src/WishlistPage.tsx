@@ -1152,7 +1152,7 @@ export const WishlistPage: React.FC = () => {
       <PageStyles />
       <Focusable
         ref={scrollContainerRef}
-        onOptionsActionDescription="View"
+        onOptionsActionDescription={<span className="dwb-display-hint">Display settings</span>}
         onOptionsButton={openView}
         onButtonDown={(event) => {
           const { button, is_repeat } = event.detail;
@@ -1275,7 +1275,7 @@ export const WishlistPage: React.FC = () => {
 
         <Focusable flow-children="row" style={{ display: "flex", flexShrink: 0, gap: 8 }}>
           <DialogButton onClick={openView} style={{ width: "auto", minWidth: 90, padding: "8px 14px" }}>
-            <FaSlidersH size={12} /> View
+            <FaSlidersH size={12} /> Display settings
           </DialogButton>
           <DialogButton
             onClick={() => {

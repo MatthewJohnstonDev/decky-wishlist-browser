@@ -134,11 +134,11 @@ async function mount(t, { tab = "wishlist", ready = false, length = "any", stale
   };
 }
 
-test("Y opens View from the browser and bumper hints flank the three tabs", async (t) => {
+test("Y opens Display settings from the browser and bumper hints flank the three tabs", async (t) => {
   const { page } = await mount(t, { ready: true });
   const children = (node) => React.Children.toArray(node.props.children).filter(React.isValidElement);
   const browser = children(page).find(node => node.props.onOptionsButton);
-  assert.equal(browser.props.onOptionsActionDescription, "View");
+  assert.equal(browser.props.onOptionsActionDescription.props.children, "Display settings");
   assert.equal(browser.props.onOptionsButton().type.name, "ViewModal");
   const bar = children(browser).find(node => node.props.className === "dwb-tab-bar");
   const tabs = children(children(bar)[0]);
@@ -254,6 +254,35 @@ test("modal joins pending lookups and receives metadata before store prices", as
   await act(async () => price.resolve({ deals: [], itadConfigured: true }));
 });
 
+test("Menu and Y stay together in native footer rows and reset on blur", () => {
+  for (const direction of ["row", "row-reverse"]) {
+    const actions = { style: { order: "" } };
+    const display = { style: { order: "" }, querySelector: () => ({}) };
+    actions.parentElement = {
+      children: [display, actions],
+      ownerDocument: { defaultView: { getComputedStyle: () => ({
+        display: "flex", flexDirection: direction, direction: "ltr",
+      }) } },
+    };
+    let cleanup;
+    const modules = {
+      react: { ...React, useCallback: fn => fn, useRef: () => ({ current: actions }),
+        useLayoutEffect: fn => { cleanup = fn(); } },
+      "./utils": utils,
+      "@decky/ui": { Focusable: "div" },
+    };
+    const { GameCard } = load("GameCard.tsx", modules);
+    const hint = GameCard.type({ game: { name: "Game", priceCents: null, discountPct: 0 },
+      view: { layout: "grid", fields: [] } }).props.onMenuActionDescription;
+    assert.equal(hint.type().props.children, "Game actions");
+    assert.deepEqual([actions.style.order, display.style.order],
+      direction === "row" ? ["-2", "-1"] : ["2", "1"]);
+    cleanup();
+    assert.equal(actions.style.order, "");
+    assert.equal(display.style.order, "");
+  }
+});
+
 test("shared cards render the selected fields, preserve calendar dates and keep Steam Store in the menu without an X shortcut", async () => {
   const { renderToStaticMarkup } = await import("react-dom/server");
   let controls, modal;
@@ -290,7 +319,7 @@ test("shared cards render the selected fields, preserve calendar dates and keep 
   assert.match(standard, /93%/);
   assert.equal(controls.onSecondaryButton, undefined);
   assert.equal(controls.onSecondaryActionDescription, undefined);
-  assert.equal(controls.onMenuActionDescription, "Game actions");
+  assert.ok(React.isValidElement(controls.onMenuActionDescription));
   controls.onMenuButton();
   modal.props.actions.find(([label]) => label === "Open Steam Store")[1]();
   assert.ok(modal.props.actions.some(([label]) => label.startsWith("Remove")));
@@ -313,7 +342,7 @@ test("shared cards render the selected fields, preserve calendar dates and keep 
   assert.doesNotMatch(custom, /93%/);
   assert.equal(controls.onSecondaryButton, undefined);
   assert.equal(controls.onSecondaryActionDescription, undefined);
-  assert.equal(controls.onMenuActionDescription, "Game actions");
+  assert.ok(React.isValidElement(controls.onMenuActionDescription));
   controls.onMenuButton();
   modal.props.actions.find(([label]) => label === "Open Steam Store")[1]();
   assert.deepEqual(calls, ["store", "store"]);

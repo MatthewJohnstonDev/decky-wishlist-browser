@@ -1,4 +1,4 @@
-import React, { useCallback } from "react";
+import React, { useCallback, useLayoutEffect, useRef } from "react";
 import { DialogBody, DialogButton, DialogHeader, Focusable, ModalRoot, showModal } from "@decky/ui";
 import { FaClock, FaSteam, FaUsers } from "react-icons/fa";
 import { DeckCompatBadge } from "./DeckCompatIcon";
@@ -34,6 +34,37 @@ export interface GameCardProps {
   onFocusCard?: (appId: number) => void;
   registerCardElement?: (appId: number, el: HTMLDivElement | null) => void;
   registerCardNav?: (appId: number, handle: any) => void;
+}
+
+// Steam renders each label inside a native button glyph/label pair. Move the
+// whole pair, accounting for footers that lay out their children in reverse.
+function GameActionsHint() {
+  const label = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    let menu: HTMLElement | null = label.current;
+    while (menu?.parentElement) {
+      const row: HTMLElement = menu.parentElement;
+      const display = Array.from(row.children).find((child): child is HTMLElement =>
+        child !== menu && child.querySelector(".dwb-display-hint") !== null
+      );
+      if (display) {
+        const style = row.ownerDocument.defaultView?.getComputedStyle(row);
+        if (!style?.display.includes("flex") || !style.flexDirection.startsWith("row")) return;
+        const reversed = (style.flexDirection === "row-reverse") !== (style.direction === "rtl");
+        const actions = menu;
+        const oldActions = actions.style.order;
+        const oldDisplay = display.style.order;
+        actions.style.order = reversed ? "2" : "-2";
+        display.style.order = reversed ? "1" : "-1";
+        return () => {
+          actions.style.order = oldActions;
+          display.style.order = oldDisplay;
+        };
+      }
+      menu = row;
+    }
+  }, []);
+  return <span ref={label}>Game actions</span>;
 }
 
 interface ActionMenuProps {
@@ -128,7 +159,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
         focusClassName="dwb-focused"
         onGamepadFocus={() => onFocusCard?.(appId)}
         onOKActionDescription="Deals & Details"
-        onMenuActionDescription="Game actions"
+        onMenuActionDescription={<GameActionsHint />}
         onMenuButton={openActions}
         onActivate={handleActivate}
         onClick={handleActivate}
