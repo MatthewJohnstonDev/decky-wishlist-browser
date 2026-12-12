@@ -354,6 +354,37 @@ class Plugin:
     # Public RPCs
     # ------------------------------------------------------------------
 
+    async def get_alert_prices(
+        self, app_ids: List[int], country: str = "US", steam_only: bool = False
+    ) -> Dict[str, Any]:
+        """Check only watched games, sharing the browser's caches and store filters."""
+        ids = list(dict.fromkeys(i for i in app_ids if type(i) is int and 0 < i <= 4294967295))
+        if not ids or len(ids) > 50:
+            raise ValueError("Expected 1 to 50 app IDs")
+        settings = await self.get_settings()
+        region = normalize_country(settings["country"], fallback=country or "US")
+        key = settings["itadApiKey"]
+        store = asyncio.to_thread(self._resolve_store_for_ids_sync, ids, region, False)
+        offers, error = {}, None
+        if key and not steam_only:
+            stores, (_, offers, error) = await asyncio.gather(
+                store, asyncio.to_thread(
+                    self._resolve_itad_for_ids_sync, ids, region, key, False,
+                    settings["itadShops"], settings["itadDrmFilter"],
+                ),
+            )
+        else:
+            stores = await store
+        fields = ("priceCents", "originalPriceCents", "discountPct", "discountEndDate", "isFree")
+        items = []
+        for aid in ids:
+            listing = stores.get(aid) or build_fallback_store_item(aid, region)
+            items.append({
+                **{field: listing.get(field) for field in fields},
+                "appId": aid, "country": region, "itad": offers.get(aid),
+            })
+        return {"items": items, "itadError": bool(error), "itadConfigured": bool(key)}
+
     async def get_wishlist(
         self,
         steam_id: str = "",

@@ -1,3 +1,4 @@
+import * as alerts from "../src/alerts.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -324,6 +325,7 @@ test("shared cards render the selected fields, preserve calendar dates and keep 
   assert.equal(controls.onSecondaryActionDescription, undefined);
   assert.ok(React.isValidElement(controls.onMenuActionDescription));
   controls.onMenuButton();
+  assert.ok(modal.props.actions.some(([label]) => label.startsWith("Price alert")));
   modal.props.actions.find(([label]) => label === "Open Steam Store")[1]();
   assert.ok(modal.props.actions.some(([label]) => label.startsWith("Remove")));
   const longShop = "A very long third-party retailer name";
@@ -504,4 +506,117 @@ test("Details follows the supplied order, keeps the tab and returns the last gam
   assert.notEqual(insights.id, "old");
   tree.props.onCancel();
   assert.equal(returned, 2);
+});
+
+const watch = { appId: 42, name: "Game", mode: "price", target: 500, currency: "GBP", steamOnly: false };
+
+test("price alerts validate decimal prices and discounts, including free offers", () => {
+  assert.equal(alerts.parseTarget("price", " 4,99 "), 499);
+  assert.equal(alerts.parseTarget("price", "0"), 0);
+  for (const input of ["", "1.111", "-1", "1e3", "£10"]) assert.equal(alerts.parseTarget("price", input), null);
+  for (const input of ["0", "101", "50.5"]) assert.equal(alerts.parseTarget("discount", input), null);
+  assert.equal(alerts.parseTarget("discount", "75"), 75);
+  assert.throws(() => alerts.readAlerts('[{"appId":42}]'));
+});
+
+test("historical low and discount alerts reject expired, missing and cross-currency observations", () => {
+  const offer = { price: 500, currency: "GBP", expiry: 101, shop: "Steam", low: 500, discount: 65 };
+  const low = { ...watch, mode: "low" };
+  assert.equal(alerts.observe(low, offer, 100).notify, true);
+  assert.equal(alerts.observe({ ...watch, mode: "discount", target: 65 }, offer, 100).notify, true);
+  for (const patch of [{ price: null }, { expiry: 100 }, { low: null }, { currency: "USD" }, { price: 501 }]) {
+    assert.equal(alerts.observe(low, { ...offer, ...patch }, 100).notify, false);
+  }
+  assert.equal(alerts.observe({ ...watch, paused: true }, offer, 100).notify, false);
+  assert.equal(alerts.observe({ ...watch, matched: true }, { ...offer, incomplete: true, price: 700 }, 100).next.matched, true);
+});
+
+test("alert checks survive reloads, rearm after a sale, and isolate accounts and pending deletes", async t => {
+  const storage = new Map();
+  const previous = window.localStorage;
+  window.localStorage = { getItem: k => storage.get(k) ?? null, setItem: (k,v) => storage.set(k,v) };
+  t.after(() => { window.localStorage = previous; });
+  let account = "A", price = 500, delay;
+  const messages = [];
+  const modules = {
+    "./alerts": alerts, "./utils": utils,
+    "./steamClient": { detectCurrentSteamId: () => account, detectCountryCode: async () => "GB" },
+    "@decky/api": {
+      toaster: { toast: msg => messages.push(msg) },
+      call: async (method, ids, region, steamOnly) => {
+        assert.equal(method, "get_alert_prices");
+        assert.deepEqual(ids, [42]);
+        assert.equal(region, "GB");
+        assert.equal(steamOnly, false);
+        if (delay) await delay.promise;
+        return { items: [{ appId: 42, country: "GB", priceCents: price, discountPct: 50 }] };
+      },
+    },
+  };
+  const service = load("alertService.ts", modules);
+  service.updateAlert(account, 42, watch);
+  await service.checkAlerts(account);
+  assert.equal(messages.length, 1);
+  const restarted = load("alertService.ts", modules);
+  await restarted.checkAlerts(account);
+  assert.equal(messages.length, 1);
+  price = 800;
+  await restarted.checkAlerts(account);
+  price = 499;
+  await restarted.checkAlerts(account);
+  assert.equal(messages.length, 2);
+  account = "B";
+  assert.deepEqual(restarted.loadAlerts(account), []);
+  assert.throws(() => restarted.loadAlerts("A"));
+  account = "A";
+  delay = Promise.withResolvers();
+  const pending = restarted.checkAlerts(account);
+  await new Promise(resolve => setImmediate(resolve));
+  restarted.updateAlert(account, 42);
+  delay.resolve();
+  await pending;
+  assert.deepEqual(restarted.loadAlerts(account), []);
+});
+
+test("price alert editor saves a controller preset, pauses and confirms removal from Quick Access", async t => {
+  const view = await mount(t, { ready: true, count: 1 });
+  const game = { ...view.games[0], country: "GB", priceCents: 2000 };
+  let tree, data = [], refresh;
+  const { PriceAlertsModal } = load("PriceAlertsModal.tsx", {
+    react: React, "./alerts": alerts, "./utils": utils,
+    "./steamClient": { detectCurrentSteamId: () => "A" },
+    "@decky/api": { toaster: { toast() {} } },
+    "./alertService": {
+      loadAlerts: () => data,
+      subscribeAlerts(fn) { refresh = fn; return () => {}; },
+      updateAlert(account, id, next) { data = next ? [next] : []; refresh(); },
+      checkAlerts: async () => {},
+    },
+  });
+  function Panel({ game }) {
+    tree = PriceAlertsModal({ game });
+    return null;
+  }
+  const nodes = n => React.isValidElement(n) ? [n, ...React.Children.toArray(n.props.children).flatMap(nodes)] : [];
+  const label = n => React.isValidElement(n) ? React.Children.toArray(n.props.children).map(label).join("") : String(n);
+  const click = prefix => act(async () => {
+    const button = nodes(tree).find(n => n.props.onClick && label(n).startsWith(prefix));
+    assert.ok(button && !button.props.disabled, prefix);
+    button.props.onClick();
+  });
+  await view.render(React.createElement(Panel, { game }));
+  await click("25% lower");
+  await click("Best price across");
+  await click("Save alert");
+  assert.equal(data[0].target, 1500);
+  assert.equal(data[0].steamOnly, true);
+  await view.render(React.createElement(Panel, { key: "manager" }));
+  await click(game.name);
+  await click("Pause alert");
+  assert.equal(data[0].paused, true);
+  await click(game.name);
+  await click("Remove alert…");
+  assert.equal(data.length, 1);
+  await click("Remove alert");
+  assert.equal(data.length, 0);
 });

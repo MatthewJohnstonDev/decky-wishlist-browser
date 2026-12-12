@@ -1,3 +1,4 @@
+import { PriceAlertsModal } from "./PriceAlertsModal";
 import React, { useCallback, useLayoutEffect, useRef } from "react";
 import { DialogBody, DialogButton, DialogHeader, Focusable, ModalRoot, showModal } from "@decky/ui";
 import { FaClock, FaSteam, FaUsers } from "react-icons/fa";
@@ -133,6 +134,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
       const actions: ActionMenuProps["actions"] = [];
       if (onAdd) actions.push(["Add to Wishlist", () => onAdd(game)]);
       actions.push(["Deals & Details", handleActivate], ["Open Steam Store", () => onOpenStore(game)]);
+      actions.push(["Price alert…", () => showModal(<PriceAlertsModal game={game} />)]);
       if (onCollections) actions.push(["Manage collections…", () => onCollections(game)]);
       if (onRemoveOrIgnore) {
         actions.push([onAdd ? "Ignore…" : "Remove from Wishlist…", () => onRemoveOrIgnore(game)]);

@@ -1,3 +1,4 @@
+import { PriceAlertsModal } from "./PriceAlertsModal";
 import React, { useEffect, useRef, useState } from "react";
 import { call, toaster } from "@decky/api";
 import { DialogButton, DialogButtonPrimary, Focusable, GamepadButton, ModalRoot, showModal } from "@decky/ui";
@@ -177,6 +178,7 @@ export const GameDetailModal: React.FC<GameDetailModalProps> = ({
     const list: [string, () => void][] = [];
     const leave = (run: () => void) => () => { closeModal?.(); run(); };
     if (onAdd) list.push(["Add to Wishlist", leave(() => onAdd(game))]);
+    list.push(["Price alert…", () => showModal(<PriceAlertsModal game={snapshot} />)]);
     if (onCollections) list.push(["Manage collections…", leave(() => onCollections(game))]);
     list.push(["Open IsThereAnyDeal", () => { close(); openWebUrl(itadUrl); }]);
     if (mcUrl) list.push(["Open Metacritic", () => { close(); openWebUrl(mcUrl); }]);

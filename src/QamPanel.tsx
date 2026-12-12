@@ -1,3 +1,4 @@
+import { PriceAlertsModal } from "./PriceAlertsModal";
 import React, { useEffect, useState } from "react";
 import { call, openFilePicker, toaster } from "@decky/api";
 import {
@@ -836,6 +837,12 @@ export const QamPanel: React.FC = () => {
         <PanelSectionRow>
           <ButtonItem layout="below" onClick={handleOpenWishlist}>
             Open Wishlist Browser
+          </ButtonItem>
+        </PanelSectionRow>
+
+        <PanelSectionRow>
+          <ButtonItem layout="below" onClick={() => showModal(<PriceAlertsModal />)}>
+            Price alerts
           </ButtonItem>
         </PanelSectionRow>
 

@@ -1,3 +1,4 @@
+import type { Quote } from "./alerts";
 import type {
   CalendarSection,
   DealMetrics,
@@ -146,7 +147,7 @@ export function formatHltbPill(
   return formatted ? `${prefix}${formatted}` : null;
 }
 
-const dealMetricsCache = new WeakMap<WishlistGame, { from: number; until: number; value: DealMetrics }>();
+const dealMetricsCache = new WeakMap<Quote, { from: number; until: number; value: DealMetrics }>();
 const searchHaystackCache = new WeakMap<WishlistGame, string>();
 
 function getSearchHaystack(game: WishlistGame): string {
@@ -260,7 +261,7 @@ export function countdown(end: number | null, now: number): string {
     : `Ends in ${hours}h ${minutes % 60}m`;
 }
 
-export function computeDealMetrics(game: WishlistGame, now = Date.now() / 1000): DealMetrics {
+export function computeDealMetrics(game: Quote, now = Date.now() / 1000): DealMetrics {
   const cached = dealMetricsCache.get(game);
   if (cached && now >= cached.from && now < cached.until) return cached.value;
 

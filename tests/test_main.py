@@ -329,6 +329,27 @@ class PluginEndToEndTest(unittest.TestCase):
             get()
             self.assertEqual(request.call_count, 4)
 
+    def test_alerts_only_query_watched_games_and_respect_filters(self):
+        asyncio.run(self.plugin.save_settings({
+            "country": "GB", "itadApiKey": "test-only", "itadShops": [35],
+        }))
+        with mock.patch.object(self.plugin, "_resolve_store_for_ids_sync",
+                               return_value={1: {"priceCents": 999}}) as store, \
+                mock.patch.object(self.plugin, "_resolve_itad_for_ids_sync",
+                                  return_value=({}, {2: {"current": {"priceCents": 500}}}, None)) as itad:
+            result = asyncio.run(self.plugin.get_alert_prices([1, 2, 1, -3, True], "US"))
+            store.assert_called_once_with([1, 2], "GB", False)
+            itad.assert_called_once_with([1, 2], "GB", "test-only", False, [35],
+                                         self.plugin._settings["itadDrmFilter"])
+            self.assertEqual(result["items"][0]["priceCents"], 999)
+            self.assertIsNone(result["items"][1]["priceCents"])
+            self.assertEqual(result["items"][1]["itad"]["current"]["priceCents"], 500)
+            self.assertNotIn("test-only", str(result))
+            asyncio.run(self.plugin.get_alert_prices([1], "US", True))
+            self.assertEqual(itad.call_count, 1)
+            with self.assertRaises(ValueError):
+                asyncio.run(self.plugin.get_alert_prices(list(range(1, 52))))
+
     def test_history_rate_limit_and_error_recovery(self):
         gid = "95f24493-7f9e-4398-a173-d15f7866dac5"
         asyncio.run(self.plugin.save_settings({"itadApiKey": "test-only"}))
