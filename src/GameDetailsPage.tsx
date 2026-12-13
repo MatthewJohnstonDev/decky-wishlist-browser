@@ -26,6 +26,7 @@ function useGameStrip(index: number, total: number) {
   const [capacity, setCapacity] = useState(3);
   const [open, setOpen] = useState(false);
   const timer = useRef<number>();
+  const restoreTitle = useRef(false);
   const hide = useCallback(() => {
     window.clearTimeout(timer.current);
     setOpen(false);
@@ -33,13 +34,17 @@ function useGameStrip(index: number, total: number) {
   const show = useCallback(() => {
     window.clearTimeout(timer.current);
     setOpen(true);
-    timer.current = window.setTimeout(hide, 1500);
+    timer.current = window.setTimeout(() => {
+      const nav = track.current?.closest(".dwb-detail-nav");
+      restoreTitle.current = !!nav?.querySelector(".gpfocus, :focus");
+      hide();
+    }, 1500);
   }, [hide]);
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
   useLayoutEffect(() => {
     const row = track.current;
-    if (!row) return;
+    if (!row || !open) return;
     const measure = () => {
       const width = row.clientWidth;
       if (!width) return;
@@ -51,7 +56,7 @@ function useGameStrip(index: number, total: number) {
     const observer = new window.ResizeObserver(measure);
     observer.observe(row);
     return () => observer.disconnect();
-  }, []);
+  }, [open]);
 
   const count = total <= capacity + 1 ? total : capacity;
   const start = Math.max(0, Math.min(index - Math.floor(count / 2), total - count));
@@ -67,7 +72,7 @@ function useGameStrip(index: number, total: number) {
   } as React.CSSProperties;
   const slot = (pos: number) => ({ "--slot": pos - start } as React.CSSProperties);
   // Keep one non-interactive tile beyond each edge to slide into view.
-  return { track, open, show, hide, geometry, slot, start, end, first: Math.max(0, start - 2) };
+  return { track, open, show, hide, restoreTitle, geometry, slot, start, end, first: Math.max(0, start - 2) };
 }
 
 function ShopIcon({ shop }: { shop: string }) {
@@ -229,26 +234,29 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     const root = panel.current;
     if (!root) return false;
     const inStrip = (source as Element | null)?.closest?.(".dwb-detail-nav");
-    if (horizontal && inStrip) strip.show();
+    if (horizontal && inStrip && strip.open) strip.show();
     const target = (horizontal ? horizontalTarget : verticalTarget)(root, source, step);
     if (!target) return false;
-    if (step === -1 && target.closest(".dwb-detail-nav")) strip.show();
     if (!target.matches(".gpfocus, .dwb-highlight, :focus") && !focusGamepadElement(null, target)) return false;
     revealControl(root, target);
     return true;
   };
 
-  // Enter at the current game's thumbnail. Focusing a price tab on entry
-  // would scroll the trailer out of view before the user sees it.
+  // Closing the strip must not undo a move down into the overview.
+  const wasOpen = useRef(false);
   const [tabRequest, setTabRequest] = useState(0);
   const lastRequest = useRef(0);
   useLayoutEffect(() => {
     const pricing = lastRequest.current !== tabRequest;
     lastRequest.current = tabRequest;
+    const closing = wasOpen.current && !strip.open;
+    wasOpen.current = strip.open;
+    const restore = strip.restoreTitle.current;
+    strip.restoreTitle.current = false;
     const root = panel.current;
-    if (!root) return;
+    if (!root || (closing && !restore && !pricing)) return;
     const target = root.querySelector<HTMLElement>(pricing
-      ? ".dwb-detail-tabs .is-selected" : ".dwb-hero[aria-current=true]");
+      ? ".dwb-detail-tabs .is-selected" : strip.open ? ".dwb-hero[aria-current=true]" : ".dwb-strip-hint");
     if (!pricing) {
       root.scrollTop = 0;
       const content = root.querySelector<HTMLElement>(".dwb-details-content");
@@ -260,7 +268,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
       revealControl(root, target, pricing);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [index, tabRequest]);
+  }, [index, tabRequest, strip.open]);
 
   const selectTab = (i: number) => {
     strip.hide();
@@ -269,7 +277,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   };
   const switchTab = (step: number) => selectTab((tabIndex + step + tabs.length) % tabs.length);
   const move = (step: number) => {
-    strip.show();
+    if (sequence.length > 1) strip.show();
     const next = sequence[index + step];
     if (!next || !step) return;
     setIndex(index + step);
@@ -322,56 +330,53 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
           if (button === TRIGGER_LEFT || button === TRIGGER_RIGHT) move(button === TRIGGER_LEFT ? -1 : 1);
           else switchTab(button === BUMPER_LEFT ? -1 : 1);
         }}>
-        <Focusable flow-children="row" className="dwb-detail-nav">
-          <div className="dwb-strip" data-open={strip.open}
-            onPointerMove={strip.show}
-            onClickCapture={event => {
-              if (!strip.open && event.detail > 0) {
-                event.preventDefault();
-                event.stopPropagation();
-              }
-              strip.show();
-            }}
-            onFocusCapture={event => {
-              if (!event.target.matches("[aria-current=true]")) strip.show();
-            }}>
-            <DialogButton onClick={close}><FaArrowLeft /> Back</DialogButton>
-            <DialogButton aria-label="Previous game" disabled={!index} onClick={() => move(-1)}><FaChevronLeft /> LT</DialogButton>
-            <div ref={strip.track} className="dwb-strip-track" style={strip.geometry}>
-              {sequence.slice(strip.first, strip.end + 2).map((item, offset) => {
-                const pos = strip.first + offset;
-                const buffer = pos < strip.start - 1 || pos > strip.end;
-                const art = <img title={item.name} data-dcc-ignore="true" src={item.headerImage} alt={buffer ? "" : item.name} />;
-                return <div className="dwb-strip-tile" key={item.appId} style={strip.slot(pos)}>
-                  {buffer ? art : <DialogButton className="dwb-hero" aria-label={item.name}
-                    data-edge={pos < strip.start ? "left" : pos >= strip.end ? "right" : undefined}
-                    aria-current={pos === index} preferredFocus={pos === index}
-                    onClick={() => move(pos - index)}>{art}</DialogButton>}
-                </div>;
-              })}
-              <div className="dwb-strip-selection" aria-hidden="true" style={strip.slot(index)} />
-            </div>
-            <DialogButton aria-label="Next game" disabled={index === sequence.length - 1} onClick={() => move(1)}>RT <FaChevronRight /></DialogButton>
-            <span>{index + 1} / {sequence.length}</span>
-          </div>
-        </Focusable>
         <div className="dwb-detail-layout">
-          <div className="dwb-detail-info">
-            <div className="dwb-strip-hint" data-expanded={strip.open}
-              onClick={sequence.length > 1 ? strip.show : undefined}
-              title={sequence.length > 1 ? "Browse games with LT and RT" : undefined}>
-              {sequence.length > 1 && <kbd>LT</kbd>}
-              <div key={game.appId} className="dwb-detail-name" title={game.name}>{logo ? <img src={logo} crossOrigin="anonymous" alt={game.name} /> : game.name}</div>
-              {sequence.length > 1 && <kbd>RT</kbd>}
+          <div className="dwb-header-frame">
+            <div className="dwb-detail-info">
+              <Focusable flow-children="row" className="dwb-detail-nav">
+                <Focusable className="dwb-strip-hint" role="button" preferredFocus={!strip.open} data-expanded={strip.open}
+                  onActivate={sequence.length > 1 ? strip.show : undefined}
+                  onOKActionDescription={sequence.length > 1 ? "Browse games" : undefined}
+                  onClick={sequence.length > 1 ? strip.show : undefined}
+                  aria-label={game.name}>
+                  {sequence.length > 1 && <kbd>LT</kbd>}
+                  <div key={game.appId} className="dwb-detail-name" title={game.name}>{logo ? <img src={logo} crossOrigin="anonymous" alt={game.name} /> : game.name}</div>
+                  {sequence.length > 1 && <kbd>RT</kbd>}
+                </Focusable>
+                <div className="dwb-strip" data-open={strip.open}
+                  onPointerMove={strip.show}
+                  onFocusCapture={event => {
+                    if (!event.target.matches("[aria-current=true]")) strip.show();
+                  }}>
+                  <DialogButton onClick={close}><FaArrowLeft /> Back</DialogButton>
+                  <DialogButton aria-label="Previous game" disabled={!index} onClick={() => move(-1)}><FaChevronLeft /> LT</DialogButton>
+                  <div ref={strip.track} className="dwb-strip-track" style={strip.geometry}>
+                    {sequence.slice(strip.first, strip.end + 2).map((item, offset) => {
+                      const pos = strip.first + offset;
+                      const buffer = pos < strip.start - 1 || pos > strip.end;
+                      const art = <img title={item.name} data-dcc-ignore="true" src={item.headerImage} alt={buffer ? "" : item.name} />;
+                      return <div className="dwb-strip-tile" key={item.appId} style={strip.slot(pos)}>
+                        {buffer ? art : <DialogButton className="dwb-hero" aria-label={item.name}
+                          data-edge={pos < strip.start ? "left" : pos >= strip.end ? "right" : undefined}
+                          aria-current={pos === index} preferredFocus={strip.open && pos === index}
+                          onClick={() => move(pos - index)}>{art}</DialogButton>}
+                      </div>;
+                    })}
+                    <div className="dwb-strip-selection" aria-hidden="true" style={strip.slot(index)} />
+                  </div>
+                  <DialogButton aria-label="Next game" disabled={index === sequence.length - 1} onClick={() => move(1)}>RT <FaChevronRight /></DialogButton>
+                  <span>{index + 1} / {sequence.length}</span>
+                </div>
+              </Focusable>
+              <HeaderPrice key={game.appId} {...prices} history={history} />
+              <Focusable flow-children="row" className="dwb-detail-actions">
+                {best && !best.steam && best.url &&
+                  <DialogButtonPrimary aria-label={"Open " + best.shop} onOKActionDescription={"Open " + best.shop} onClick={() => visit(best)}>
+                    <ShopIcon shop={best.shop} /><span title={best.shop}>{best.shop}</span>
+                  </DialogButtonPrimary>}
+                <DialogButton aria-label="Steam Store" onOKActionDescription="Open Steam Store" onClick={() => visit()}><FaSteam /><span>Steam Store</span></DialogButton>
+              </Focusable>
             </div>
-            <HeaderPrice key={game.appId} {...prices} history={history} />
-            <Focusable flow-children="row" className="dwb-detail-actions">
-              {best && !best.steam && best.url &&
-                <DialogButtonPrimary aria-label={"Open " + best.shop} onOKActionDescription={"Open " + best.shop} onClick={() => visit(best)}>
-                  <ShopIcon shop={best.shop} /><span title={best.shop}>{best.shop}</span>
-                </DialogButtonPrimary>}
-              <DialogButton aria-label="Steam Store" onOKActionDescription="Open Steam Store" onClick={() => visit()}><FaSteam /><span>Steam Store</span></DialogButton>
-            </Focusable>
           </div>
           <div className="dwb-detail-pane">
             <Focusable className="dwb-details-content" flow-children="column">

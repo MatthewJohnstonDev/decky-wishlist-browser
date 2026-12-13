@@ -537,6 +537,10 @@ test("Details gallery, on-screen bumpers and independent trailer preferences", a
   assert.deepEqual(React.Children.toArray(hint().children).map(n => n.props.children), ["LT", "Game 4", "RT"]);
   const header = nodes(tree).find(n => n.props.className === "dwb-detail-info");
   assert.ok(nodes(header).some(n => n.props["aria-label"] === "Steam Store"));
+  const titleArea = nodes(header).find(n => n.props.className === "dwb-detail-nav");
+  assert.deepEqual(React.Children.toArray(titleArea.props.children).map(n => n.props.className),
+    ["dwb-strip-hint", "dwb-strip"]);
+  assert.equal(hint().onActivate, hint().onClick);
   assert.ok(!nodes(tree).some(n => n.props.children === "Game actions"));
   assert.equal(find("onMenuButton").onMenuActionDescription, "Game actions");
   await act(async () => hint().onClick());
@@ -606,9 +610,9 @@ test("Details follows the supplied order, keeps the tab and returns the last gam
   await act(async () => requests()[0].resolve({ itadConfigured: true, deals: [], itadId: "old" }));
   const child = (parent, name) => React.Children.toArray(parent.props.children).find(c => c.props.className === name);
   const layout = child(panel(), "dwb-detail-layout");
-  const info = child(layout, "dwb-detail-info");
+  const info = child(child(layout, "dwb-header-frame"), "dwb-detail-info");
   const pane = child(layout, "dwb-detail-pane");
-  assert.equal(child(child(info, "dwb-strip-hint"), "dwb-detail-name").props.children, "Game 2");
+  assert.equal(child(child(child(info, "dwb-detail-nav"), "dwb-strip-hint"), "dwb-detail-name").props.children, "Game 2");
   assert.equal(React.Children.toArray(info.props.children)[1].props.listing.appId, 2);
   const content = child(pane, "dwb-details-content");
   const [overview, tabs, prices] = React.Children.toArray(content.props.children);
