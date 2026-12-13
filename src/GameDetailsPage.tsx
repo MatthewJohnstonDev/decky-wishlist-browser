@@ -367,10 +367,10 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
             <HeaderPrice key={game.appId} {...prices} history={history} />
             <Focusable flow-children="row" className="dwb-detail-actions">
               {best && !best.steam && best.url &&
-                <DialogButtonPrimary aria-label={"Open " + best.shop} onClick={() => visit(best)}>
-                  <span title={best.shop}>{best.shop}</span>
+                <DialogButtonPrimary aria-label={"Open " + best.shop} onOKActionDescription={"Open " + best.shop} onClick={() => visit(best)}>
+                  <ShopIcon shop={best.shop} /><span title={best.shop}>{best.shop}</span>
                 </DialogButtonPrimary>}
-              <DialogButton onClick={() => visit()}>Steam Store</DialogButton>
+              <DialogButton aria-label="Steam Store" onOKActionDescription="Open Steam Store" onClick={() => visit()}><FaSteam /><span>Steam Store</span></DialogButton>
             </Focusable>
           </div>
           <div className="dwb-detail-pane">

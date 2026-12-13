@@ -536,7 +536,7 @@ test("Details gallery, on-screen bumpers and independent trailer preferences", a
   assert.equal(hint()["data-expanded"], false);
   assert.deepEqual(React.Children.toArray(hint().children).map(n => n.props.children), ["LT", "Game 4", "RT"]);
   const header = nodes(tree).find(n => n.props.className === "dwb-detail-info");
-  assert.ok(nodes(header).some(n => n.props.children === "Steam Store"));
+  assert.ok(nodes(header).some(n => n.props["aria-label"] === "Steam Store"));
   assert.ok(!nodes(tree).some(n => n.props.children === "Game actions"));
   assert.equal(find("onMenuButton").onMenuActionDescription, "Game actions");
   await act(async () => hint().onClick());
@@ -914,7 +914,11 @@ test("Details header shows only meaningful Steam discounts and leaves settled ra
   }
   const render = (tab, extra = {}) => renderToStaticMarkup(React.createElement(Prices, { ...props, tab, ...extra }));
   const overview = render("Overview");
-  assert.match(overview, /£10.50.*<s[^>]*>£25.00.*All-time low.*£10.00/);
+  assert.match(overview, /All-time low.*£10.00.*<s[^>]*>£25.00.*-58%.*£10.50/);
+  assert.match(render("Overview", { best: { shop: "Other", price: 500, cut: 50 } }), /-80%.*£5.00/);
+  assert.match(render("Overview", { best: { price: 0 } }), /-100%/);
+  assert.doesNotMatch(render("Overview", { best: { price: 2500 } }), /dwb-header-saving/);
+  assert.doesNotMatch(render("Overview", { best: undefined }), /dwb-header-saving/);
   assert.equal(render("Overview", { loading: true }), overview, "retain known prices during refresh");
   for (const originalPriceCents of [null, 1050, 900]) {
     assert.doesNotMatch(render("Overview", { listing: { originalPriceCents } }), /<s\b/);

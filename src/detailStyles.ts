@@ -36,7 +36,7 @@ export const DETAIL_CSS = `
 .dwb-detail-layout { flex-direction:column; gap:.55em; }
 .dwb-detail-pane { flex-direction:column; gap:.85em; }
 .dwb-detail-info {
-  display:grid !important; grid-template-columns:minmax(0,1fr) auto auto; flex:none; align-items:center;
+  display:grid !important; grid-template-columns:minmax(9em,1fr) minmax(0,auto) auto; flex:none; align-items:center;
   gap:.7em; min-width:0; padding:.45em .65em; border-radius:.55em;
   border:1px solid rgba(var(--dwb-accent),.24);
   background:linear-gradient(120deg,rgba(var(--dwb-accent),.11),transparent),#101e2ce6;
@@ -70,11 +70,11 @@ export const DETAIL_CSS = `
 .dwb-strip {
   position:absolute; top:0; left:0; width:100%; box-sizing:border-box;
   display:flex; align-items:center; gap:.55em; padding:0 .5em; height:100%;
-  background:#08121dbd; transition:top .18s ease-out,height .18s ease-out,background .18s,box-shadow .18s;
+  background:rgba(8,18,29,.45); transition:top .18s ease-out,height .18s ease-out,background .18s,box-shadow .18s;
 }
 .dwb-strip[data-open=true] {
-  top:var(--dwb-title-inset); height:5em; background:rgba(8,18,29,.72);
-  backdrop-filter:blur(6px); box-shadow:0 .4em .9em #0004;
+  top:var(--dwb-title-inset); height:5em; background:rgba(8,18,29,.52);
+  backdrop-filter:blur(6px); box-shadow:0 .4em .9em #0003;
 }
 .dwb-strip > span,.dwb-details .dwb-strip > button:first-child {
   flex:0 0 6em; text-align:center; font-variant-numeric:tabular-nums; white-space:nowrap;
@@ -234,13 +234,18 @@ export const DETAIL_CSS = `
 .dwb-details .dwb-deck-links button[aria-expanded=true] { outline:2px solid currentColor; }
 .dwb-checks { padding:.7em; line-height:1.6; font-size:.9em; background:#172b3c; }
 .dwb-header-price {
-  display:flex; flex-flow:row nowrap; gap:.8em; line-height:1.12; align-items:baseline; text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap;
-  border-left:1px solid #ffffff24; padding-left:1em;
+  display:flex; flex-wrap:nowrap; gap:.48em; align-items:center; font-variant-numeric:tabular-nums;
+  white-space:nowrap; min-width:0; border-left:1px solid #ffffff24; padding-left:.8em;
 }
-.dwb-header-price strong { color:#c5fa76; font-size:1.18em; }
-.dwb-header-price s { color:#a9bbc9; margin-left:.55em; }
-.dwb-header-price span { font-size:.89em; color:#afc6db; }
-.dwb-header-price b { color:#e4eff9; margin-left:.2em; }
+.dwb-header-price strong { color:#c5fa76; font-size:1.16em; }
+.dwb-header-price s { color:#a9bbc9; font-size:.88em; }
+.dwb-header-low { font-size:.86em; color:#afc6db; margin-right:.4em; }
+.dwb-header-low,.dwb-header-price s { overflow:hidden; text-overflow:ellipsis; }
+.dwb-header-low b { color:#e4eff9; margin-left:.2em; }
+.dwb-header-saving {
+  padding:.13em .36em; border-radius:.2em; background:#4c6b22; color:#beee11;
+  font-size:.95em; font-weight:800;
+}
 .dwb-history .dwb-comparison { margin-top:1em; }
 @media(max-width:720px) {
   .dwb-showcase { grid-template-columns:minmax(0,1fr); grid-auto-rows:1fr; }
@@ -274,22 +279,40 @@ export const DETAIL_CSS = `
 .dwb-hltb strong { display:block; font-size:1.29em; color:white; margin-top:2px; }
 .dwb-details .dwb-detail-actions { min-width:0; gap:.45em; font-size:.91em; }
 .dwb-details .dwb-detail-actions button {
-  max-width:12em; margin:0 !important; padding:.35em .7em !important; box-sizing:border-box;
+  display:flex; align-items:center; justify-content:center; gap:.4em; max-width:12em; margin:0 !important; padding:.35em .7em !important; box-sizing:border-box;
   white-space:nowrap; transform:none !important;
 }
+.dwb-detail-actions button svg { flex:none; }
 .dwb-detail-actions button > span { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .dwb-detail-actions button:last-child { flex:none; }
 @media(max-width:1100px) {
   .dwb-details .dwb-detail-actions button { max-width:9em; }
 }
 @media(max-width:980px) {
-  .dwb-detail-info { grid-template-columns:minmax(0,1fr) auto; gap:.35em; }
-  .dwb-strip-hint { grid-column:1/-1; }
-  .dwb-detail-info .dwb-header-price { padding-left:0; border:none; }
+  .dwb-detail-info { gap:.45em; padding:.35em .45em; }
+  .dwb-strip-hint { gap:.35em; }
+  .dwb-detail-info .dwb-header-price { gap:.35em; font-size:.94em; padding-left:.45em; }
+  .dwb-details .dwb-detail-actions button { max-width:8em; padding-inline:.5em !important; }
+  .dwb-details .dwb-detail-actions button:last-child span { display:none; }
+  .dwb-detail-actions button:last-child svg { font-size:1.3em; }
 }
-@media(max-width:560px) {
-  .dwb-detail-info { grid-template-columns:minmax(0,1fr); }
-  .dwb-detail-info .dwb-header-price,.dwb-detail-info .dwb-detail-actions { justify-content:center; }
+@media(max-width:760px) {
+  .dwb-details .dwb-detail-actions button > span { display:none; }
+  .dwb-header-low > span { display:none; }
+  .dwb-header-low b::before { content:"Low "; color:#afc6db; font-weight:400; }
+}
+@media(max-width:580px) {
+  .dwb-detail-info { grid-template-columns:minmax(7em,1fr) minmax(0,auto) auto; }
+  .dwb-header-price s { display:none; }
+  .dwb-detail-info .dwb-header-price { padding-left:0; border:none; }
+  .dwb-detail-info .dwb-detail-name { font-size:1em; }
+  .dwb-detail-info .dwb-strip-hint kbd { font-size:.7em; }
+}
+@media(max-width:440px) {
+  .dwb-detail-info .dwb-strip-hint kbd { display:none; }
+  .dwb-detail-info .dwb-header-price { font-size:.84em; }
+  .dwb-detail-info .dwb-header-price strong { overflow:hidden; text-overflow:ellipsis; }
+  .dwb-detail-info { grid-template-columns:minmax(4em,1fr) minmax(0,auto) auto; }
 }
 .dwb-deal-sort { justify-content:space-between; color:#acc5d9; font-size:0.93em; }
 .dwb-deal-sort button { flex:none; }
@@ -355,7 +378,6 @@ export const DETAIL_CSS = `
 }
 @media(max-width:720px) {
   .dwb-detail-page { font-size:14px; }
-  .dwb-header-price { gap:.5em; padding-left:.5em; font-size:.93em; }
   .dwb-comparison { grid-template-columns:minmax(0,1fr); }
   .dwb-history-stats { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .dwb-detail-tabs,.dwb-detail-nav,.dwb-detail-actions { gap:.32em; }
@@ -375,7 +397,6 @@ export const DETAIL_CSS = `
   .dwb-synopsis .dwb-hltb .dwb-kicker { margin-bottom:0; }
   .dwb-detail-info { gap:.45em; }
   .dwb-detail-name { font-size:1.1em; }
-  .dwb-header-price { padding-left:0; border:none; }
   .dwb-detail-nav,.dwb-detail-actions { font-size:.9em; }
   .dwb-detail-nav svg { display:none; }
 }

@@ -147,14 +147,18 @@ type PriceProps = Props & { history: ReturnType<typeof usePriceHistory> };
 export function HeaderPrice({ game, listing = game, best, loading, history }: PriceProps) {
   const { money, low, pending } = history;
   const regular = listing.originalPriceCents ?? (listing.discountPct === 0 ? listing.priceCents : null);
+  const lowLabel = low != null ? money(low) : pending ? "…" : "—";
+  // Retailers can quote different list prices. Compare against the Steam price shown here.
+  const saving = best && regular != null && regular > best.price && regular > 0
+    ? Math.min(best.price === 0 ? 100 : 99, Math.round(100 * (regular - best.price) / regular))
+    : 0;
   return (
     <div className="dwb-header-price">
-      <div>
-        <strong title={best?.shop}>{best ? money(best.price) : loading ? "…" : game.isComingSoon ? "Price TBA" : "—"}</strong>
-        {best && regular != null && regular > best.price &&
-          <s title="Regular Steam price">{formatPrice(regular, listing.country, listing.formattedOriginalPrice)}</s>}
-      </div>
-      <span>All-time low <b>{low != null ? money(low) : pending ? "…" : "—"}</b></span>
+      <span className="dwb-header-low" title={"All-time low " + lowLabel}><span>All-time low</span> <b>{lowLabel}</b></span>
+      {best && regular != null && regular > best.price &&
+        <s title="Regular Steam price">{formatPrice(regular, listing.country, listing.formattedOriginalPrice)}</s>}
+      {saving > 0 && <span className="dwb-header-saving" title="Off the regular Steam price">-{saving}%</span>}
+      <strong title={best?.shop}>{best ? money(best.price) : loading ? "…" : game.isComingSoon ? "Price TBA" : "—"}</strong>
     </div>
   );
 }
