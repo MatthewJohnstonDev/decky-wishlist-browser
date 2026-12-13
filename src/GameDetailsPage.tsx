@@ -143,7 +143,6 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   const money = (price: number) => formatPrice(price, metrics.currency);
   const controller = getControllerSupportLabel(game.controllerSupport);
   const release = formatCalendarDate(game.releaseDate, game.releaseText);
-  const publisher = game.publishers?.join(", ") || game.developers?.join(", ");
   const prices = { game: snapshot, listing: game, tab, best, now, id, country, configured: dealsResp?.itadConfigured, loading };
   const history = usePriceHistory(prices);
   const close = () => onReturn(game.appId);
@@ -204,7 +203,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     if (!target) return;
     const frame = window.requestAnimationFrame(() => {
       if (!target.matches(".gpfocus, .dwb-highlight, :focus")) focusGamepadElement(null, target);
-      revealControl(root, target);
+      revealControl(root, target, pricing);
     });
     return () => window.cancelAnimationFrame(frame);
   }, [index, tabRequest]);
@@ -287,11 +286,8 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
               <GameOverview key={country + ":" + game.appId} game={game} country={country}
                 profiles={profiles} nextId={sequence[index + 1]?.appId} previousId={sequence[index - 1]?.appId}
                 hltb={hltb} cinema={cinema} toggleCinema={toggleCinema} autoplay={autoplay} sound={sound} toggleSound={toggleSound}
+                release={release}
                 facts={<>
-                  <div className="dwb-heading">
-                    {publisher && <span title={publisher}>{publisher}</span>}
-                    {release && <span className="dwb-release" title={release}>{release}</span>}
-                  </div>
                   <div className="dwb-detail-badges">
                     <span><DeckCompatIcon category={game.deckCategory} size={17} />{deckInfo.label}</span>
                     {controller && <span><ControllerSupportIcon support={game.controllerSupport} />{controller}</span>}

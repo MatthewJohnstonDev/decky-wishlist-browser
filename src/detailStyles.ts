@@ -20,14 +20,11 @@ export const DETAIL_CSS = `
   display:grid !important; grid-template-columns:minmax(0,1fr) auto; flex:none; align-items:baseline;
   gap:.65em; min-width:0; padding:0 .3em;
 }
-.dwb-heading { display:flex; gap:.65em; color:#b6c8d9; font-size:.9em; }
-.dwb-heading:empty,.dwb-detail-badges:empty { display:none; }
-.dwb-heading > span,.dwb-in-family,.dwb-offer-summary {
+.dwb-detail-badges:empty { display:none; }
+.dwb-in-family,.dwb-offer-summary {
   min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
 }
-.dwb-heading > .dwb-release { flex-shrink:0; max-width:60%; }
-.dwb-synopsis.is-expanded :is(.dwb-heading > span,.dwb-in-family) { white-space:normal; overflow-wrap:anywhere; }
-.dwb-heading > span + span::before { content:"·"; margin-right:.65em; }
+.dwb-synopsis.is-expanded .dwb-in-family { white-space:normal; overflow-wrap:anywhere; }
 .dwb-details .dcc-overlay { display:none !important; }
 .dwb-details button { min-width:0 !important; width:auto !important; padding:.48em .88em !important;
   font-size:1em !important; line-height:1.35 !important; min-height:2.35em !important; }
@@ -68,26 +65,24 @@ export const DETAIL_CSS = `
 .dwb-details-content { flex:1 1 0; min-width:0; overscroll-behavior:contain; min-height:0; overflow-y:auto; padding:.29em; scrollbar-width:thin; scrollbar-color:#50708b transparent; scroll-padding:0.43em; scrollbar-gutter:stable; overflow-anchor:none; }
 .dwb-kicker { font-size:0.86em; color:#a8c6dc; text-transform:uppercase; font-weight:700; letter-spacing:.06em; }
 /* Size 16:9 media from the actual space left by Steam chrome, header and footer.
-   Reserve space for the controls and the price tabs below the player. */
+   Reserve space for the controls and the first rows of game information. */
 .dwb-showcase {
   --controls:2.6em;
   display:grid; grid-template-columns:minmax(0, 65fr) minmax(18em, 35fr);
-  gap:1em; align-items:start;
+  gap:.8em; align-items:stretch;
 }
 @media(min-width:721px) and (min-height:651px) {
   @supports (width:1cqh) {
     .dwb-detail-page:not(.dwb-cinema) .dwb-details-content:has(.dwb-overview) { container:overview / size; }
     @container overview (max-height: 32em) {
       .dwb-overview .dwb-synopsis .dwb-about .clamped { -webkit-line-clamp:3; }
-      .dwb-overview .dwb-synopsis:not(.is-expanded) :is(.dwb-tags,.dwb-features) { -webkit-line-clamp:1; }
     }
     @container overview (max-height: 28em) or ((max-width: 55em) and (max-height: 32em)) {
-      .dwb-overview .dwb-synopsis:not(.is-expanded) :is(.dwb-features,.dwb-about .dwb-kicker) { display:none; }
       .dwb-overview .dwb-synopsis .dwb-about .clamped { -webkit-line-clamp:2; }
       .dwb-overview .dwb-synopsis { gap:.22em; }
     }
     .dwb-detail-page:not(.dwb-cinema) .dwb-showcase {
-      grid-template-columns:minmax(0,min(68%, 100% - 19em, (100cqh - var(--controls) - 3.6em) * 16 / 9)) minmax(0,1fr);
+      grid-template-columns:minmax(0,min(68%, 100% - 19em, (100cqh - var(--controls) - 5.5em) * 16 / 9)) minmax(0,1fr);
     }
   }
 }
@@ -102,10 +97,11 @@ export const DETAIL_CSS = `
 .dwb-play svg { display:block; font-size:1.5em; }
 .dwb-media-controls,.dwb-deck-links { display:flex; gap:.45em; align-items:center; }
 .dwb-media-controls { margin-top:.4em; height:2.1em; }
-.dwb-detail-page:not(.dwb-cinema) .dwb-gallery:has(.dwb-screen) {
-  border-radius:.4em; background:#0b1621;
+.dwb-detail-page:not(.dwb-cinema) :is(.dwb-gallery,.dwb-synopsis) {
+  box-sizing:border-box; border:1px solid #a1c9ea26; border-radius:.55em;
+  background:linear-gradient(145deg,#20374b,#122333);
 }
-.dwb-detail-page:not(.dwb-cinema) .dwb-screen { border-radius:.4em .4em 0 0; }
+.dwb-detail-page:not(.dwb-cinema) .dwb-gallery { padding:.4em; }
 .dwb-detail-page:not(.dwb-cinema) .dwb-media-controls {
   margin-top:0; padding:0 .3em; height:var(--controls);
 }
@@ -115,21 +111,30 @@ export const DETAIL_CSS = `
 .dwb-media-controls svg { vertical-align:middle; }
 .dwb-synopsis .dwb-about { padding:.15em; display:block; font-size:.94em; }
 .dwb-synopsis {
-  display:flex; flex-direction:column; box-sizing:border-box;
-  background:linear-gradient(145deg,#20374b,#122333);
-  border-radius:.4em; padding:.6em; gap:.4em;
+  /* Let the player set the grid row height, even with expanded or late-loading text. */
+  contain:size; min-height:0; overflow-y:auto; scrollbar-width:thin; scroll-padding:.5em;
+  display:flex; flex-direction:column; padding:.75em; gap:.5em;
 }
+.dwb-synopsis > * { flex:none; }
 .dwb-about .dwb-kicker { margin-bottom:.5em; }
 .dwb-synopsis .dwb-about .clamped { -webkit-line-clamp:4; }
 .dwb-synopsis .dwb-about b { display:block; margin-top:.2em; font-size:.9em; }
-.dwb-tags,.dwb-features { font-size:.86em; line-height:1.4; overflow-wrap:anywhere; color:#a6d9fb; }
-.dwb-features { color:#b8cbd8; }
-.dwb-synopsis:not(.is-expanded) :is(.dwb-tags,.dwb-features) {
-  display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden;
+.dwb-game-info {
+  display:flex; gap:1em; align-items:start; margin-top:.5em; padding:.5em .75em;
+  border-radius:.45em; background:#ffffff09; font-size:.9em; line-height:1.45;
 }
+.dwb-game-info dl {
+  flex:1; display:grid; grid-template-columns:auto minmax(0,1fr); gap:.15em .65em;
+  margin:0; min-width:0;
+}
+.dwb-game-info dl:first-child:not(:only-of-type) { flex:0 0 32%; }
+.dwb-game-info dt { color:#9fb6ca; }
+.dwb-game-info dd { margin:0; overflow-wrap:anywhere; color:#e4edf5; }
+.dwb-game-info dd.dwb-tags { color:#a6d9fb; }
+.dwb-details .dwb-game-info button { flex:none; align-self:center; font-size:.92em !important; }
 .dwb-overview .dwb-hltb {
   grid-template-columns:repeat(3,minmax(0,1fr)); padding:.55em .3em;
-  margin:0; row-gap:.5em; font-size:.82em; align-items:start;
+  margin:auto 0 0; row-gap:.5em; font-size:.82em; align-items:start;
 }
 .dwb-overview .dwb-hltb .dwb-kicker { grid-column:1/-1; padding-left:.5em; }
 .dwb-overview .dwb-hltb > div:nth-child(2) { border:0; }
@@ -148,12 +153,12 @@ export const DETAIL_CSS = `
 .dwb-header-price b { color:#e4eff9; margin-left:.2em; }
 .dwb-history .dwb-comparison { margin-top:1em; }
 @media(max-width:720px) {
-  .dwb-showcase { grid-template-columns:minmax(0,1fr); }
+  .dwb-showcase { grid-template-columns:minmax(0,1fr); grid-auto-rows:1fr; }
 }
 .dwb-detail-page.dwb-cinema { background:#05090e; padding:0; }
 .dwb-cinema .dwb-details { max-width:none; }
 .dwb-detail-page.dwb-cinema :is(.dwb-detail-nav,.dwb-detail-info,.dwb-detail-tabs,.dwb-detail-actions,
-  .dwb-synopsis,.dwb-hltb,.dwb-deck-links,.dwb-checks,.dwb-price-panel) { display:none !important; }
+  .dwb-game-info,.dwb-synopsis,.dwb-hltb,.dwb-deck-links,.dwb-checks,.dwb-price-panel) { display:none !important; }
 .dwb-cinema :is(.dwb-detail-layout,.dwb-detail-pane,.dwb-details-content,.dwb-overview,.dwb-showcase,.dwb-gallery) {
   display:flex; flex-direction:column; flex:1; min-height:0; }
 .dwb-cinema .dwb-showcase { align-items:stretch; }
@@ -253,6 +258,9 @@ export const DETAIL_CSS = `
   .dwb-history-stats strong { margin:0; }
 }
 @media(max-width:850px) {
+  .dwb-game-info { flex-direction:column; gap:.3em; }
+  .dwb-game-info dl { width:100%; grid-template-columns:7.5em minmax(0,1fr); }
+  .dwb-details .dwb-game-info button { align-self:flex-end; }
   .dwb-history-summary { flex-wrap:wrap; gap:.3em .75em; }
   .dwb-history-summary strong:first-child { flex-basis:100%; }
 }

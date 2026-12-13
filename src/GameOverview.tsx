@@ -24,6 +24,7 @@ export interface Profile {
 }
 interface Props {
   facts: React.ReactNode;
+  release: string;
   game: WishlistGame;
   country: string;
   profiles: DetailCache<Profile>;
@@ -228,13 +229,21 @@ function Gallery({ data, cinema, toggleCinema, autoplay, sound, toggleSound }: P
 export const GameOverview = React.memo(function GameOverview(props: Props) {
   const { game, hltb } = props;
   const [expanded, setExpanded] = useState(false);
+  const [showAll, setShowAll] = useState(false);
   const [showDeck, setShowDeck] = useState(false);
   const { data, loading, checkingDeck } = useProfile(props, showDeck);
   const box = useRef<HTMLDivElement>(null);
   const hasMedia = !!(data.trailers?.length || data.screenshots?.length);
   const description = data.description || game.shortDescription;
   const tags = [...new Set([...(data.genres ?? []), ...(game.tags ?? []), ...(data.tags ?? [])])];
+  const publisher = game.publishers?.join(", ");
+  const studio = publisher || game.developers?.join(", ");
+  const features = data.features ?? [];
+  const moreTags = tags.length > 5 || features.length > 4;
   const tier = data.tier ? "ProtonDB · " + data.tier : "ProtonDB reports";
+  useEffect(() => {
+    if (showAll) box.current?.querySelector(".dwb-game-info")?.scrollIntoView({ block: "nearest" });
+  }, [showAll]);
   useEffect(() => {
     if (showDeck && !checkingDeck) box.current?.querySelector(".dwb-checks")?.scrollIntoView({ block: "nearest" });
   }, [showDeck, checkingDeck]);
@@ -254,16 +263,14 @@ export const GameOverview = React.memo(function GameOverview(props: Props) {
           </div>
         </div>}
       <div className={expanded ? "dwb-synopsis is-expanded" : "dwb-synopsis"}>
-        {(description || tags.length > 0 || !!data.features?.length) && <Focusable className="dwb-about" focusClassName="dwb-highlight"
+        {description && <Focusable className="dwb-about" focusClassName="dwb-highlight"
           onActivate={() => setExpanded(v => !v)} onClick={() => setExpanded(v => !v)}
           onOKActionDescription={expanded ? "Collapse" : "Read more"}>
-          {description && <div className="dwb-kicker">About this game</div>}
+          <div className="dwb-kicker">About this game</div>
           <span className={expanded ? "" : "clamped"}>{description}</span>
           <b>{expanded ? "Show less" : "Read more"}</b>
         </Focusable>}
         {props.facts}
-        {tags.length > 0 && <div className="dwb-tags">{tags.slice(0, expanded ? undefined : 5).join(" · ")}</div>}
-        {!!data.features?.length && <div className="dwb-features">{data.features.slice(0, expanded ? undefined : 4).join(" · ")}</div>}
         {!game.isComingSoon && <div className="dwb-hltb">
           <div className="dwb-kicker">HowLongToBeat</div>
           {[["Main story", hltb?.mainHours], ["Main + extras", hltb?.mainExtraHours],
@@ -279,6 +286,22 @@ export const GameOverview = React.memo(function GameOverview(props: Props) {
         </Focusable>
       </div>
     </div>
+    {(studio || props.release || tags.length > 0 || features.length > 0) &&
+      <div className="dwb-game-info">
+        {(studio || props.release) && <dl>
+          {studio && <><dt>{publisher ? "Publisher" : "Developer"}</dt><dd>{studio}</dd></>}
+          {props.release && <><dt>Release date</dt><dd>{props.release}</dd></>}
+        </dl>}
+        {(tags.length > 0 || features.length > 0) && <dl>
+          {tags.length > 0 && <><dt>Genres &amp; tags</dt>
+            <dd className="dwb-tags">{tags.slice(0, showAll ? undefined : 5).join(" · ")}</dd></>}
+          {features.length > 0 && <><dt>Features</dt>
+            <dd>{features.slice(0, showAll ? undefined : 4).join(" · ")}</dd></>}
+        </dl>}
+        {moreTags && <DialogButton aria-expanded={showAll} onClick={() => setShowAll(value => !value)}>
+          {showAll ? "Show less" : "Show all"}
+        </DialogButton>}
+      </div>}
     {showDeck && <div className="dwb-checks">
       <strong>Valve · {getDeckCompatInfo(data.category ?? game.deckCategory).label}</strong>
       {data.checks?.map(c => <div key={c.text}>{c.passed ? "✓ " : "• "}{c.text}</div>)}

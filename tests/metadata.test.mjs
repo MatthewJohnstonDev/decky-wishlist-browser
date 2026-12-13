@@ -592,8 +592,8 @@ test("Details follows the supplied order, keeps the tab and returns the last gam
   const content = child(pane, "dwb-details-content");
   const [overview, tabs, prices] = React.Children.toArray(content.props.children);
   assert.equal(overview.props.game.appId, 2);
-  const heading = child(overview.props.facts, "dwb-heading");
-  assert.deepEqual(React.Children.toArray(heading.props.children).map(n => n.props.children), ["Publisher", "Coming soon"]);
+  assert.equal(overview.props.game.publishers[0], "Publisher");
+  assert.equal(overview.props.release, "Coming soon");
   assert.equal(tabs.props.className, "dwb-detail-tabs");
   assert.equal(prices.props.className, "dwb-price-panel");
   const insights = React.Children.toArray(prices.props.children)[0].props;
@@ -813,11 +813,14 @@ test("Details moves one visible row at a time and returns to the active tab acro
   let alignment;
   const tabs = { scrollIntoView: opts => { alignment = opts.block; } };
   const root = { querySelector: () => content };
-  revealControl(root, { closest: selector => selector === ".dwb-detail-tabs" ? tabs : null });
+  const tabButton = { closest: selector => selector === ".dwb-detail-tabs" ? tabs : null };
+  revealControl(root, tabButton);
+  assert.equal(alignment, "nearest");
+  revealControl(root, tabButton, true);
   assert.equal(alignment, "start");
   assert.equal(content.scrollTop, 550);
   content.clientHeight = 450;
-  revealControl(root, { closest: selector => selector === ".dwb-overview" ? { clientHeight: 400 } : null,
+  revealControl(root, { closest: selector => selector === ".dwb-showcase" ? { clientHeight: 400 } : null,
     scrollIntoView() {} });
   assert.equal(content.scrollTop, 0);
 });
@@ -959,6 +962,33 @@ test("Overview ignores old media after switching games and works without ProtonD
   assert.deepEqual(gallery.props.data.screenshots, ["second"]);
   assert.deepEqual(gallery.props.data.genres, ["Indie"]);
   assert.equal(gallery.props.data.tier, undefined);
+});
+
+test("Overview keeps store information below the player and expands tags independently", async t => {
+  const view = await mount(t, { ready: true, count: 1 });
+  const { GameOverview } = load("GameOverview.tsx", { react: React, "./utils": utils });
+  const profiles = new detailCache.DetailCache(4, 60000);
+  const game = { ...view.games[0], publishers: ["Studio A"], tags: ["RPG", "Dungeon", "Deckbuilder", "Magic", "Co-op", "Fantasy"] };
+  await profiles.load("GB:1:media", async () => ({ description: "Explore", genres: ["RPG"],
+    features: ["Steam Cloud", "Steam Achievements", "Controller", "Remote Play", "Workshop"] }));
+  let tree;
+  function Overview() {
+    tree = GameOverview.type({ game, profiles, release: "May 2025", country: "GB", facts: "Verified" });
+    return null;
+  }
+  await view.render(React.createElement(Overview));
+  const children = node => React.Children.toArray(node.props.children);
+  const text = node => React.isValidElement(node) ? children(node).map(text).join(" ") : String(node);
+  const [cards, info] = children(tree);
+  assert.equal(cards.props.className, "dwb-showcase");
+  assert.equal(info.props.className, "dwb-game-info");
+  assert.match(text(cards), /Explore.*Verified/);
+  assert.doesNotMatch(text(cards), /Studio A|Steam Cloud|May 2025|Fantasy/);
+  assert.match(text(info), /Studio A.*May 2025.*RPG.*Steam Cloud.*Steam Achievements/);
+  assert.doesNotMatch(text(info), /Workshop|Fantasy/);
+  await act(async () => children(info).at(-1).props.onClick());
+  assert.match(text(children(tree)[1]), /Fantasy.*Workshop/);
+  assert.match(text(children(tree)[0]), /Read more/);
 });
 
 test("Details cache shares requests, retries failures and evicts old entries", async () => {

@@ -75,16 +75,16 @@ export function verticalTarget(root: HTMLElement, source: EventTarget | null, st
   return adjacent.reduce((a, b) => Math.abs(center(b) - x) < Math.abs(center(a) - x) ? b : a);
 }
 
-export function revealControl(root: HTMLElement, target: HTMLElement) {
+export function revealControl(root: HTMLElement, target: HTMLElement, activateTab = false) {
   const content = root.querySelector<HTMLElement>(".dwb-details-content");
   const tabs = target.closest(".dwb-detail-tabs");
   if (tabs) {
-    tabs.scrollIntoView({ block: "start", inline: "nearest" });
+    tabs.scrollIntoView({ block: activateTab ? "start" : "nearest", inline: "nearest" });
   } else if (target.closest(".dwb-detail-nav")) {
     root.scrollTop = 0;
     if (content) content.scrollTop = 0;
   } else {
-    const overview = target.closest(".dwb-overview");
+    const overview = target.closest(".dwb-showcase");
     if (content && overview && overview.clientHeight <= content.clientHeight) content.scrollTop = 0;
     if (content && target.closest(".dwb-detail-actions")) content.scrollTop = content.scrollHeight;
     target.scrollIntoView({ block: "nearest", inline: "nearest" });
