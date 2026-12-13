@@ -11,37 +11,47 @@ function currentControl(root: HTMLElement, source: EventTarget | null) {
   return current && root.contains(current) ? current : null;
 }
 
-// Keep the gallery separate from the main column's vertical focus order.
+// The media player and synopsis are siblings in the DOM, but only form
+// consecutive vertical rows when the responsive layout stacks them.
+function overviewColumns(root: HTMLElement) {
+  const media = root.querySelector?.<HTMLElement>(".dwb-media-controls");
+  const synopsis = root.querySelector?.<HTMLElement>(".dwb-synopsis");
+  if (!media || !synopsis || !synopsis.getClientRects().length ||
+      media.getBoundingClientRect().right > synopsis.getBoundingClientRect().left) return null;
+  return { media, synopsis };
+}
+
 export function horizontalTarget(root: HTMLElement, source: EventTarget | null, step: -1 | 1) {
+  const columns = overviewColumns(root);
+  if (!columns) return null;
   const current = currentControl(root, source);
-  const rail = root.querySelector<HTMLElement>(".dwb-detail-nav");
-  if (!current || !rail?.getClientRects().length) return null;
-  if (rail.contains(current)) {
-    return step === 1 ? root.querySelector<HTMLElement>(".dwb-detail-tab.is-selected") : current;
+  if (!current) return null;
+  const { media, synopsis } = columns;
+  const inMedia = media.contains(current);
+  if (!inMedia && !synopsis.contains(current)) return null;
+  const row = inMedia ? media : current.closest(".dwb-deck-links");
+  const buttons = row ? Array.from(row.querySelectorAll<HTMLElement>(controls)) : [current];
+  const neighbor = buttons[buttons.indexOf(current) + step];
+  if (neighbor) return neighbor;
+  if (inMedia && step === 1) return synopsis.querySelector<HTMLElement>(controls);
+  if (!inMedia && step === -1) {
+    const player = media.querySelectorAll<HTMLElement>(controls);
+    return player[player.length - 1] ?? null;
   }
-  const row = current.closest(groups);
-  if (row) {
-    const items = Array.from(row.querySelectorAll<HTMLElement>(controls))
-      .filter(el => el.getClientRects().length && !el.matches(":disabled, [aria-disabled=true], .Disabled"));
-    const index = items.indexOf(current);
-    if (index < 0) return null;
-    const next = items[index + step];
-    if (next) return next;
-  }
-  if (step === -1) return rail.querySelector<HTMLElement>(".dwb-hero[aria-current=true]");
   return current;
 }
 
 export function verticalTarget(root: HTMLElement, source: EventTarget | null, step: -1 | 1) {
   const current = currentControl(root, source);
   if (!current) return null;
-  const rail = root.querySelector?.<HTMLElement>(".dwb-detail-nav");
-  const inRail = rail?.contains(current);
+  const columns = overviewColumns(root);
+  const skip = columns?.media.contains(current) ? columns.synopsis : columns?.media;
+
   const rows: HTMLElement[][] = [];
   let lastGroup: Element | null = null;
   let lastTop = 0;
   for (const el of root.querySelectorAll<HTMLElement>(controls)) {
-    if (rail?.contains(el) !== inRail || el.matches(":disabled, [aria-disabled=true], .Disabled") || !el.getClientRects().length) continue;
+    if (skip?.contains(el) || el.matches(":disabled, [aria-disabled=true], .Disabled") || !el.getClientRects().length) continue;
     const group = el.closest(groups);
     const { top, height } = el.getBoundingClientRect();
     if (!group || group !== lastGroup || Math.abs(top - lastTop) > height / 2) {
@@ -65,15 +75,16 @@ export function verticalTarget(root: HTMLElement, source: EventTarget | null, st
   return adjacent.reduce((a, b) => Math.abs(center(b) - x) < Math.abs(center(a) - x) ? b : a);
 }
 
-export function revealControl(root: HTMLElement, target: HTMLElement, activateTab = false) {
+export function revealControl(root: HTMLElement, target: HTMLElement) {
   const content = root.querySelector<HTMLElement>(".dwb-details-content");
   const tabs = target.closest(".dwb-detail-tabs");
   if (tabs) {
-    tabs.scrollIntoView({ block: activateTab ? "start" : "nearest", inline: "nearest" });
+    tabs.scrollIntoView({ block: "start", inline: "nearest" });
   } else if (target.closest(".dwb-detail-nav")) {
-    target.scrollIntoView({ block: "nearest", inline: "nearest" });
+    root.scrollTop = 0;
+    if (content) content.scrollTop = 0;
   } else {
-    const overview = target.closest(".dwb-showcase");
+    const overview = target.closest(".dwb-overview");
     if (content && overview && overview.clientHeight <= content.clientHeight) content.scrollTop = 0;
     if (content && target.closest(".dwb-detail-actions")) content.scrollTop = content.scrollHeight;
     target.scrollIntoView({ block: "nearest", inline: "nearest" });

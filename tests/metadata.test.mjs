@@ -541,15 +541,11 @@ test("Details gallery, on-screen bumpers and independent trailer preferences", a
   find("onMenuButton").onMenuButton();
   await act(async () => view.modal.props.actions.find(([label]) => label === "Turn off trailer autoplay")[1]());
   const overviewKey = nodes(tree).find(n => n.props.autoplay !== undefined).key;
-  assert.equal(find("showAbout").showAbout, true);
-  assert.equal(nodes(tree).find(n => n.props.className === "dwb-detail-nav").props["flow-children"], "column");
-  assert.deepEqual(nodes(tree).filter(n => n.props.className?.startsWith("dwb-detail-tab "))
-    .map(n => n.props.children), ["About the Game"]);
-  assert.deepEqual(nodes(tree).filter(n => n.props.className?.split(" ").includes("dwb-detail-tab"))
-    .map(n => n.props.children), ["About the Game", "All Deals", "Price History"]);
-  await click("Next tab");
-  assert.equal(find("showAbout").showAbout, false);
   assert.equal(find("listing").tab, "All Deals");
+  assert.deepEqual(nodes(tree).filter(n => n.props.className?.startsWith("dwb-detail-tab "))
+    .map(n => n.props.children), ["All Deals"]);
+  assert.deepEqual(nodes(tree).filter(n => n.props.className?.split(" ").includes("dwb-detail-tab"))
+    .map(n => n.props.children), ["All Deals", "Price History"]);
   await click("Next tab");
   assert.equal(find("listing").tab, "Price History");
   assert.equal(nodes(tree).find(n => n.props.autoplay !== undefined).key, overviewKey);
@@ -594,14 +590,14 @@ test("Details follows the supplied order, keeps the tab and returns the last gam
   assert.equal(child(info, "dwb-detail-name").props.children, "Game 2");
   assert.equal(React.Children.toArray(info.props.children)[1].props.listing.appId, 2);
   const content = child(pane, "dwb-details-content");
-  const [overview, prices] = React.Children.toArray(content.props.children);
+  const [overview, tabs, prices] = React.Children.toArray(content.props.children);
   assert.equal(overview.props.game.appId, 2);
   const heading = child(overview.props.facts, "dwb-heading");
   assert.deepEqual(React.Children.toArray(heading.props.children).map(n => n.props.children), ["Publisher", "Coming soon"]);
-  assert.equal(overview.props.children.props.className, "dwb-detail-tabs");
+  assert.equal(tabs.props.className, "dwb-detail-tabs");
   assert.equal(prices.props.className, "dwb-price-panel");
   const insights = React.Children.toArray(prices.props.children)[0].props;
-  assert.equal(insights.tab, "All Deals");
+  assert.equal(insights.tab, "Price History");
   assert.equal(insights.game.appId, 2);
   assert.notEqual(insights.id, "old");
   assert.equal(tree.type, "main");
@@ -817,47 +813,52 @@ test("Details moves one visible row at a time and returns to the active tab acro
   let alignment;
   const tabs = { scrollIntoView: opts => { alignment = opts.block; } };
   const root = { querySelector: () => content };
-  const tabButton = { closest: selector => selector === ".dwb-detail-tabs" ? tabs : null };
-  revealControl(root, tabButton);
-  assert.equal(alignment, "nearest");
-  revealControl(root, tabButton, true);
+  revealControl(root, { closest: selector => selector === ".dwb-detail-tabs" ? tabs : null });
   assert.equal(alignment, "start");
   assert.equal(content.scrollTop, 550);
   content.clientHeight = 450;
-  revealControl(root, { closest: selector => selector === ".dwb-showcase" ? { clientHeight: 400 } : null,
+  revealControl(root, { closest: selector => selector === ".dwb-overview" ? { clientHeight: 400 } : null,
     scrollIntoView() {} });
   assert.equal(content.scrollTop, 0);
 });
 
-test("Details separates vertical game navigation from video, tabs and information", () => {
-  const row = items => ({
+test("Overview keeps vertical focus in its column as trailer controls arrive", () => {
+  const tab = navControl("tabs", 0, 0, { selected: true });
+  const about = navControl(null, 400, 80);
+  const deck = navControl("links", 400, 200);
+  const proton = navControl("links", 510, 200);
+  const play = navControl("media", 0, 300);
+  const next = navControl("media", 220, 300);
+  const action = navControl("footer", 0, 420);
+  const group = items => ({
     contains: el => items.includes(el), querySelectorAll: () => items,
     querySelector: () => items[0], getClientRects: () => [{}],
   });
-  const first = navControl("rail", 0, 0);
-  const second = navControl("rail", 0, 80);
-  const play = navControl("media", 200, 300);
-  const about = navControl(null, 200, 420);
-  const tab = navControl("tabs", 200, 360, { selected: true });
-  const next = navControl("tabs", 300, 360);
-  const tabs = row([tab, next]);
-  for (const item of [tab, next]) {
-    item.closest = selector => selector.includes(".dwb-detail-tab,") ? item : tabs;
+  const links = group([deck, proton]);
+  for (const el of [deck, proton]) {
+    el.closest = selector => selector.includes(".dwb-detail-tab,") ? el : links;
   }
-  const rail = row([first, second]);
-  const panel = row([first, second, play, tab, next, about]);
-  panel.querySelector = selector => selector === ".dwb-detail-nav" ? rail : tab;
-  assert.equal(verticalTarget(panel, first, 1), second);
-  assert.equal(verticalTarget(panel, second, 1), second);
-  assert.equal(verticalTarget(panel, second, -1), first);
-  assert.equal(horizontalTarget(panel, second, 1), tab);
-  assert.equal(horizontalTarget(panel, next, -1), tab);
-  assert.equal(horizontalTarget(panel, tab, -1), first);
-  assert.equal(verticalTarget(panel, tab, -1), play);
-  assert.equal(verticalTarget(panel, play, -1), play);
-  assert.equal(verticalTarget(panel, play, 1), tab);
+  const media = { ...group([play, next]), getBoundingClientRect: () => ({ right: 350 }) };
+  const synopsis = { ...group([about, deck, proton]), getBoundingClientRect: () => ({ left: 400 }) };
+  const panel = group([tab, about, deck, proton, action]);
+  panel.querySelector = () => null;
   assert.equal(verticalTarget(panel, tab, 1), about);
-  assert.equal(verticalTarget(panel, about, -1), tab);
+  const loaded = group([tab, play, next, about, deck, proton, action]);
+  loaded.querySelector = selector => selector === ".dwb-media-controls" ? media : synopsis;
+  assert.equal(verticalTarget(loaded, tab, 1), about);
+  assert.equal(verticalTarget(loaded, about, -1), tab);
+  assert.equal(verticalTarget(loaded, about, 1), deck);
+  assert.equal(verticalTarget(loaded, play, -1), tab);
+  assert.equal(verticalTarget(loaded, play, 1), action);
+  assert.equal(horizontalTarget(loaded, about, -1), next);
+  assert.equal(horizontalTarget(loaded, next, -1), play);
+  assert.equal(horizontalTarget(loaded, next, 1), about);
+  assert.equal(horizontalTarget(loaded, proton, -1), deck);
+  assert.equal(horizontalTarget(loaded, deck, -1), next);
+  synopsis.getBoundingClientRect = () => ({ left: 0 });
+  assert.equal(verticalTarget(loaded, tab, 1), play);
+  assert.equal(verticalTarget(loaded, about, -1), next);
+  assert.equal(horizontalTarget(loaded, about, -1), null);
 });
 
 test("history navigation follows wrapped controls and skips unavailable chart buttons", () => {
@@ -958,24 +959,6 @@ test("Overview ignores old media after switching games and works without ProtonD
   assert.deepEqual(gallery.props.data.screenshots, ["second"]);
   assert.deepEqual(gallery.props.data.genres, ["Indie"]);
   assert.equal(gallery.props.data.tier, undefined);
-});
-
-test("About the Game appears below the player only on its own tab", async t => {
-  const view = await mount(t, { ready: true, count: 1 });
-  const profiles = new detailCache.DetailCache(4, 60000);
-  await profiles.load("GB:1:media", async () => ({ screenshots: ["example"], description: "Explore" }));
-  const { GameOverview } = load("GameOverview.tsx", { react: React, "./utils": utils });
-  const tabs = React.createElement("div", { className: "dwb-detail-tabs" });
-  let tree;
-  function Preview({ showAbout }) {
-    tree = GameOverview.type({ game: view.games[0], profiles, country: "GB", showAbout, children: tabs });
-    return null;
-  }
-  for (const showAbout of [true, false, true]) {
-    await view.render(React.createElement(Preview, { showAbout }));
-    assert.deepEqual(React.Children.toArray(tree.props.children).map(n => n.props.className),
-      ["dwb-showcase", "dwb-detail-tabs", ...(showAbout ? ["dwb-synopsis"] : [])]);
-  }
 });
 
 test("Details cache shares requests, retries failures and evicts old entries", async () => {

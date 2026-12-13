@@ -23,8 +23,6 @@ export interface Profile {
   total?: number;
 }
 interface Props {
-  children: React.ReactNode;
-  showAbout: boolean;
   facts: React.ReactNode;
   game: WishlistGame;
   country: string;
@@ -228,17 +226,17 @@ function Gallery({ data, cinema, toggleCinema, autoplay, sound, toggleSound }: P
 }
 
 export const GameOverview = React.memo(function GameOverview(props: Props) {
-  const { game, hltb, showAbout = true } = props;
+  const { game, hltb } = props;
   const [expanded, setExpanded] = useState(false);
   const [showDeck, setShowDeck] = useState(false);
-  const { data, loading, checkingDeck } = useProfile(props, showAbout && showDeck);
+  const { data, loading, checkingDeck } = useProfile(props, showDeck);
   const box = useRef<HTMLDivElement>(null);
   const hasMedia = !!(data.trailers?.length || data.screenshots?.length);
   const description = data.description || game.shortDescription;
   const tags = [...new Set([...(data.genres ?? []), ...(game.tags ?? []), ...(data.tags ?? [])])];
   const tier = data.tier ? "ProtonDB · " + data.tier : "ProtonDB reports";
   useEffect(() => {
-    if (showAbout && showDeck && !checkingDeck) box.current?.querySelector(".dwb-checks")?.scrollIntoView({ block: "nearest" });
+    if (showDeck && !checkingDeck) box.current?.querySelector(".dwb-checks")?.scrollIntoView({ block: "nearest" });
   }, [showDeck, checkingDeck]);
   useEffect(() => {
     if (!props.cinema) return;
@@ -255,34 +253,33 @@ export const GameOverview = React.memo(function GameOverview(props: Props) {
             {!loading && !game.headerImage && "No media available"}
           </div>
         </div>}
+      <div className={expanded ? "dwb-synopsis is-expanded" : "dwb-synopsis"}>
+        {(description || tags.length > 0 || !!data.features?.length) && <Focusable className="dwb-about" focusClassName="dwb-highlight"
+          onActivate={() => setExpanded(v => !v)} onClick={() => setExpanded(v => !v)}
+          onOKActionDescription={expanded ? "Collapse" : "Read more"}>
+          {description && <div className="dwb-kicker">About this game</div>}
+          <span className={expanded ? "" : "clamped"}>{description}</span>
+          <b>{expanded ? "Show less" : "Read more"}</b>
+        </Focusable>}
+        {props.facts}
+        {tags.length > 0 && <div className="dwb-tags">{tags.slice(0, expanded ? undefined : 5).join(" · ")}</div>}
+        {!!data.features?.length && <div className="dwb-features">{data.features.slice(0, expanded ? undefined : 4).join(" · ")}</div>}
+        {!game.isComingSoon && <div className="dwb-hltb">
+          <div className="dwb-kicker">HowLongToBeat</div>
+          {[["Main story", hltb?.mainHours], ["Main + extras", hltb?.mainExtraHours],
+            ["Completionist", hltb?.completionistHours]].map(([label, hours]) => (
+            <div key={String(label)}>{label}<strong>{formatHltbHours(Number(hours)) || "—"}</strong></div>
+          ))}
+        </div>}
+        <Focusable flow-children="row" className="dwb-deck-links">
+          <DialogButton onClick={() => setShowDeck(v => !v)}>{showDeck ? "Hide Deck checks" : "Deck checks"}</DialogButton>
+          <DialogButton onClick={() => openWebUrl("https://www.protondb.com/app/" + game.appId + "?device=steamDeck")}>
+            {tier} ↗
+          </DialogButton>
+        </Focusable>
+      </div>
     </div>
-    {props.children}
-    {showAbout && <div className={expanded ? "dwb-synopsis is-expanded" : "dwb-synopsis"}>
-      {(description || tags.length > 0 || !!data.features?.length) && <Focusable className="dwb-about" focusClassName="dwb-highlight"
-        onActivate={() => setExpanded(v => !v)} onClick={() => setExpanded(v => !v)}
-        onOKActionDescription={expanded ? "Collapse" : "Read more"}>
-        {description && <div className="dwb-kicker">About this game</div>}
-        <span className={expanded ? "" : "clamped"}>{description}</span>
-        <b>{expanded ? "Show less" : "Read more"}</b>
-      </Focusable>}
-      {props.facts}
-      {tags.length > 0 && <div className="dwb-tags">{tags.slice(0, expanded ? undefined : 5).join(" · ")}</div>}
-      {!!data.features?.length && <div className="dwb-features">{data.features.slice(0, expanded ? undefined : 4).join(" · ")}</div>}
-      {!game.isComingSoon && <div className="dwb-hltb">
-        <div className="dwb-kicker">HowLongToBeat</div>
-        {[["Main story", hltb?.mainHours], ["Main + extras", hltb?.mainExtraHours],
-          ["Completionist", hltb?.completionistHours]].map(([label, hours]) => (
-          <div key={String(label)}>{label}<strong>{formatHltbHours(Number(hours)) || "—"}</strong></div>
-        ))}
-      </div>}
-      <Focusable flow-children="row" className="dwb-deck-links">
-        <DialogButton onClick={() => setShowDeck(v => !v)}>{showDeck ? "Hide Deck checks" : "Deck checks"}</DialogButton>
-        <DialogButton onClick={() => openWebUrl("https://www.protondb.com/app/" + game.appId + "?device=steamDeck")}>
-          {tier} ↗
-        </DialogButton>
-      </Focusable>
-    </div>}
-    {showAbout && showDeck && <div className="dwb-checks">
+    {showDeck && <div className="dwb-checks">
       <strong>Valve · {getDeckCompatInfo(data.category ?? game.deckCategory).label}</strong>
       {data.checks?.map(c => <div key={c.text}>{c.passed ? "✓ " : "• "}{c.text}</div>)}
       {!data.checks?.length && <div>{checkingDeck ? "Loading Deck checks…" : "No detailed Valve checks available."}</div>}
