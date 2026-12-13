@@ -237,8 +237,13 @@ function Gallery({ data, game, cinema, toggleCinema, autoplay, sound, toggleSoun
           const shot = i - movies.length;
           const label = movie ? "Trailer " + (i + 1) + " · " + movie.name : "Screenshot " + (shot + 1);
           const preview = movie ? movie.poster || game.headerImage : data.thumbnails?.[shot] || shots[shot];
+          const previewOnFocus = () => {
+            // Returning to the current thumbnail should preserve paused or manually started playback.
+            if (i !== index) move(i);
+          };
           return <DialogButton key={i} className="dwb-media-thumb" aria-label={label}
             aria-current={i === index} onOKActionDescription={movie ? "Play trailer" : "View screenshot"}
+            onGamepadFocus={previewOnFocus}
             onClick={() => move(i, true)}>
             <img loading="lazy" decoding="async" src={preview} alt="" />
             {movie && <FaPlay aria-hidden="true" />}

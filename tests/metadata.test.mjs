@@ -1804,7 +1804,7 @@ test("Heroic mutes only matching alerts and preserves saved rules", async () => 
   assert.equal(data.length, 2);
 });
 
-test("Media thumbnails switch trailers and full screenshots without changing the game", async t => {
+test("Media focus previews full screenshots and respects trailer autoplay and pause", async t => {
   const view = await mount(t, { ready: true, count: 1 });
   const { GameOverview } = load("GameOverview.tsx", { react: React, "./utils": utils });
   const profiles = new detailCache.DetailCache(4, 60000);
@@ -1814,8 +1814,8 @@ test("Media thumbnails switch trailers and full screenshots without changing the
   }));
   const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
   let overview, player;
-  function Preview() {
-    overview = nodes(GameOverview.type({ game: view.games[0], profiles, country: "GB", autoplay: false }));
+  function Preview({ autoplay = false }) {
+    overview = nodes(GameOverview.type({ game: view.games[0], profiles, country: "GB", autoplay }));
     const gallery = overview.find(n => n.type.name === "Gallery");
     player = nodes(gallery.type(gallery.props));
     return null;
@@ -1824,11 +1824,26 @@ test("Media thumbnails switch trailers and full screenshots without changing the
   const thumbs = () => player.filter(n => n.props.className === "dwb-media-thumb");
   assert.equal(overview.find(n => n.props.className === "dwb-detail-name").props.children, "Game 1");
   assert.deepEqual(thumbs().map(n => nodes(n).find(c => c.type === "img").props.src), ["poster", "small1", "small2"]);
-  await act(async () => thumbs()[2].props.onClick());
+  await act(async () => thumbs()[1].props.onGamepadFocus());
+  assert.ok(player.some(n => n.props.src === "full1"));
+  await act(async () => thumbs()[2].props.onGamepadFocus());
   assert.ok(player.some(n => n.props.src === "full2"));
   assert.equal(thumbs()[2].props["aria-current"], true);
+  await act(async () => thumbs()[0].props.onGamepadFocus());
+  assert.ok(player.some(n => n.props.src === "poster"));
+  const trailer = () => player.find(n => n.type.name === "TrailerVideo");
+  assert.equal(trailer(), undefined);
   await act(async () => thumbs()[0].props.onClick());
-  assert.equal(player.find(n => n.type.name === "TrailerVideo").props.playing, true);
+  await act(async () => thumbs()[0].props.onGamepadFocus());
+  assert.equal(trailer().props.playing, true);
+  await view.render(React.createElement(Preview, { autoplay: true }));
+  await act(async () => thumbs()[1].props.onGamepadFocus());
+  assert.equal(trailer(), undefined);
+  await act(async () => thumbs()[0].props.onGamepadFocus());
+  assert.equal(trailer().props.playing, true);
+  await act(async () => trailer().props.onPlaying(false));
+  await act(async () => thumbs()[0].props.onGamepadFocus());
+  assert.equal(trailer().props.playing, false);
 });
 
 test("Calendar triggers switch sections and collection tabs keep All available", async t => {
