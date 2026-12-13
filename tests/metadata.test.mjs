@@ -1870,9 +1870,9 @@ test("Details gallery stays visible while navigating games and moving down", asy
   assert.equal(open(), true);
   await next();
   assert.equal(open(), true);
-  const slot = label => parseFloat(nodes(tree).find(n => n.props.className === "dwb-strip-tile" &&
-    n.props.children.props["aria-label"] === label)?.props.style["--x"]);
-  const width = () => nodes(tree).find(n => n.props.className === "dwb-strip-track").props.style["--tile"];
+  const slot = label => nodes(tree).find(n => n.props.className === "dwb-strip-tile" &&
+    n.props.children.props["aria-label"] === label)?.props.style.left;
+  const width = () => nodes(tree).find(n => n.props.className === "dwb-strip-tile").props.style.width;
   const initialWidth = width();
   const initialX = slot("Game 3");
   await next();
@@ -1888,6 +1888,51 @@ test("Details gallery stays visible while navigating games and moving down", asy
   await act(async () => panel().onKeyDown({ key: "ArrowDown" }));
   assert.equal(open(), true);
   assert.equal(nodes(tree).find(n => n.props["aria-current"] === true).props["aria-label"], "Game 3");
+});
+
+test("Details places neighbouring capsules in separate slots without transforms", async t => {
+  const view = await mount(t, { ready: true, count: 5 });
+  const previous = [window.ResizeObserver, window.getComputedStyle];
+  let resize, tree;
+  window.ResizeObserver = class {
+    constructor(callback) { resize = callback; }
+    observe() {}
+    disconnect() {}
+  };
+  window.getComputedStyle = () => ({ fontSize: "16px" });
+  t.after(() => { [window.ResizeObserver, window.getComputedStyle] = previous; });
+  const track = { clientWidth: 240, clientHeight: 48 };
+  const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  const find = name => nodes(tree).find(n => n.props.className === name);
+  function Details() {
+    tree = view.GameDetailsPage({ game: view.games[2], games: view.games, country: "US" });
+    find("dwb-strip-track").ref.current = track;
+    return null;
+  }
+  await view.render(React.createElement(Details));
+  const check = selected => {
+    const tiles = nodes(tree).filter(n => n.props.className === "dwb-strip-tile");
+    const slots = tiles.map(n => n.props.style);
+    for (let i = 1; i < slots.length; i++) {
+      assert.ok(slots[i].left >= slots[i - 1].left + slots[i - 1].width);
+    }
+    const visible = tiles.filter(({ props: { style } }) =>
+      style.left >= -0.01 && style.left + style.width <= track.clientWidth + 0.01);
+    assert.ok(visible.length >= 3);
+    const current = visible.find(n => n.props.children.props["aria-current"]);
+    assert.equal(current.props.children.props["aria-label"], selected);
+    assert.deepEqual(find("dwb-strip-selection").props.style, current.props.style);
+  };
+  check("Game 3");
+  const press = button => act(async () => nodes(tree).find(n => n.props.onButtonDown).props
+    .onButtonDown({ detail: { button }, stopPropagation() {}, preventDefault() {} }));
+  await press(8);
+  await press(8);
+  check("Game 5");
+  track.clientWidth = 520;
+  await act(async () => resize());
+  await press(7);
+  check("Game 4");
 });
 
 test("Status buttons show Valve and ProtonDB ratings and still open checks and reports", async t => {

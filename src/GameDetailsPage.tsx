@@ -20,6 +20,7 @@ import { DETAIL_CSS } from "./detailStyles";
 
 const tabs = ["All Deals", "Price History"] as const;
 const sorts = ["Cheapest first", "Biggest discount", "Ending soon"] as const;
+const CAPSULE_RATIO = 231 / 87;
 
 function useGameStrip(index: number, total: number) {
   const track = useRef<HTMLDivElement>(null);
@@ -30,14 +31,16 @@ function useGameStrip(index: number, total: number) {
     const measure = () => {
       const { clientWidth: width, clientHeight: height } = row;
       if (!width || !height) return;
-      const gap = parseFloat(window.getComputedStyle(row).fontSize) * .5;
-      setSize({ width, tile: Math.min(width, height * 231 / 87), gap });
+      const gap = Math.min(parseFloat(window.getComputedStyle(row).fontSize) * .5, width / 20);
+      const count = Math.min(total, 3);
+      const tile = Math.min(height * CAPSULE_RATIO, (width - (count - 1) * gap) / count);
+      setSize({ width, tile, gap });
     };
     measure();
     const observer = new window.ResizeObserver(measure);
     observer.observe(row);
     return () => observer.disconnect();
-  }, []);
+  }, [total]);
 
   // Keep the capsule size fixed. Only the strip offset changes at either end.
   const { width, tile, gap } = size;
@@ -47,11 +50,11 @@ function useGameStrip(index: number, total: number) {
     Math.min(span - width, Math.max(0, index * pitch - (width - tile) / 2));
   const start = Math.max(0, Math.ceil(offset / pitch - 1e-6));
   const end = Math.min(total, Math.floor((offset + width + gap) / pitch + 1e-6));
-  const geometry = { "--tile": tile + "px" } as React.CSSProperties;
-  const slot = (pos: number) => ({ "--x": (pos * pitch - offset) + "px" } as React.CSSProperties);
+  // Keep tiles separated even when Steam themes disable transforms.
+  const slot = (pos: number) => ({ left: pos * pitch - offset, width: tile, height: tile / CAPSULE_RATIO });
   // Only let a partial neighbour take focus when some artwork is visible.
   const buffer = (pos: number) => pos * pitch + tile <= offset + 1 || pos * pitch >= offset + width - 1;
-  return { track, geometry, slot, start, end, buffer, first: Math.max(0, start - 2) };
+  return { track, slot, start, end, buffer, first: Math.max(0, start - 2) };
 }
 
 function ShopIcon({ shop }: { shop: string }) {
@@ -343,7 +346,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
               <Focusable flow-children="row" className="dwb-detail-nav">
                 <div className="dwb-strip">
                   <DialogButton aria-label="Previous game" disabled={!index} onClick={() => move(-1)}><span className="dwb-bumper">LT</span></DialogButton>
-                  <div ref={strip.track} className="dwb-strip-track" style={strip.geometry}>
+                  <div ref={strip.track} className="dwb-strip-track">
                     {sequence.slice(strip.first, strip.end + 2).map((item, offset) => {
                       const pos = strip.first + offset;
                       const buffer = strip.buffer(pos);

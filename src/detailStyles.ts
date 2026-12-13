@@ -83,13 +83,11 @@ export const DETAIL_CSS = `
   position:relative; flex:1; min-width:0; height:100%; max-height:4em;
   overflow:clip; overflow-clip-margin:.4em; clip-path:inset(-.4em -2px);
 }
-/* Keyed tiles retain their current translation when the player reverses direction. */
 .dwb-strip-tile,.dwb-strip-selection {
-  position:absolute; top:0; left:0; width:var(--tile); height:100%;
-  transform:translateX(var(--x));
+  position:absolute; inset-block:0; margin-block:auto; max-height:100%;
 }
 .dwb-strip :is(.dwb-strip-tile,.dwb-strip-selection) {
-  transition:transform .22s cubic-bezier(.2,.75,.25,1);
+  transition:left .22s cubic-bezier(.2,.75,.25,1);
 }
 .dwb-strip-selection {
   pointer-events:none; border-radius:.3em;
