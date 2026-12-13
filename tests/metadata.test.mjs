@@ -530,8 +530,16 @@ test("Details gallery, on-screen bumpers and independent trailer preferences", a
   const click = label => act(async () => nodes(tree).find(n => n.props["aria-label"] === label).props.onClick());
   const heroes = () => nodes(tree).filter(n => n.props.className === "dwb-hero");
   await view.render(React.createElement(Details));
+  const rail = () => find("data-open");
+  assert.equal(rail()["data-open"], false);
   assert.equal(heroes().length, 5);
+  assert.equal(heroes()[0].props["data-edge"], "left");
+  assert.equal(heroes().at(-1).props["data-edge"], "right");
   assert.equal(heroes()[2].props["aria-current"], true);
+  await click("Game 6");
+  assert.equal(rail()["data-open"], true);
+  await click("Game 7");
+  assert.equal(heroes().at(-1).props["data-edge"], undefined);
   await click("Game 6");
   assert.equal(find("autoplay").game.appId, 6);
   assert.equal(find("autoplay").autoplay, true);
@@ -548,6 +556,7 @@ test("Details gallery, on-screen bumpers and independent trailer preferences", a
   assert.deepEqual(nodes(tree).filter(n => n.props.className?.split(" ").includes("dwb-detail-tab"))
     .map(n => n.props.children), ["All Deals", "Price History"]);
   await click("Next tab");
+  assert.equal(rail()["data-open"], false);
   assert.equal(find("listing").tab, "Price History");
   assert.equal(nodes(tree).find(n => n.props.autoplay !== undefined).key, overviewKey);
   assert.equal(find("sound").sound, false);
@@ -1668,4 +1677,44 @@ test("Artwork swaps on load, discards outdated requests and respects text titles
   assert.deepEqual(result.scenes.map(s => s.src), [images[0].src, "header3"]);
   assert.equal(result.logo, "");
   await view.unmount();
+});
+
+test("Details strip renews its idle timer on navigation and retracts on Down", async t => {
+  const view = await mount(t, { ready: true, count: 7 });
+  const original = [window.setTimeout, window.clearTimeout];
+  const timers = new Set();
+  window.setTimeout = (fn, ms) => {
+    if (ms !== 2500) return original[0](fn, ms);
+    const id = () => fn();
+    timers.add(id);
+    return id;
+  };
+  window.clearTimeout = id => { if (!timers.delete(id)) original[1](id); };
+  t.after(() => { [window.setTimeout, window.clearTimeout] = original; });
+  let tree;
+  function Details() {
+    tree = view.GameDetailsPage({ game: view.games[0], games: view.games, country: "US" });
+    return null;
+  }
+  await view.render(React.createElement(Details));
+  const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  const panel = () => nodes(tree).find(n => n.props.onButtonDown).props;
+  const open = () => nodes(tree).find(n => n.props.className === "dwb-strip").props["data-open"];
+  const next = () => act(async () => panel().onButtonDown({ detail: { button: 8 }, stopPropagation() {}, preventDefault() {} }));
+  assert.equal(open(), false);
+  await next();
+  assert.equal(open(), true);
+  const [old] = timers;
+  await next();
+  assert.equal(timers.has(old), false);
+  assert.equal(timers.size, 1);
+  await act(async () => [...timers][0]());
+  assert.equal(open(), false);
+  await next();
+  await act(async () => panel().onKeyDown({ key: "ArrowDown" }));
+  assert.equal(open(), false);
+  assert.equal(timers.size, 0);
+  await next();
+  await view.unmount();
+  assert.equal(timers.size, 0);
 });

@@ -22,6 +22,44 @@ import { DETAIL_CSS } from "./detailStyles";
 const tabs = ["All Deals", "Price History"] as const;
 const sorts = ["Cheapest first", "Biggest discount", "Ending soon"] as const;
 
+function useGameStrip(index: number, total: number) {
+  const track = useRef<HTMLDivElement>(null);
+  const [capacity, setCapacity] = useState(3);
+  const [open, setOpen] = useState(false);
+  const timer = useRef<number>();
+  const hide = useCallback(() => {
+    window.clearTimeout(timer.current);
+    setOpen(false);
+  }, []);
+  const show = useCallback(() => {
+    window.clearTimeout(timer.current);
+    setOpen(true);
+    timer.current = window.setTimeout(hide, 2500);
+  }, [hide]);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  useLayoutEffect(() => {
+    const row = track.current;
+    if (!row) return;
+    const measure = () => {
+      const width = row.clientWidth;
+      if (!width) return;
+      // Leave a half tile at either edge and an odd number of whole tiles.
+      const em = parseFloat(window.getComputedStyle(row).fontSize);
+      setCapacity(Math.max(1, 2 * Math.round(width / (18 * em)) - 1));
+    };
+    measure();
+    const observer = new window.ResizeObserver(measure);
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, []);
+
+  const count = total <= capacity + 1 ? total : capacity;
+  const start = Math.max(0, Math.min(index - Math.floor(count / 2), total - count));
+  const end = start + count;
+  return { track, open, show, hide, start, end, first: Math.max(0, start - 1) };
+}
+
 function ShopIcon({ shop }: { shop: string }) {
   const Icon = /humble/i.test(shop) ? SiHumblebundle : /^gog/i.test(shop) ? SiGogdotcom :
     /^epic/i.test(shop) ? SiEpicgames : /^ubisoft/i.test(shop) ? SiUbisoft :
@@ -88,7 +126,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   const [logos, toggleLogos] = useDetailPreference("dwb-detail-logos");
   const { scenes, accent, logo } = useDetailArt(game, logos);
   const [sound, toggleSound] = useDetailPreference("dwb-trailer-sound");
-  const firstHero = Math.max(0, Math.min(index - 2, sequence.length - 5));
+  const strip = useGameStrip(index, sequence.length);
   const panel = useRef<HTMLDivElement>(null);
   const [profiles] = useState(() => new DetailCache<Profile>(96, 120_000));
   const [deals] = useState(() => new DetailCache<GameDealsResponse>(24, 60_000, r => !r.itadError));
@@ -179,10 +217,14 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     showModal(<ActionMenu title={game.name} actions={list} />);
   };
   const moveFocus = (source: EventTarget | null, step: -1 | 1, horizontal = false) => {
+    if (!horizontal && step === 1) strip.hide();
     const root = panel.current;
     if (!root) return false;
+    const inStrip = (source as Element | null)?.closest?.(".dwb-detail-nav");
+    if (horizontal && inStrip) strip.show();
     const target = (horizontal ? horizontalTarget : verticalTarget)(root, source, step);
     if (!target) return false;
+    if (step === -1 && target.closest(".dwb-detail-nav")) strip.show();
     if (!target.matches(".gpfocus, .dwb-highlight, :focus") && !focusGamepadElement(null, target)) return false;
     revealControl(root, target);
     return true;
@@ -213,11 +255,13 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   }, [index, tabRequest]);
 
   const selectTab = (i: number) => {
+    strip.hide();
     setTabIndex(i);
     setTabRequest(n => n + 1);
   };
   const switchTab = (step: number) => selectTab((tabIndex + step + tabs.length) % tabs.length);
   const move = (step: number) => {
+    strip.show();
     const next = sequence[index + step];
     if (!next || !step) return;
     setIndex(index + step);
@@ -272,17 +316,34 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
           else switchTab(button === BUMPER_LEFT ? -1 : 1);
         }}>
         <Focusable flow-children="row" className="dwb-detail-nav">
-          <DialogButton onClick={close}><FaArrowLeft /> Back</DialogButton>
-          <DialogButton aria-label="Previous game" disabled={!index} onClick={() => move(-1)}><FaChevronLeft /> LT</DialogButton>
-          {sequence.slice(firstHero, firstHero + 5).map((item, offset) => (
-            <DialogButton key={item.appId} className="dwb-hero" aria-label={item.name}
-              aria-current={item.appId === game.appId} preferredFocus={item.appId === game.appId}
-              onClick={() => move(firstHero + offset - index)}>
-              <img title={item.name} data-dcc-ignore="true" src={item.headerImage} alt={item.name} />
-            </DialogButton>
-          ))}
-          <DialogButton aria-label="Next game" disabled={index === sequence.length - 1} onClick={() => move(1)}>RT <FaChevronRight /></DialogButton>
-          <span>{index + 1} / {sequence.length}</span>
+          <div className="dwb-strip" data-open={strip.open}
+            onPointerMove={strip.show}
+            onClickCapture={event => {
+              if (!strip.open && event.detail > 0) {
+                event.preventDefault();
+                event.stopPropagation();
+              }
+              strip.show();
+            }}
+            onFocusCapture={event => {
+              if (!event.target.matches("[aria-current=true]")) strip.show();
+            }}>
+            <DialogButton onClick={close}><FaArrowLeft /> Back</DialogButton>
+            <DialogButton aria-label="Previous game" disabled={!index} onClick={() => move(-1)}><FaChevronLeft /> LT</DialogButton>
+            <div ref={strip.track} className="dwb-strip-track">
+              {sequence.slice(strip.first, strip.end + 1).map((item, offset) => {
+                const pos = strip.first + offset;
+                return <DialogButton key={item.appId} className="dwb-hero" aria-label={item.name}
+                  data-edge={pos < strip.start ? "left" : pos >= strip.end ? "right" : undefined}
+                  aria-current={pos === index} preferredFocus={pos === index}
+                  onClick={() => move(pos - index)}>
+                  <img title={item.name} data-dcc-ignore="true" src={item.headerImage} alt={item.name} />
+                </DialogButton>;
+              })}
+            </div>
+            <DialogButton aria-label="Next game" disabled={index === sequence.length - 1} onClick={() => move(1)}>RT <FaChevronRight /></DialogButton>
+            <span>{index + 1} / {sequence.length}</span>
+          </div>
         </Focusable>
         <div className="dwb-detail-layout">
           <div className="dwb-detail-info">
