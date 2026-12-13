@@ -34,7 +34,7 @@ function useGameStrip(index: number, total: number) {
   const show = useCallback(() => {
     window.clearTimeout(timer.current);
     setOpen(true);
-    timer.current = window.setTimeout(hide, 2500);
+    timer.current = window.setTimeout(hide, 1500);
   }, [hide]);
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
@@ -363,6 +363,13 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
           <div className="dwb-detail-info">
             <div className="dwb-detail-name" title={game.name}>{logo ? <img src={logo} crossOrigin="anonymous" alt={game.name} /> : game.name}</div>
             <HeaderPrice {...prices} history={history} />
+            {sequence.length > 1 && <div className="dwb-strip-hint" data-expanded={strip.open}
+              onClick={strip.show} title="Browse games with LT and RT">
+              <kbd>LT</kbd>
+              <span>Browse games</span>
+              <small>{index + 1} / {sequence.length}</small>
+              <kbd>RT</kbd>
+            </div>}
           </div>
           <div className="dwb-detail-pane">
             <Focusable className="dwb-details-content" flow-children="column">

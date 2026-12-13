@@ -531,7 +531,12 @@ test("Details gallery, on-screen bumpers and independent trailer preferences", a
   const heroes = () => nodes(tree).filter(n => n.props.className === "dwb-hero");
   await view.render(React.createElement(Details));
   const rail = () => find("data-open");
+  const hint = () => nodes(tree).find(n => n.props.className === "dwb-strip-hint").props;
   assert.equal(rail()["data-open"], false);
+  assert.equal(hint()["data-expanded"], false);
+  await act(async () => hint().onClick());
+  assert.equal(rail()["data-open"], true);
+  assert.equal(hint()["data-expanded"], true);
   assert.equal(heroes().length, 5);
   assert.equal(heroes()[0].props["data-edge"], "left");
   assert.equal(heroes().at(-1).props["data-edge"], "right");
@@ -557,6 +562,7 @@ test("Details gallery, on-screen bumpers and independent trailer preferences", a
     .map(n => n.props.children), ["All Deals", "Price History"]);
   await click("Next tab");
   assert.equal(rail()["data-open"], false);
+  assert.equal(hint()["data-expanded"], false);
   assert.equal(find("listing").tab, "Price History");
   assert.equal(nodes(tree).find(n => n.props.autoplay !== undefined).key, overviewKey);
   assert.equal(find("sound").sound, false);
@@ -1684,7 +1690,7 @@ test("Details strip renews its idle timer on navigation and retracts on Down", a
   const original = [window.setTimeout, window.clearTimeout];
   const timers = new Set();
   window.setTimeout = (fn, ms) => {
-    if (ms !== 2500) return original[0](fn, ms);
+    if (ms !== 1500) return original[0](fn, ms);
     const id = () => fn();
     timers.add(id);
     return id;

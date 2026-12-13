@@ -32,6 +32,31 @@ export const DETAIL_CSS = `
   display:grid !important; grid-template-columns:minmax(0,1fr) auto; flex:none; align-items:baseline;
   gap:.65em; min-width:0; padding:0 .3em;
 }
+/* Steam's status bar can cover the docked artwork. Keep the trigger hint in the title row. */
+.dwb-detail-info:has(.dwb-strip-hint) { grid-template-columns:minmax(0,1fr) auto auto; }
+.dwb-strip-hint {
+  grid-column:2; grid-row:1; align-self:center; display:flex; align-items:center; gap:.55em;
+  font-size:.85em; font-weight:600; white-space:nowrap; color:#e0ebf4; cursor:pointer;
+}
+.dwb-strip-hint[data-expanded=true] { visibility:hidden; }
+.dwb-strip-hint kbd {
+  font:inherit; font-size:.9em; line-height:1.4; border:1px solid currentColor; padding:0 .38em;
+  color:rgb(var(--dwb-accent)); background:#091725aa; border-radius:.55em .55em .22em .22em;
+}
+.dwb-strip-hint small { color:#bbccdb; font-size:1em; font-variant-numeric:tabular-nums; }
+.dwb-strip-hint:hover { color:rgb(var(--dwb-accent)); }
+@media(max-width:980px) {
+  .dwb-strip-hint small { display:none; }
+}
+@media(max-width:720px) {
+  .dwb-strip-hint span { display:none; }
+  .dwb-strip-hint small { display:inline; }
+}
+@media(max-width:560px) {
+  .dwb-detail-info:has(.dwb-strip-hint) { grid-template-columns:minmax(0,1fr) auto; }
+  .dwb-strip-hint { grid-column:1/-1; grid-row:2; justify-self:center; }
+  .dwb-strip-hint span { display:inline; }
+}
 .dwb-detail-badges:empty { display:none; }
 .dwb-in-family,.dwb-offer-summary {
   min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
