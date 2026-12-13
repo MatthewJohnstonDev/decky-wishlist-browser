@@ -531,7 +531,7 @@ class PluginEndToEndTest(unittest.TestCase):
                 mock.patch.object(self.plugin, "_resolve_itad_for_ids_sync",
                                   return_value=({}, {2: {"current": {"priceCents": 500}}}, None)) as itad:
             result = asyncio.run(self.plugin.get_alert_prices([1, 2, 1, -3, True], "US"))
-            store.assert_called_once_with([1, 2], "GB", False)
+            store.assert_called_once_with([1, 2], "GB", False, include_tags=False)
             itad.assert_called_once_with([1, 2], "GB", "test-only", False, [35],
                                          self.plugin._settings["itadDrmFilter"])
             self.assertEqual(result["items"][0]["priceCents"], 999)
@@ -1445,6 +1445,45 @@ class PluginEndToEndTest(unittest.TestCase):
         self.assertEqual(len(reloaded), len(big_ids))
         self.assertEqual(reloaded[649], "gid-649")
 
+    def test_preload_discards_hltb_config_when_cleared_during_decode(self):
+        cache = self.plugin._cache
+        self.plugin._ensure_initialized()
+        self.plugin._write_store_cache([{"appId": 42, "controllerSupport": "full"}], "US")
+        cache.write_kv("hltb_config", json.dumps({"searchUrl": "https://example.com/search"}))
+        loads = json.loads
+
+        def decode(payload):
+            # All SQLite rows have been read, but the L1 generation check is still pending.
+            if "controllerSupport" in payload:
+                cache.clear_caches()
+            return loads(payload)
+
+        with mock.patch.object(json, "loads", side_effect=decode):
+            self.assertIsNone(cache.preload_l1_sync())
+        self.assertFalse(cache.store_mem)
+
+    def test_preload_cannot_restore_hltb_config_after_reset(self):
+        self.plugin._ensure_initialized()
+        cache = self.plugin._cache
+        url = "https://example.com/search"
+        cache.write_kv("hltb_config", json.dumps({"searchUrl": url}))
+        preload = cache.preload_l1_sync
+
+        def preload_then_clear():
+            cfg = preload()
+            self.assertEqual(cfg[0], url)
+            self.assertTrue(asyncio.run(self.plugin.clear_cache())["ok"])
+            return cfg
+
+        with mock.patch.object(cache, "preload_l1_sync", side_effect=preload_then_clear):
+            self.plugin._preload_l1_cache_sync()
+        self.assertIsNone(self.plugin._hltb._config)
+
+        # A new preload in the current generation still works.
+        cache.write_kv("hltb_config", json.dumps({"searchUrl": url}))
+        self.plugin._preload_l1_cache_sync()
+        self.assertEqual(self.plugin._hltb._config[0], url)
+
     def test_startup_l1_preload_and_wishlist_request_coalescing(self):
         # Populate SQLite via first plugin instance
         self.plugin._write_store_cache(
@@ -1583,6 +1622,645 @@ class PluginEndToEndTest(unittest.TestCase):
         cleared = asyncio.run(self.plugin.clear_cache())
         self.assertTrue(cleared["ok"])
         self.assertEqual(asyncio.run(self.plugin.get_ignored_apps()), [413150, 1145360])
+
+    def test_bounded_key_file_read_and_nonblocking_settings_save(self):
+        import threading as _threading
+
+        big_file = str(Path(self.tmpdir.name) / "large-key.txt")
+        with open(big_file, "wb") as fh:
+            fh.write(b"ITAD_API_KEY=bounded-key-123\n" + b"X" * 10000)
+
+        read_sizes = []
+        orig_open = Path.open
+
+        def tracked_open(p, *args, **kwargs):
+            handle = orig_open(p, *args, **kwargs)
+            if str(p) == big_file:
+                orig_read = handle.read
+
+                def bounded_read(n=-1):
+                    read_sizes.append(n)
+                    return orig_read(n)
+
+                handle.read = bounded_read
+            return handle
+
+        with mock.patch.object(Path, "open", tracked_open), mock.patch.object(
+            self.plugin, "test_itad_key", return_value={"ok": True, "message": "ok"}
+        ):
+            res = asyncio.run(self.plugin.import_itad_key_from_file(big_file))
+        self.assertTrue(res["ok"])
+        self.assertEqual(read_sizes, [4096])
+
+        # Verify save_settings executes disk write off the event-loop thread
+        caller_thread = _threading.current_thread()
+        disk_threads = []
+        orig_save = self.plugin._save_settings_to_disk
+
+        def spy_save(settings_dict):
+            disk_threads.append(_threading.current_thread())
+            return orig_save(settings_dict)
+
+        with mock.patch.object(self.plugin, "_save_settings_to_disk", side_effect=spy_save):
+            saved = asyncio.run(self.plugin.save_settings({"country": "NZ"}))
+        self.assertEqual(saved["country"], "NZ")
+        self.assertEqual(len(disk_threads), 1)
+        self.assertIsNot(disk_threads[0], caller_thread)
+
+    def test_cache_rollback_l1_after_commit_and_preload_lru_order(self):
+        import sqlite3 as _sqlite3
+        import time as _time
+
+        # Failing SQLite batch rolls back cleanly and never publishes failed rows to L1
+        with self.plugin._db_lock:
+            self.plugin._cache._db_conn.execute(
+                "CREATE TRIGGER fail_second_store BEFORE INSERT ON store_items "
+                "WHEN NEW.app_id = 2 BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+            )
+            self.plugin._cache._db_conn.commit()
+        try:
+            with self.assertRaises(_sqlite3.IntegrityError):
+                self.plugin._write_store_cache(
+                    [
+                        {"appId": 1, "name": "One", "controllerSupport": "full"},
+                        {"appId": 2, "name": "Two", "controllerSupport": "full"},
+                    ],
+                    "US",
+                )
+            with self.plugin._db_lock:
+                self.assertFalse(self.plugin._cache._db_conn.in_transaction)
+            with self.plugin._mem_lock:
+                self.assertNotIn((1, "US"), self.plugin._store_mem)
+                self.assertNotIn((2, "US"), self.plugin._store_mem)
+            # Subsequent write must not commit the failed row 1
+            self.plugin._write_store_cache(
+                [{"appId": 3, "name": "Three", "controllerSupport": "full"}], "US"
+            )
+            with self.plugin._db_lock:
+                rows = [
+                    r[0]
+                    for r in self.plugin._cache._db_conn.execute(
+                        "SELECT app_id FROM store_items ORDER BY app_id"
+                    ).fetchall()
+                ]
+            self.assertEqual(rows, [3])
+        finally:
+            with self.plugin._db_lock:
+                self.plugin._cache._db_conn.execute("DROP TRIGGER IF EXISTS fail_second_store")
+                self.plugin._cache._db_conn.commit()
+
+        # Startup preload preserves LRU order (older evicted before newer)
+        now = _time.time()
+        with self.plugin._db_lock:
+            with self.plugin._cache._db_conn:
+                self.plugin._cache._db_conn.execute("DELETE FROM store_items")
+                self.plugin._cache._db_conn.executemany(
+                    "INSERT INTO store_items(app_id, country, payload, fetched_at) VALUES (?, ?, ?, ?)",
+                    [
+                        (10, "US", '{"appId":10,"name":"Older","controllerSupport":"full"}', now - 100),
+                        (20, "US", '{"appId":20,"name":"Newer","controllerSupport":"full"}', now - 10),
+                    ],
+                )
+        cache2 = main.CacheStore(self.plugin.db_path)
+        cache2.init_db()
+        try:
+            cache2.store_mem = main.BoundedLRUDict(2)
+            cache2.preload_l1_sync()
+            cache2.store_mem[(30, "US")] = ({"appId": 30, "name": "Newest", "controllerSupport": "full"}, now)
+            self.assertNotIn((10, "US"), cache2.store_mem)
+            self.assertIn((20, "US"), cache2.store_mem)
+            self.assertIn((30, "US"), cache2.store_mem)
+
+            # read_any_cached_store_names picks freshest fetched_at timestamp, not LRU access order
+            cache2.store_mem = main.BoundedLRUDict(10)
+            cache2.store_mem[(50, "US")] = ({"appId": 50, "name": "Old Name"}, now - 500)
+            cache2.store_mem[(50, "GB")] = ({"appId": 50, "name": "Fresh Name"}, now - 10)
+            # Touch older entry so it sits at LRU tail
+            _ = cache2.store_mem.get((50, "US"))
+            self.assertEqual(cache2.read_any_cached_store_names([50])[50], "Fresh Name")
+        finally:
+            cache2.close()
+
+    def test_http_pool_malformed_urls_raise_url_error_before_connecting(self):
+        pool = self.plugin._http_pool
+        for url in ("https://example.com:bad/", "https://example.com:70000/", "https://[invalid/"):
+            with self.subTest(initial=url), mock.patch.object(pool, "_borrow") as borrow:
+                with self.assertRaises(urllib.error.URLError):
+                    pool.request("GET", url)
+                borrow.assert_not_called()
+
+            conn = mock.Mock()
+            conn.getresponse.return_value = mock.Mock(status=302, headers={"Location": url}, will_close=True)
+            with self.subTest(redirect=url), mock.patch.object(pool, "_borrow", return_value=(conn, False)) as borrow:
+                with self.assertRaises(urllib.error.URLError):
+                    pool.request("GET", "https://example.com/")
+                borrow.assert_called_once()
+
+    def test_http_pool_timeout_post_incomplete_read_and_redirect_headers(self):
+        import http.client as _hc
+        import email.message as _em
+
+        pool = main.HttpConnectionPool(self.plugin._ssl_ctx)
+
+        # 1. TimeoutError on reused POST does not retry and closes connection
+        fake_conn = mock.MagicMock()
+        fake_conn.sock = object()
+        fake_conn.getresponse.side_effect = TimeoutError("timed out")
+        pool._release(("https", "example.com", 443), fake_conn)
+        with self.assertRaises(TimeoutError):
+            pool.request("POST", "https://example.com/submit", body=b"{}")
+        self.assertEqual(fake_conn.request.call_count, 1)
+        self.assertEqual(fake_conn.close.call_count, 1)
+
+        # 2. IncompleteRead closes connection cleanly
+        fake_conn2 = mock.MagicMock()
+        fake_conn2.sock = object()
+        fake_resp2 = mock.MagicMock()
+        fake_resp2.read.side_effect = _hc.IncompleteRead(b"part")
+        fake_conn2.getresponse.return_value = fake_resp2
+        with mock.patch.object(pool, "_borrow", return_value=(fake_conn2, False)):
+            with self.assertRaises(_hc.IncompleteRead):
+                pool.request("GET", "https://example.com/stream")
+        self.assertEqual(fake_conn2.close.call_count, 1)
+
+        # 3. Cross-origin 303 POST->GET redirect strips auth and body headers
+        sent = []
+
+        def make_conn(_key):
+            c = mock.MagicMock()
+            c.sock = object()
+
+            def do_req(method, target, body=None, headers=None):
+                sent.append((method, target, body, dict(headers or {})))
+
+            c.request.side_effect = do_req
+            r = mock.MagicMock()
+            r.will_close = False
+            hdrs = _em.Message()
+            if len(sent) == 0:
+                r.status = 303
+                r.reason = "See Other"
+                hdrs["Location"] = "https://other.example.net/final"
+                r.headers = hdrs
+                r.read.return_value = b""
+            else:
+                r.status = 200
+                r.reason = "OK"
+                r.headers = hdrs
+                r.read.return_value = b"ok"
+            c.getresponse.return_value = r
+            return c, False
+
+        with mock.patch.object(pool, "_borrow", side_effect=make_conn):
+            out = pool.request(
+                "POST",
+                "https://origin.example.com/start",
+                body=b'{"a":1}',
+                headers={"Authorization": "Bearer secret", "Content-Type": "application/json"},
+            )
+        self.assertEqual(out, b"ok")
+        self.assertEqual(sent[1][0], "GET")
+        self.assertIsNone(sent[1][2])
+        lowered = {k.lower() for k in sent[1][3]}
+        self.assertNotIn("authorization", lowered)
+        self.assertNotIn("content-type", lowered)
+
+    def test_read_only_post_retries_only_a_stale_pooled_socket_once(self):
+        import http.client as hc
+
+        pool = self.plugin._http_pool
+        url = "https://example.com/search"
+        for error in (hc.RemoteDisconnected(), ConnectionResetError(), BrokenPipeError()):
+            with self.subTest(error=type(error).__name__):
+                stale, fresh = mock.MagicMock(), mock.MagicMock()
+                stale.getresponse.side_effect = error
+                fresh.getresponse.return_value = mock.Mock(
+                    status=200, headers={}, will_close=True, read=lambda: b'{"data":[]}'
+                )
+                with mock.patch.object(pool, "_borrow", return_value=(stale, True)) as borrow, \
+                        mock.patch.object(pool, "_connect", return_value=fresh) as connect:
+                    self.assertEqual(self.plugin._http_post_json(url, {"id": 1}), {"data": []})
+                borrow.assert_called_once()
+                connect.assert_called_once()
+                stale.close.assert_called_once()
+                fresh.request.assert_called_once_with(*stale.request.call_args.args, **stale.request.call_args.kwargs)
+
+        for reused, opt_in, error in (
+            (True, False, hc.RemoteDisconnected()),
+            (False, True, ConnectionResetError()),
+            (True, True, TimeoutError()),
+            (True, True, hc.IncompleteRead(b"part")),
+        ):
+            conn = mock.MagicMock()
+            conn.getresponse.side_effect = error
+            with mock.patch.object(pool, "_borrow", return_value=(conn, reused)), \
+                    mock.patch.object(pool, "_connect") as connect:
+                with self.assertRaises(type(error)):
+                    pool.post_json(url, {}, retry_stale=opt_in)
+                connect.assert_not_called()
+                conn.close.assert_called_once()
+
+    def test_hltb_interrupted_responses_are_transient_and_never_cached(self):
+        import http.client as hc
+
+        for error in (hc.IncompleteRead(b"part"), hc.BadStatusLine("bad")):
+            with mock.patch.object(self.plugin, "_query_hltb_sync", side_effect=error):
+                result = asyncio.run(self.plugin.fetch_hltb_batch([{"appId": 501, "name": "Game"}]))
+            self.assertTrue(result["results"]["501"]["transient"])
+            self.assertEqual(self.plugin._cache.read_hltb_batch([501]), {})
+
+    def test_hltb_changed_init_endpoint_invalidates_unexpired_token(self):
+        client = self.plugin._hltb
+        old = "https://howlongtobeat.com/api/old"
+        new = "https://howlongtobeat.com/api/new"
+        client.set_preloaded_config((old, old + "/init", 0), expected_gen=client.config_generation)
+        with mock.patch.object(client._cache, "read_kv", return_value=json.dumps(
+            {"searchUrl": new, "initUrl": new + "/init"}
+        )), mock.patch.object(client, "_http_get_text", side_effect=['{"token":"old"}', '{"token":"new"}']):
+            self.assertEqual(client.get_auth_sync(old + "/init")[0], "old")
+            _, init_url = client.discover_config_sync()
+            self.assertEqual(client.get_auth_sync(init_url)[0], "new")
+
+    def test_hltb_failed_auth_refresh_does_not_reuse_rejected_token(self):
+        client = self.plugin._hltb
+        url = "https://howlongtobeat.com/api/search/site"
+        for code, path in [(403, "/api/search/site"), (404, "/api/new")]:
+            with self.subTest(code=code):
+                client.reset_cache()
+                client.set_preloaded_config((url, url + "/init", time.time()), expected_gen=client.config_generation)
+                auth = iter(['{"token":"old"}', '{}', '{"token":"new"}'])
+                posted = []
+
+                def get(url, headers=None):
+                    if "/init?" in url:
+                        return next(auth)
+                    if url.endswith(".js"):
+                        return f'fetch("{path}",{{method:"POST"}})'
+                    return '<script src="/_next/static/chunks/_app.js"></script>'
+
+                def post(url, payload, headers=None):
+                    posted.append(headers.get("x-auth-token"))
+                    if len(posted) == 1:
+                        raise urllib.error.HTTPError(url, code, "Rejected", {}, None)
+                    return {"data": []}
+
+                with mock.patch.object(client, "_http_get_text", side_effect=get), \
+                     mock.patch.object(client, "_http_post_json", side_effect=post):
+                    client.query_sync(1, "First")
+                    client.query_sync(2, "Second")
+                self.assertEqual(posted, ["old", None, "new"])
+
+    def test_hltb_429_transient_cooldown_and_403_coalesced_rediscovery(self):
+        import concurrent.futures as _cf
+        import time as _time
+
+        # 1. HTTP 429 cooldown is transient and not persisted to SQLite
+        err429 = urllib.error.HTTPError("https://howlongtobeat.com/api/search/site", 429, "Too Many", {}, None)
+        self.addCleanup(err429.close)
+        self.plugin._hltb._config = ("https://howlongtobeat.com/api/search/site", None, _time.time())
+        with mock.patch.object(self.plugin._hltb, "_http_post_json", side_effect=err429):
+            res = asyncio.run(
+                self.plugin.fetch_hltb_batch(
+                    [{"appId": 701, "name": "Alpha"}, {"appId": 702, "name": "Beta"}]
+                )
+            )
+        self.assertTrue(res["results"]["701"].get("transient"))
+        self.assertTrue(res["results"]["702"].get("transient"))
+        self.assertEqual(self.plugin._cache.read_hltb_batch([701, 702]), {})
+
+        # After cooldown elapses, retry succeeds
+        self.plugin._hltb._rate_limit_until = 0.0
+        with mock.patch.object(
+            self.plugin._hltb,
+            "_http_post_json",
+            return_value={"data": [{"game_name": "Alpha", "comp_main": 36000}]},
+        ):
+            res2 = asyncio.run(self.plugin.fetch_hltb_batch([{"appId": 701, "name": "Alpha"}]))
+        self.assertEqual(res2["results"]["701"]["status"], "ok")
+
+        # 2. Four concurrent 403s trigger only ONE homepage rediscovery
+        self.plugin._hltb.reset_cache()
+        self.plugin._hltb._config = ("https://howlongtobeat.com/api/old", None, _time.time())
+        self.plugin._hltb._config_gen = 1
+        discovery_calls = {"count": 0}
+        init_calls = []
+        sync_barrier = threading.Barrier(4)
+
+        def fake_get_text(url, headers=None):
+            if url == "https://howlongtobeat.com/":
+                discovery_calls["count"] += 1
+                _time.sleep(0.05)
+                return '<script src="/_next/static/chunks/_app-abc.js"></script>'
+            if "/init?" in url:
+                init_calls.append(url)
+                return '{"token":"new"}'
+            return 'fetch("/api/newsearch",{method:"POST"})'
+
+        def fake_post(url, payload, headers=None):
+            if url.endswith("/api/old"):
+                sync_barrier.wait(timeout=5)
+                raise urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
+            self.assertEqual(headers["x-auth-token"], "new")
+            return {"data": [{"game_name": "Test", "comp_main": 7200}]}
+
+        with mock.patch.object(self.plugin._hltb, "_http_get_text", side_effect=fake_get_text), mock.patch.object(
+            self.plugin._hltb, "_http_post_json", side_effect=fake_post
+        ):
+            with _cf.ThreadPoolExecutor(max_workers=4) as ex:
+                futs = [ex.submit(self.plugin._hltb.query_sync, 800 + i, "Test") for i in range(4)]
+                results = [f.result() for f in futs]
+        self.assertEqual(discovery_calls["count"], 1)
+        self.assertEqual(len(init_calls), 1)
+        self.assertTrue(all(r["status"] == "ok" for r in results))
+
+    def test_persisted_steam_tags_regional_currency_and_heroic_mtime_cache(self):
+        from py_modules import heroic as _heroic
+        from py_modules import steam as _steam
+
+        # 1. Steam currency resolves NZ -> NZD in store items and alert prices
+        item = _steam.parse_store_browse_item(
+            {"appid": 123, "name": "Kiwi Game", "best_purchase_option": {"final_price_in_cents": "2999"}},
+            "NZ",
+        )
+        self.assertEqual(item["currency"], "NZD")
+
+        # 2. Tag dictionary persists in kv_cache across CacheStore restarts
+        tag_calls = {"n": 0}
+
+        def fake_tag_get(url):
+            tag_calls["n"] += 1
+            return {"response": {"tags": [{"tagid": 19, "name": "Action"}]}}
+
+        names1 = _steam.resolve_tag_names(self.plugin._cache, fake_tag_get)
+        self.assertEqual(names1, {19: "Action"})
+        self.assertEqual(tag_calls["n"], 1)
+
+        cache2 = main.CacheStore(self.plugin.db_path)
+        cache2.init_db()
+        try:
+            names2 = _steam.resolve_tag_names(cache2, fake_tag_get)
+            self.assertEqual(names2, {19: "Action"})
+            self.assertEqual(tag_calls["n"], 1)  # restored from SQLite kv_cache, 0 HTTP calls
+        finally:
+            cache2.close()
+
+        # 3. Heroic library mtime cache skips redundant JSON parses until file changes
+        _heroic.clear_library_cache()
+        store_dir = Path(self.tmpdir.name) / ".config/heroic/store_cache"
+        store_dir.mkdir(parents=True, exist_ok=True)
+        epic_file = store_dir / "legendary_library.json"
+        epic_file.write_text('{"library":[{"title":"Hades"}]}', encoding="utf-8")
+
+        orig_loads = _heroic.json.loads
+        load_count = {"n": 0}
+
+        def spy_loads(raw):
+            load_count["n"] += 1
+            return orig_loads(raw)
+
+        with mock.patch.object(_heroic.json, "loads", side_effect=spy_loads):
+            first = _heroic.read_libraries(self.tmpdir.name)
+            second = _heroic.read_libraries(self.tmpdir.name)
+            self.assertEqual(first["Epic"]["titles"], ["Hades"])
+            self.assertEqual(second["Epic"]["titles"], ["Hades"])
+            self.assertEqual(load_count["n"], 1)
+
+            epic_file.write_text('{"library":[{"title":"Hades"},{"title":"Celeste"}]}', encoding="utf-8")
+            third = _heroic.read_libraries(self.tmpdir.name)
+            self.assertEqual(third["Epic"]["titles"], ["Celeste", "Hades"])
+            self.assertEqual(load_count["n"], 2)
+
+    def test_cache_writer_holds_db_lock_for_l1_publish_nonblocking_clear_and_permanent_hltb_http_400(self):
+        import threading as _threading
+        import time as _time
+
+        # 1. Cache writer publishes to L1 while still holding _db_lock so clear_caches cannot interleave
+        observed_db_locked = []
+        orig_store_mem = self.plugin._cache.store_mem
+
+        class SpyLRU(main.BoundedLRUDict):
+            def __setitem__(self_lru, key, value):
+                observed_db_locked.append(self.plugin._db_lock.locked())
+                super().__setitem__(key, value)
+
+        self.plugin._cache.store_mem = SpyLRU(16)
+        try:
+            self.plugin._write_store_cache(
+                [{"appId": 901, "name": "Atomic", "controllerSupport": "full"}], "US"
+            )
+            self.assertEqual(observed_db_locked, [True])
+        finally:
+            self.plugin._cache.store_mem = orig_store_mem
+
+        # 2. clear_cache does not block the asyncio event loop when HLTB _init_lock is held
+        lock_acquired = _threading.Event()
+        release_lock = _threading.Event()
+
+        def hold_hltb_lock():
+            with self.plugin._hltb._init_lock:
+                lock_acquired.set()
+                release_lock.wait(timeout=2.0)
+
+        holder = _threading.Thread(target=hold_hltb_lock, daemon=True)
+        holder.start()
+        self.assertTrue(lock_acquired.wait(timeout=2.0))
+        try:
+            async def run_check():
+                timer_elapsed = []
+
+                async def short_timer():
+                    t0 = _time.monotonic()
+                    await asyncio.sleep(0.03)
+                    timer_elapsed.append(_time.monotonic() - t0)
+                    release_lock.set()
+
+                clear_task = asyncio.create_task(self.plugin.clear_cache())
+                await asyncio.sleep(0.01)  # let clear_cache enter _hltb.reset_cache
+                await short_timer()
+                return await clear_task, timer_elapsed[0]
+
+            cleared, elapsed = asyncio.run(run_check())
+            self.assertTrue(cleared["ok"])
+            self.assertLess(elapsed, 0.15)
+        finally:
+            release_lock.set()
+            holder.join(timeout=2.0)
+
+        # 3. Permanent HLTB HTTP 400 is NOT classified as transient and IS cached
+        err400 = urllib.error.HTTPError("https://howlongtobeat.com/api/search/site", 400, "Bad Request", {}, None)
+        self.addCleanup(err400.close)
+        self.plugin._hltb._config = ("https://howlongtobeat.com/api/search/site", None, _time.time())
+        with mock.patch.object(self.plugin._hltb, "_http_post_json", side_effect=err400):
+            res400 = asyncio.run(self.plugin.fetch_hltb_batch([{"appId": 950, "name": "BadReq"}]))
+        self.assertFalse(res400["results"]["950"].get("transient"))
+        cached400 = self.plugin._cache.read_hltb_batch([950])
+        self.assertIn(950, cached400)
+        self.assertEqual(cached400[950][0]["status"], "error")
+
+    def test_stale_hltb_fallback_preserves_transient_retry_metadata(self):
+        cache = self.plugin._cache
+        db = cache._db_conn
+        cache.write_hltb_batch([
+            (801, "Alpha", {"status": "ok", "mainHours": 10}),
+            (802, "Beta", {"status": "ok", "mainHours": 20}),
+            (803, "Gamma", {"status": "ok", "mainHours": 30}),
+        ])
+        stale_ts = time.time() - main.HLTB_CACHE_TTL_SECONDS - 10
+        with db:
+            db.execute("UPDATE hltb_cache SET fetched_at = ?", (stale_ts,))
+        cache.hltb_mem.clear()
+
+        # 1. Transient HTTP 429 exception on stale cached game preserves transient + retryAfter
+        err429 = urllib.error.HTTPError("https://howlongtobeat.com/api/search/site", 429, "Too Many", {}, None)
+        self.addCleanup(err429.close)
+        self.plugin._hltb._config = ("https://howlongtobeat.com/api/search/site", None, time.time())
+        with mock.patch.object(self.plugin._hltb, "_http_post_json", side_effect=err429):
+            res_429 = asyncio.run(self.plugin.fetch_hltb_batch([{"appId": 801, "name": "Alpha"}]))
+        entry_801 = res_429["results"]["801"]
+        self.assertEqual(entry_801["status"], "ok")
+        self.assertEqual(entry_801["mainHours"], 10)
+        self.assertTrue(entry_801.get("stale"))
+        self.assertTrue(entry_801.get("transient"))
+        self.assertGreaterEqual(entry_801.get("retryAfter", 0), 1)
+
+        # 2. Cooldown error dict path on stale cached game also preserves transient + retryAfter
+        res_cooldown = asyncio.run(self.plugin.fetch_hltb_batch([{"appId": 802, "name": "Beta"}]))
+        entry_802 = res_cooldown["results"]["802"]
+        self.assertEqual(entry_802["status"], "ok")
+        self.assertEqual(entry_802["mainHours"], 20)
+        self.assertTrue(entry_802.get("stale"))
+        self.assertTrue(entry_802.get("transient"))
+        self.assertGreaterEqual(entry_802.get("retryAfter", 0), 1)
+
+        # 3. Permanent HTTP 400 on stale cached game returns stale result WITHOUT transient retry
+        self.plugin._hltb._rate_limit_until = 0.0
+        err400 = urllib.error.HTTPError("https://howlongtobeat.com/api/search/site", 400, "Bad Request", {}, None)
+        self.addCleanup(err400.close)
+        with mock.patch.object(self.plugin._hltb, "_http_post_json", side_effect=err400):
+            res_400 = asyncio.run(self.plugin.fetch_hltb_batch([{"appId": 803, "name": "Gamma"}]))
+        entry_803 = res_400["results"]["803"]
+        self.assertEqual(entry_803["status"], "ok")
+        self.assertEqual(entry_803["mainHours"], 30)
+        self.assertTrue(entry_803.get("stale"))
+        self.assertFalse(entry_803.get("transient"))
+        self.assertNotIn("retryAfter", entry_803)
+
+    def test_clear_caches_prevents_inflight_tag_lookup_repopulating_sqlite(self):
+        import threading as _threading
+        from py_modules import steam as _steam
+
+        cache = self.plugin._cache
+        entered = _threading.Event()
+        proceed = _threading.Event()
+        result_holder = {}
+
+        def slow_stale_fetch(_url):
+            entered.set()
+            proceed.wait(timeout=2.0)
+            return {"response": {"tags": [{"tagid": 19, "name": "StaleTag"}]}}
+
+        def run_lookup():
+            result_holder["names"] = _steam.resolve_tag_names(cache, slow_stale_fetch)
+
+        worker = _threading.Thread(target=run_lookup, daemon=True)
+        worker.start()
+        self.assertTrue(entered.wait(timeout=2.0))
+
+        # clear_caches() must not block on the in-flight HTTP lookup and must invalidate it.
+        cache.clear_caches()
+        proceed.set()
+        worker.join(timeout=2.0)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(result_holder["names"], {19: "StaleTag"})
+
+        # Neither SQLite kv_cache nor L1 memory should contain the stale pre-clear tags.
+        self.assertIsNone(cache.read_kv("steam_tag_names", 86400))
+        self.assertEqual(cache.tag_names, {})
+
+        fresh_calls = {"n": 0}
+
+        def fresh_fetch(_url):
+            fresh_calls["n"] += 1
+            return {"response": {"tags": [{"tagid": 19, "name": "FreshTag"}]}}
+
+        fresh_names = _steam.resolve_tag_names(cache, fresh_fetch)
+        self.assertEqual(fresh_calls["n"], 1)
+        self.assertEqual(fresh_names, {19: "FreshTag"})
+        self.assertIsNotNone(cache.read_kv("steam_tag_names", 86400))
+
+    def test_discover_fallback_preserves_source_currency_and_hltb_auth_429_is_transient(self):
+        # 1. Discover fallback preserves source offer currency when Steam metadata is unavailable
+        self.plugin._settings["itadApiKey"] = "test-key"
+        self.plugin._settings["country"] = "NZ"
+
+        def fake_get(url, headers=None):
+            if "IStoreBrowseService/GetItems" in url:
+                return {"response": {"store_items": []}}
+            raise AssertionError(f"Unexpected GET URL: {url}")
+
+        def fake_post(url, payload, headers=None):
+            if "/deals/v2" in url:
+                return {
+                    "hasMore": False,
+                    "nextOffset": 1,
+                    "list": [
+                        {
+                            "id": "itad-nz-usd",
+                            "slug": "usd-offer",
+                            "title": "USD Fallback Game",
+                            "type": "game",
+                            "assets": {"banner400": "https://img.example/banner.jpg"},
+                            "deal": {
+                                "shop": {"id": 61, "name": "Steam"},
+                                "price": {"amount": 9.99, "amountInt": 999, "currency": "USD"},
+                                "regular": {"amount": 19.99, "amountInt": 1999, "currency": "USD"},
+                                "cut": 50,
+                                "drm": [{"name": "Steam"}],
+                                "url": "https://store.steampowered.com/app/777001",
+                            },
+                        }
+                    ],
+                }
+            if "/lookup/shop/61/id/v1" in url:
+                return {"itad-nz-usd": ["app/777001"]}
+            raise AssertionError(f"Unexpected POST URL: {url}")
+
+        with mock.patch.object(self.plugin, "_http_get_json", side_effect=fake_get), \
+             mock.patch.object(self.plugin, "_http_post_json", side_effect=fake_post):
+            res = asyncio.run(self.plugin.get_hot_deals("NZ", [], "hot", 0, 10, False))
+        self.assertEqual(len(res["items"]), 1)
+        self.assertEqual(res["items"][0]["priceCents"], 999)
+        self.assertEqual(res["items"][0]["currency"], "USD")
+
+        # 2. HLTB HTTP 429 during /init auth propagates as transient cooldown and is not cached
+        client = self.plugin._hltb
+        client.reset_cache()
+        client._config = (
+            "https://howlongtobeat.com/api/search/site",
+            "https://howlongtobeat.com/api/search/site/init",
+            time.time(),
+        )
+        err429 = urllib.error.HTTPError(
+            "https://howlongtobeat.com/api/search/site/init", 429, "Too Many", {}, None
+        )
+        self.addCleanup(err429.close)
+        post_called = {"n": 0}
+
+        def fail_post(*_args, **_kwargs):
+            post_called["n"] += 1
+            raise urllib.error.HTTPError(
+                "https://howlongtobeat.com/api/search/site", 403, "Forbidden", {}, None
+            )
+
+        with mock.patch.object(client, "_http_get_text", side_effect=err429), \
+             mock.patch.object(client, "_http_post_json", side_effect=fail_post):
+            batch = asyncio.run(self.plugin.fetch_hltb_batch([{"appId": 777002, "name": "Auth Limit"}]))
+        self.assertEqual(post_called["n"], 0)
+        entry = batch["results"]["777002"]
+        self.assertEqual(entry["status"], "error")
+        self.assertTrue(entry.get("transient"))
+        self.assertGreaterEqual(entry.get("retryAfter", 0), 1)
+        self.assertEqual(self.plugin._cache.read_hltb_batch([777002]), {})
 
 
 if __name__ == "__main__":

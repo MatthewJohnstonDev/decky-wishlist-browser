@@ -2,7 +2,7 @@ import { indexHeroic, readHeroic } from "./heroic";
 import { readDocument, writeDocument } from "./userData";
 import { call, toaster } from "@decky/api";
 import { detectCountryCode, detectCurrentSteamId } from "./steamClient";
-import { observe, readAlerts, type PriceAlert, type Quote } from "./alerts";
+import { normalizeAlerts, observe, readAlerts, type PriceAlert, type Quote } from "./alerts";
 import { computeDealMetrics, formatPrice } from "./utils";
 
 const listeners = new Set<() => void>();
@@ -12,8 +12,9 @@ export function subscribeAlerts(listener: () => void) {
 }
 
 async function read(account: string) {
-  return readDocument(account, "alerts", () =>
+  const doc = await readDocument(account, "alerts", () =>
     readAlerts(window.localStorage.getItem("decky-wishlist-browser:alerts:v1:" + account)));
+  return { ...doc, data: normalizeAlerts(doc.data) };
 }
 
 export async function loadAlerts(account: string) {

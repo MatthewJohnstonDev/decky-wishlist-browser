@@ -162,7 +162,7 @@ export function HeaderPrice({ game, listing = game, best, history }: PriceProps)
         <span>{status}</span><b>{lowLabel}</b>
       </span>
       {best && regular != null && regular > best.price && <span className="dwb-header-discount">
-        <s title="Regular Steam price">{formatPrice(regular, listing.country, listing.formattedOriginalPrice)}</s>
+        <s title="Regular Steam price">{formatPrice(regular, listing.currency || listing.country, listing.formattedOriginalPrice)}</s>
         {saving > 0 && <span className="dwb-header-saving" title="Off the regular Steam price">-{saving}%</span>}
       </span>}
     </div>

@@ -7,8 +7,14 @@ function isSteam(offer: ItadPriceSummary) {
   return offer.shopId === 61 || offer.shopName.trim().toLowerCase() === "steam";
 }
 
+function regionalCurrency(game: Pick<Quote, "country" | "currency">): string | undefined {
+  const explicit = game.currency?.trim().toUpperCase();
+  if (explicit && explicit.length === 3) return explicit;
+  return COUNTRY_TO_CURRENCY[(game.country || "").trim().toUpperCase()];
+}
+
 function activeOffers(game: WishlistGame, response: GameDealsResponse | null, now: number) {
-  const region = COUNTRY_TO_CURRENCY[game.country] || game.itad?.current?.currency;
+  const region = regionalCurrency(game) || game.itad?.current?.currency;
   const live = response?.itadConfigured && !response.itadError;
   return (live ? response.deals ?? [] : [game.itad?.current])
     .filter((o): o is ItadPriceSummary => !!o && o.priceCents != null && o.priceCents >= 0 &&
@@ -123,7 +129,7 @@ export function computeDealMetrics(game: Quote, now = Date.now() / 1000): DealMe
   const steamEnd = game.discountPct > 0 && game.discountEndDate && game.discountEndDate > 0 ? game.discountEndDate :
     current?.shopId === 61 && current.priceCents === game.priceCents && game.discountPct > 0 ? externalEnd : null;
   const steamCents = steamEnd && steamEnd <= now ? null : game.isFree ? 0 : game.priceCents;
-  const regional = COUNTRY_TO_CURRENCY[game.country];
+  const regional = regionalCurrency(game);
   const itadCurrent = current && (!externalEnd || externalEnd > now) &&
     !(current.shopId === 61 && steamEnd && steamEnd <= now && !externalEnd) &&
     (!regional || !current.currency || current.currency === regional) ? current : null;

@@ -57,6 +57,43 @@ WHITESPACE_RE = re.compile(r"\s+")
 COUNTRY_RE = re.compile(r"^[A-Z]{2}$")
 STEAMID64_RE = re.compile(r"^\d{17}$")
 
+# Steam ECurrencyCode enum values (storefront API) -> ISO 4217 3-letter currency code
+STEAM_ECURRENCY_CODES: Dict[int, str] = {
+    1: "USD", 2: "GBP", 3: "EUR", 4: "CHF", 5: "RUB", 6: "PLN", 7: "BRL",
+    8: "JPY", 9: "NOK", 10: "IDR", 11: "MYR", 12: "PHP", 13: "SGD", 14: "THB",
+    15: "VND", 16: "KRW", 17: "TRY", 18: "UAH", 19: "MXN", 20: "CAD", 21: "AUD",
+    22: "NZD", 23: "CNY", 24: "INR", 25: "CLP", 26: "PEN", 27: "COP", 28: "ZAR",
+    29: "HKD", 30: "TWD", 31: "SAR", 32: "AED", 33: "SEK", 34: "ARS", 35: "ILS",
+    36: "BYN", 37: "KZT", 38: "KWD", 39: "QAR", 40: "CRC", 41: "UYU",
+}
+
+STEAM_COUNTRY_CURRENCY: Dict[str, str] = {
+    "US": "USD", "CA": "CAD", "AU": "AUD", "NZ": "NZD", "GB": "GBP", "UK": "GBP",
+    "CH": "CHF", "LI": "CHF", "NO": "NOK", "PL": "PLN", "JP": "JPY", "KR": "KRW",
+    "CN": "CNY", "HK": "HKD", "TW": "TWD", "SG": "SGD", "MY": "MYR", "TH": "THB",
+    "ID": "IDR", "PH": "PHP", "VN": "VND", "IN": "INR", "BR": "BRL", "MX": "MXN",
+    "CL": "CLP", "CO": "COP", "PE": "PEN", "UY": "UYU", "CR": "CRC", "ZA": "ZAR",
+    "UA": "UAH", "KZ": "KZT", "RU": "RUB", "IL": "ILS", "SA": "SAR", "AE": "AED",
+    "KW": "KWD", "QA": "QAR", "AR": "USD", "TR": "USD",
+    "DE": "EUR", "FR": "EUR", "ES": "EUR", "IT": "EUR", "NL": "EUR", "BE": "EUR",
+    "AT": "EUR", "PT": "EUR", "FI": "EUR", "IE": "EUR", "GR": "EUR", "SK": "EUR",
+    "SI": "EUR", "EE": "EUR", "LV": "EUR", "LT": "EUR", "LU": "EUR", "MT": "EUR",
+    "CY": "EUR", "HR": "EUR", "SE": "EUR", "DK": "EUR", "CZ": "EUR", "HU": "EUR",
+    "RO": "EUR", "BG": "EUR", "IS": "EUR",
+}
+
+
+def resolve_steam_currency(bpo: Optional[Dict[str, Any]], country: str) -> Optional[str]:
+    """Resolve a 3-letter ISO currency code for a Steam StoreBrowse purchase option."""
+    if isinstance(bpo, dict):
+        raw = bpo.get("currency_code")
+        if isinstance(raw, str) and len(raw.strip()) == 3 and raw.strip().isalpha():
+            return raw.strip().upper()
+        enum_id = to_int(raw)
+        if enum_id is not None and enum_id in STEAM_ECURRENCY_CODES:
+            return STEAM_ECURRENCY_CODES[enum_id]
+    return STEAM_COUNTRY_CURRENCY.get(str(country or "").strip().upper())
+
 
 def to_int(value: Any, default: Optional[int] = None) -> Optional[int]:
     if value is None or isinstance(value, bool):
@@ -345,6 +382,7 @@ def parse_store_browse_item(item: Dict[str, Any], country: str) -> Dict[str, Any
     return {
         "appId": app_id,
         "country": country,
+        "currency": resolve_steam_currency(bpo, country),
         "name": name,
         "hasRealName": has_real_name,
         "isVisible": is_visible,
@@ -387,11 +425,19 @@ def build_fallback_store_item(
     price_cents: Optional[int] = None,
     original_price_cents: Optional[int] = None,
     discount_pct: int = 0,
+    currency: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Build a minimal StoreBrowse-shaped dict when Steam returns no metadata for an app."""
+    explicit_currency = str(currency or "").strip().upper()
+    resolved_currency = (
+        explicit_currency
+        if len(explicit_currency) == 3
+        else resolve_steam_currency(None, country)
+    )
     return {
         "appId": app_id,
         "country": country,
+        "currency": resolved_currency,
         "name": name or f"App {app_id}",
         "shortDescription": "",
         "headerImage": header_image or build_steam_asset_url(None, app_id),
@@ -589,19 +635,44 @@ def fetch_store_browse_batch_sync(
 
 
 def resolve_tag_names(cache: CacheStore, http_get_json: Callable[[str], Any]) -> Dict[int, str]:
-    # One public dictionary for every game, including entries restored from SQLite.
+    # One public dictionary for every game, persisted in kv_cache across restarts.
     with cache.tag_lock:
-        if time.monotonic() >= cache.tag_retry_at:
-            try:
-                response = http_get_json("https://api.steampowered.com/IStoreService/GetTagList/v1/?language=english")
-                tags = response["response"]["tags"]
-                names = {int(t["tagid"]): t["name"].strip() for t in tags if t.get("tagid") and t.get("name")}
-                if names:
-                    cache.tag_names = names
-                cache.tag_retry_at = time.monotonic() + (86400 if names else 120)
-            except Exception:
-                cache.tag_retry_at = time.monotonic() + 120
-        return cache.tag_names
+        with cache._mem_lock:
+            cache_gen = cache._cache_gen
+            if time.monotonic() < cache.tag_retry_at:
+                return dict(cache.tag_names)
+            has_names = bool(cache.tag_names)
+        if not has_names:
+            persisted = cache.read_kv("steam_tag_names", 86400)
+            if persisted:
+                try:
+                    raw = json.loads(persisted)
+                    if isinstance(raw, dict):
+                        names = {int(k): str(v) for k, v in raw.items() if str(v).strip()}
+                        if names:
+                            with cache._mem_lock:
+                                if cache._cache_gen == cache_gen:
+                                    cache.tag_names = names
+                                    cache.tag_retry_at = time.monotonic() + 86400
+                            return names
+                except Exception:
+                    pass
+        try:
+            response = http_get_json("https://api.steampowered.com/IStoreService/GetTagList/v1/?language=english")
+            tags = response["response"]["tags"]
+            names = {int(t["tagid"]): t["name"].strip() for t in tags if t.get("tagid") and t.get("name")}
+            if names:
+                cache.write_tag_names(names, time.monotonic() + 86400, expected_gen=cache_gen)
+                return names
+            with cache._mem_lock:
+                if cache._cache_gen == cache_gen:
+                    cache.tag_retry_at = time.monotonic() + 120
+                return dict(cache.tag_names)
+        except Exception:
+            with cache._mem_lock:
+                if cache._cache_gen == cache_gen:
+                    cache.tag_retry_at = time.monotonic() + 120
+                return dict(cache.tag_names)
 
 
 def resolve_store_for_ids_sync(
@@ -612,12 +683,13 @@ def resolve_store_for_ids_sync(
     cache: CacheStore,
     io_pool: ServicePool,
     http_get_json: Callable[[str], Any],
+    include_tags: bool = True,
 ) -> Dict[int, Dict[str, Any]]:
     if not app_ids:
         return {}
     store_map = {} if force_refresh else cache.read_store(app_ids, country)
     missing_store_ids = [aid for aid in app_ids if aid not in store_map or
-                         ("tags" in store_map[aid] and "tagIds" not in store_map[aid])]
+                         (include_tags and "tags" in store_map[aid] and "tagIds" not in store_map[aid])]
     if missing_store_ids:
         fetched_store = fetch_store_browse_batch_sync(
             missing_store_ids,
@@ -627,12 +699,14 @@ def resolve_store_for_ids_sync(
             http_get_json=http_get_json,
         )
         store_map.update(fetched_store)
-    if any(item.get("tagIds") for item in store_map.values()):
+    if include_tags and any(item.get("tagIds") for item in store_map.values()):
         names = resolve_tag_names(cache, http_get_json)
         for aid, item in store_map.items():
             if item.get("tagIds"):
                 labels = [names[i] for i in item["tagIds"] if i in names]
-                store_map[aid] = {**item, "tags": list(dict.fromkeys(labels + item["tags"]))[:20]}
+                merged = list(dict.fromkeys(labels + item["tags"]))[:20]
+                if merged != item["tags"]:
+                    store_map[aid] = {**item, "tags": merged}
     return store_map
 
 

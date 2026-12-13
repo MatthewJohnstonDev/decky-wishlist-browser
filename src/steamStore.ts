@@ -13,20 +13,29 @@ declare const App: any;
 declare const SteamClient: any;
 
 export async function detectCountryCode(): Promise<string> {
-  if (cachedCountryCode && Date.now() - cachedCountryCode.fetchedAt < COUNTRY_CODE_TTL_MS) {
-    return cachedCountryCode.code;
-  }
-  try {
-    const code = await SteamClient?.User?.GetIPCountry?.();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const account = captureStoreAccount();
+    const cacheGen = storeCacheGen;
+    if (cachedCountryCode && Date.now() - cachedCountryCode.fetchedAt < COUNTRY_CODE_TTL_MS) {
+      return cachedCountryCode.code;
+    }
+    let code: unknown;
+    try {
+      code = await SteamClient?.User?.GetIPCountry?.();
+    } catch {
+      // A failed lookup may also belong to a previous account.
+    }
+    if (!isCurrentStoreAccount(account)) continue;
     if (typeof code === "string" && /^[A-Za-z]{2}$/.test(code.trim())) {
       const normalized = code.trim().toUpperCase();
-      cachedCountryCode = { code: normalized, fetchedAt: Date.now() };
+      if (storeCacheGen === cacheGen) {
+        cachedCountryCode = { code: normalized, fetchedAt: Date.now() };
+      }
       return normalized;
     }
-  } catch {
-    // Ignore IP country lookup error
+    return cachedCountryCode?.code || "US";
   }
-  return cachedCountryCode?.code || "US";
+  return "US";
 }
 
 export function readClientWishlistAppIds(): number[] {
@@ -222,7 +231,7 @@ function resolveDynamicStore(): any {
 
 // App IDs can differ between editions. Read names locally without uploading a library.
 export function libraryTitles(includeFamily: boolean): string[] {
-  const account = steamId64ToAccountId(detectCurrentSteamId());
+  const account = steamId64ToAccountId(syncStoreAccount());
   const names: string[] = [];
   const store = getAppStoreObject();
   const overviews = collectAppStoreOverviews(store);
@@ -260,9 +269,10 @@ export function readClientExcludedAppIds(
   extraWishlistIds: number[] = [],
   options?: { includeFamilyGames?: boolean; familyAppIds?: number[] }
 ): number[] {
+  const account = syncStoreAccount();
   const excluded = new Set<number>();
   const includeFamilyGames = Boolean(options?.includeFamilyGames);
-  const currentAccountId = steamId64ToAccountId(detectCurrentSteamId());
+  const currentAccountId = steamId64ToAccountId(account);
 
   for (const id of extraWishlistIds) {
     if (Number.isInteger(id) && id > 0 && id < 2147483648) {
@@ -336,10 +346,11 @@ export function createClientExclusionChecker(
   extraExcluded?: Set<number>,
   options?: { includeFamilyGames?: boolean }
 ): (appId: number) => boolean {
+  const account = syncStoreAccount();
   const includeFamilyGames = Boolean(options?.includeFamilyGames);
   const dyn = resolveDynamicStore();
   const appStore = getAppStoreObject();
-  const currentAccountId = includeFamilyGames ? steamId64ToAccountId(detectCurrentSteamId()) : 0;
+  const currentAccountId = includeFamilyGames ? steamId64ToAccountId(account) : 0;
 
   return (appId: number): boolean => {
     if (!Number.isInteger(appId) || appId <= 0) return false;
@@ -510,24 +521,48 @@ let cachedWishlistService: any | undefined;
 let cachedStoreService: any | undefined;
 let cachedStorePreferencesService: any | undefined;
 const STEAM_IGNORE_LIST_TTL_MS = 5 * 60 * 1000;
+const INTEREST_STATE_TTL_MS = 5 * 60 * 1000;
 let cachedSteamIgnoredFetchedAt = 0;
 const cachedSteamIgnoredSet = new Set<number>();
-const interestStateCache = new Map<number, SteamUserInterestState>();
+const interestStateCache = new Map<number, { state: SteamUserInterestState; fetchedAt: number }>();
+type StoreAccountSnapshot = { account: string; gen: number };
 let storeAccount: string | undefined;
+let storeAccountGen = 0;
+let storeCacheGen = 0;
 
-function syncStoreAccount() {
+export function clearSteamClientCaches(): void {
+  storeCacheGen += 1;
+  interestStateCache.clear();
+  cachedSteamIgnoredSet.clear();
+  cachedSteamIgnoredFetchedAt = 0;
+  // Force a fresh lookup but keep this account's last country as an offline fallback.
+  if (cachedCountryCode) cachedCountryCode.fetchedAt = -Infinity;
+}
+
+function syncStoreAccount(): string {
   const account = detectCurrentSteamId();
   if (storeAccount !== account) {
-    interestStateCache.clear();
-    cachedSteamIgnoredSet.clear();
-    cachedSteamIgnoredFetchedAt = 0;
-    cachedWebConfig = undefined;
+    clearSteamClientCaches();
     cachedCountryCode = null;
+    cachedWebConfig = undefined;
     cachedDynamicStoreSingleton = undefined;
     cachedDynamicStoreMissAt = 0;
     storeAccount = account;
+    storeAccountGen += 1;
   }
   return account;
+}
+
+function captureStoreAccount(): StoreAccountSnapshot {
+  return { account: syncStoreAccount(), gen: storeAccountGen };
+}
+
+function isCurrentStoreAccount(snapshot: StoreAccountSnapshot): boolean {
+  return syncStoreAccount() === snapshot.account && storeAccountGen === snapshot.gen;
+}
+
+function accountChangedResult(): { synced: false; method: string; debug: string } {
+  return { synced: false, method: "account_changed", debug: "account_changed" };
 }
 
 function resolveSteamWishlistService(): any {
@@ -590,7 +625,8 @@ function resolveSteamStorePreferencesService(): any {
  * (`StorePreferences.GetIgnoreList#1`) plus any locally loaded DynamicStore entries.
  */
 export async function fetchSteamIgnoredAppIds(forceRefresh = false): Promise<number[]> {
-  const account = syncStoreAccount();
+  const account = captureStoreAccount();
+  const cacheGen = storeCacheGen;
   if (
     !forceRefresh &&
     cachedSteamIgnoredFetchedAt > 0 &&
@@ -625,6 +661,7 @@ export async function fetchSteamIgnoredAppIds(forceRefresh = false): Promise<num
       if (typeof transport.MakeReady === "function") {
         await transport.MakeReady();
       }
+      if (!isCurrentStoreAccount(account)) return [];
       const prefSvc = resolveSteamStorePreferencesService();
       const RealReqClass = resolveProtoClassByName("CStorePreferences_GetIgnoreList_Request");
       const RealRespClass = resolveProtoClassByName("CStorePreferences_GetIgnoreList_Response");
@@ -668,17 +705,24 @@ export async function fetchSteamIgnoredAppIds(forceRefresh = false): Promise<num
             }
           }
         }
-        if (account !== detectCurrentSteamId()) return [];
-        cachedSteamIgnoredSet.clear();
-        nextSet.forEach((aid) => cachedSteamIgnoredSet.add(aid));
-        cachedSteamIgnoredFetchedAt = Date.now();
+        if (!isCurrentStoreAccount(account)) return [];
+        if (storeCacheGen === cacheGen) {
+          cachedSteamIgnoredSet.clear();
+          nextSet.forEach((aid) => cachedSteamIgnoredSet.add(aid));
+          cachedSteamIgnoredFetchedAt = Date.now();
+        }
       }
     }
   } catch {
     // Non-fatal: fall back to DynamicStore / per-card GetUserGameInterestState
   }
 
-  if (account !== detectCurrentSteamId()) return [];
+  if (!isCurrentStoreAccount(account)) return [];
+  if (storeCacheGen !== cacheGen) {
+    return cachedSteamIgnoredFetchedAt > 0
+      ? Array.from(cachedSteamIgnoredSet)
+      : Array.from(nextSet);
+  }
   if (cachedSteamIgnoredFetchedAt === 0 && nextSet.size > 0) {
     nextSet.forEach((aid) => cachedSteamIgnoredSet.add(aid));
   }
@@ -756,6 +800,7 @@ async function sendSteamAppIdServiceMsg(
     respProtoName?: string;
     allowNoResponseClass?: boolean;
     serviceCall?: (transport: any, reqMsg: any) => Promise<any>;
+    expectedAccount?: StoreAccountSnapshot;
   }
 ): Promise<{
   ok: boolean;
@@ -785,6 +830,9 @@ async function sendSteamAppIdServiceMsg(
   try {
     if (typeof transport.MakeReady === "function") {
       await transport.MakeReady();
+    }
+    if (options?.expectedAccount && !isCurrentStoreAccount(options.expectedAccount)) {
+      return { ok: false, body: null, rawBytes: null, eresult: null, detail: "account_changed" };
     }
     const reqMsg = buildAppIdRequestMsg(ProtoMsgClass, methodName, appId, options?.reqProtoName);
     const resp = options?.serviceCall
@@ -827,16 +875,23 @@ export async function fetchSteamUserGameInterestState(
   opts?: { bypassCache?: boolean }
 ): Promise<SteamUserInterestState | null> {
   if (!Number.isInteger(appId) || appId <= 0) return null;
-  const account = syncStoreAccount();
+  const account = captureStoreAccount();
+  const cacheGen = storeCacheGen;
   if (!opts?.bypassCache) {
     const cached = interestStateCache.get(appId);
-    if (cached) return cached;
+    if (cached && Date.now() - cached.fetchedAt < INTEREST_STATE_TTL_MS) {
+      return cached.state;
+    }
+    if (cached) {
+      interestStateCache.delete(appId);
+    }
   }
 
   const storeSvc = resolveSteamStoreService();
   const res = await sendSteamAppIdServiceMsg("Store.GetUserGameInterestState#1", appId, {
     reqProtoName: "CStore_GetUserGameInterestState_Request",
     respProtoName: "CStore_GetUserGameInterestState_Response",
+    expectedAccount: account,
     serviceCall: storeSvc
       ? (transport, reqMsg) => storeSvc.GetUserGameInterestState(transport, reqMsg)
       : undefined,
@@ -866,9 +921,10 @@ export async function fetchSteamUserGameInterestState(
     return null;
   }
 
-  if (account !== detectCurrentSteamId()) return null;
+  if (!isCurrentStoreAccount(account)) return null;
+  if (storeCacheGen !== cacheGen) return state;
   if (interestStateCache.size >= 2000) interestStateCache.delete(interestStateCache.keys().next().value!);
-  interestStateCache.set(appId, state);
+  interestStateCache.set(appId, { state, fetchedAt: Date.now() });
 
   if (state.ignored) {
     cachedSteamIgnoredSet.add(appId);
@@ -949,12 +1005,24 @@ async function resolveSteamWebSessionId(): Promise<string> {
   return "";
 }
 
-function markAppIgnoredLocally(appId: number, steamReason: number): void {
+function markAppIgnoredLocally(
+  appId: number,
+  steamReason: number,
+  expectedAccount?: StoreAccountSnapshot
+): boolean {
+  if (expectedAccount) {
+    if (!isCurrentStoreAccount(expectedAccount)) return false;
+  } else {
+    syncStoreAccount();
+  }
   interestStateCache.set(appId, {
-    owned: false,
-    wishlist: false,
-    ignored: true,
-    temporarilyOwned: false,
+    state: {
+      owned: false,
+      wishlist: false,
+      ignored: true,
+      temporarilyOwned: false,
+    },
+    fetchedAt: Date.now(),
   });
   cachedSteamIgnoredSet.add(appId);
   try {
@@ -968,9 +1036,18 @@ function markAppIgnoredLocally(appId: number, steamReason: number): void {
   } catch {
     // Ignore read-only collections
   }
+  return true;
 }
 
-function markAppUnignoredLocally(appId: number): void {
+function markAppUnignoredLocally(
+  appId: number,
+  expectedAccount?: StoreAccountSnapshot
+): boolean {
+  if (expectedAccount) {
+    if (!isCurrentStoreAccount(expectedAccount)) return false;
+  } else {
+    syncStoreAccount();
+  }
   interestStateCache.delete(appId);
   cachedSteamIgnoredSet.delete(appId);
   try {
@@ -984,35 +1061,78 @@ function markAppUnignoredLocally(appId: number): void {
   } catch {
     // Ignore read-only collections
   }
+  return true;
 }
 
-function markAppWishlistedLocally(appId: number): void {
+function markAppWishlistedLocally(
+  appId: number,
+  expectedAccount?: StoreAccountSnapshot
+): boolean {
+  if (expectedAccount) {
+    if (!isCurrentStoreAccount(expectedAccount)) return false;
+  } else {
+    syncStoreAccount();
+  }
   interestStateCache.set(appId, {
-    owned: false,
-    wishlist: true,
-    ignored: false,
-    temporarilyOwned: false,
+    state: {
+      owned: false,
+      wishlist: true,
+      ignored: false,
+      temporarilyOwned: false,
+    },
+    fetchedAt: Date.now(),
   });
   try {
     resolveDynamicStore()?.m_setWishlistedApps?.add?.(appId);
   } catch {
     // Ignore read-only collections
   }
+  return true;
 }
 
-function markAppRemovedFromWishlistLocally(appId: number): void {
-  const prev = interestStateCache.get(appId);
+function markAppRemovedFromWishlistLocally(
+  appId: number,
+  expectedAccount?: StoreAccountSnapshot
+): boolean {
+  if (expectedAccount) {
+    if (!isCurrentStoreAccount(expectedAccount)) return false;
+  } else {
+    syncStoreAccount();
+  }
+  const prev = interestStateCache.get(appId)?.state;
   interestStateCache.set(appId, {
-    owned: prev?.owned ?? false,
-    wishlist: false,
-    ignored: prev?.ignored ?? false,
-    temporarilyOwned: prev?.temporarilyOwned ?? false,
+    state: {
+      owned: prev?.owned ?? false,
+      wishlist: false,
+      ignored: prev?.ignored ?? false,
+      temporarilyOwned: prev?.temporarilyOwned ?? false,
+    },
+    fetchedAt: Date.now(),
   });
   try {
     resolveDynamicStore()?.m_setWishlistedApps?.delete?.(appId);
   } catch {
     // Ignore read-only collections
   }
+  return true;
+}
+
+async function verifyWishlistInterestState(
+  appId: number,
+  expectedWishlisted: boolean,
+  allowPropagationRetry: boolean,
+  expectedAccount: StoreAccountSnapshot
+): Promise<boolean> {
+  if (!isCurrentStoreAccount(expectedAccount)) return false;
+  const first = await fetchSteamUserGameInterestState(appId, { bypassCache: true });
+  if (!isCurrentStoreAccount(expectedAccount)) return false;
+  if (first && first.wishlist === expectedWishlisted) return true;
+  if (!allowPropagationRetry || first === null) return false;
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  if (!isCurrentStoreAccount(expectedAccount)) return false;
+  const second = await fetchSteamUserGameInterestState(appId, { bypassCache: true });
+  if (!isCurrentStoreAccount(expectedAccount)) return false;
+  return Boolean(second && second.wishlist === expectedWishlisted);
 }
 
 /**
@@ -1027,6 +1147,7 @@ export async function removeAppFromSteamWishlist(
     return { synced: false, method: "invalid", debug: "invalid_appid" };
   }
 
+  const account = captureStoreAccount();
   const trace: string[] = [];
 
   // 1. Direct authenticated Steam CM RPC (`Wishlist.RemoveFromWishlist#1`)
@@ -1035,12 +1156,16 @@ export async function removeAppFromSteamWishlist(
     reqProtoName: "CWishlist_RemoveFromWishlist_Request",
     respProtoName: "CWishlist_RemoveFromWishlist_Response",
     allowNoResponseClass: true,
+    expectedAccount: account,
     serviceCall: wishlistSvc
       ? (transport, reqMsg) => wishlistSvc.RemoveFromWishlist(transport, reqMsg)
       : undefined,
   });
+  if (!isCurrentStoreAccount(account)) {
+    return accountChangedResult();
+  }
   if (cmRes.ok) {
-    markAppRemovedFromWishlistLocally(appId);
+    markAppRemovedFromWishlistLocally(appId, account);
     return { synced: true, method: wishlistSvc ? "cm_wishlist_svc" : "cm_wishlist_raw" };
   }
   trace.push(`cm=${cmRes.detail}`);
@@ -1058,17 +1183,20 @@ export async function removeAppFromSteamWishlist(
       ];
       for (const cand of candidates) {
         if (typeof cand.fn === "function") {
+          if (!isCurrentStoreAccount(account)) return accountChangedResult();
           dynTried = true;
           try {
             const res = await cand.fn.apply(dyn, cand.args);
+            if (!isCurrentStoreAccount(account)) return accountChangedResult();
             const confirmedGone =
               typeof dyn.BIsAppWishlisted === "function" && !dyn.BIsAppWishlisted(appId);
             if (isSteamActionSuccess(res) || confirmedGone) {
-              markAppRemovedFromWishlistLocally(appId);
+              markAppRemovedFromWishlistLocally(appId, account);
               return { synced: true, method: cand.name };
             }
             trace.push(`dyn:${cand.name}=${typeof res}`);
           } catch (err) {
+            if (!isCurrentStoreAccount(account)) return accountChangedResult();
             const msg = err instanceof Error ? err.message : String(err);
             trace.push(`dyn:${cand.name}=err:${msg.slice(0, 24)}`);
           }
@@ -1081,12 +1209,17 @@ export async function removeAppFromSteamWishlist(
       trace.push("dyn=none");
     }
   } catch {
+    if (!isCurrentStoreAccount(account)) return accountChangedResult();
     trace.push("dyn=throw");
   }
 
-  // 3. Fallback: Store web session endpoint (`mode: "no-cors"`)
+  // 3. Fallback: Store web session endpoint (`mode: "no-cors"`).
+  // An opaque response never confirms HTTP status; require authoritative CM verification below.
+  if (!isCurrentStoreAccount(account)) return accountChangedResult();
+  let webOpaqueSent = false;
   try {
     const sessionId = await resolveSteamWebSessionId();
+    if (!isCurrentStoreAccount(account)) return accountChangedResult();
     if (typeof sessionId === "string" && sessionId.length > 0 && typeof fetch === "function") {
       const body = new URLSearchParams({
         sessionid: sessionId,
@@ -1098,18 +1231,19 @@ export async function removeAppFromSteamWishlist(
         credentials: "include",
         body,
       });
+      if (!isCurrentStoreAccount(account)) return accountChangedResult();
       if (resp.type === "opaque") {
-        markAppRemovedFromWishlistLocally(appId);
-        return { synced: true, method: "web_session_no_cors" };
-      }
-      if (resp.ok) {
+        webOpaqueSent = true;
+        trace.push("web=opaque");
+      } else if (resp.ok) {
         const data = await resp.json().catch(() => null);
+        if (!isCurrentStoreAccount(account)) return accountChangedResult();
         if (
           data === null ||
           isSteamActionSuccess(data) ||
           (typeof data === "object" && data.success !== false && data.success !== 0)
         ) {
-          markAppRemovedFromWishlistLocally(appId);
+          markAppRemovedFromWishlistLocally(appId, account);
           return { synced: true, method: "web_session" };
         }
         trace.push("web=json_fail");
@@ -1120,15 +1254,18 @@ export async function removeAppFromSteamWishlist(
       trace.push("web=nosess");
     }
   } catch (err) {
+    if (!isCurrentStoreAccount(account)) return accountChangedResult();
     const msg = err instanceof Error ? err.message : String(err);
     trace.push(`web=err:${msg.slice(0, 24)}`);
   }
 
   // 4. Final authoritative check via GetUserGameInterestState
-  const verified = await fetchSteamUserGameInterestState(appId, { bypassCache: true });
-  if (verified && !verified.wishlist) {
-    markAppRemovedFromWishlistLocally(appId);
-    return { synced: true, method: "verified_interest" };
+  if (!isCurrentStoreAccount(account)) return accountChangedResult();
+  const verified = await verifyWishlistInterestState(appId, false, webOpaqueSent, account);
+  if (!isCurrentStoreAccount(account)) return accountChangedResult();
+  if (verified) {
+    markAppRemovedFromWishlistLocally(appId, account);
+    return { synced: true, method: webOpaqueSent ? "web_session_verified" : "verified_interest" };
   }
 
   const debug = trace.join("|");
@@ -1148,6 +1285,7 @@ export async function addAppToSteamWishlist(
     return { synced: false, method: "invalid", debug: "invalid_appid" };
   }
 
+  const account = captureStoreAccount();
   const trace: string[] = [];
 
   // 1. Direct authenticated Steam CM RPC (`Wishlist.AddToWishlist#1`) — prefer Valve's
@@ -1158,12 +1296,16 @@ export async function addAppToSteamWishlist(
     reqProtoName: "CWishlist_AddToWishlist_Request",
     respProtoName: "CWishlist_AddToWishlist_Response",
     allowNoResponseClass: true,
+    expectedAccount: account,
     serviceCall: wishlistSvc
       ? (transport, reqMsg) => wishlistSvc.AddToWishlist(transport, reqMsg)
       : undefined,
   });
+  if (!isCurrentStoreAccount(account)) {
+    return accountChangedResult();
+  }
   if (cmRes.ok) {
-    markAppWishlistedLocally(appId);
+    markAppWishlistedLocally(appId, account);
     return { synced: true, method: wishlistSvc ? "cm_wishlist_svc" : "cm_wishlist_raw" };
   }
   trace.push(`cm=${cmRes.detail}`);
@@ -1181,15 +1323,18 @@ export async function addAppToSteamWishlist(
       ];
       for (const cand of candidates) {
         if (typeof cand.fn === "function") {
+          if (!isCurrentStoreAccount(account)) return accountChangedResult();
           dynTried = true;
           try {
             const res = await cand.fn.apply(dyn, cand.args);
+            if (!isCurrentStoreAccount(account)) return accountChangedResult();
             if (isSteamActionSuccess(res) || dyn.BIsAppWishlisted?.(appId)) {
-              markAppWishlistedLocally(appId);
+              markAppWishlistedLocally(appId, account);
               return { synced: true, method: cand.name };
             }
             trace.push(`dyn:${cand.name}=${typeof res}`);
           } catch (err) {
+            if (!isCurrentStoreAccount(account)) return accountChangedResult();
             const msg = err instanceof Error ? err.message : String(err);
             trace.push(`dyn:${cand.name}=err:${msg.slice(0, 24)}`);
           }
@@ -1202,15 +1347,19 @@ export async function addAppToSteamWishlist(
       trace.push("dyn=none");
     }
   } catch {
+    if (!isCurrentStoreAccount(account)) return accountChangedResult();
     trace.push("dyn=throw");
   }
 
   // 3. Fallback: Store web session endpoint (`mode: "no-cors"`).
   // Passing URLSearchParams directly lets Fetch set the CORS-safelisted form Content-Type
-  // while sending Steam cookies + sessionid; `no-cors` resolves the opaque response instead
-  // of throwing a CORS TypeError (offline/network failures still reject cleanly).
+  // while sending Steam cookies + sessionid; opaque responses do not confirm HTTP success,
+  // so require authoritative CM verification below.
+  if (!isCurrentStoreAccount(account)) return accountChangedResult();
+  let webOpaqueSent = false;
   try {
     const sessionId = await resolveSteamWebSessionId();
+    if (!isCurrentStoreAccount(account)) return accountChangedResult();
     if (typeof sessionId === "string" && sessionId.length > 0 && typeof fetch === "function") {
       const body = new URLSearchParams({
         sessionid: sessionId,
@@ -1222,18 +1371,19 @@ export async function addAppToSteamWishlist(
         credentials: "include",
         body,
       });
+      if (!isCurrentStoreAccount(account)) return accountChangedResult();
       if (resp.type === "opaque") {
-        markAppWishlistedLocally(appId);
-        return { synced: true, method: "web_session_no_cors" };
-      }
-      if (resp.ok) {
+        webOpaqueSent = true;
+        trace.push("web=opaque");
+      } else if (resp.ok) {
         const data = await resp.json().catch(() => null);
+        if (!isCurrentStoreAccount(account)) return accountChangedResult();
         if (
           data === null ||
           isSteamActionSuccess(data) ||
           (typeof data === "object" && data.success !== false && data.success !== 0)
         ) {
-          markAppWishlistedLocally(appId);
+          markAppWishlistedLocally(appId, account);
           return { synced: true, method: "web_session" };
         }
         trace.push(`web=json_fail`);
@@ -1244,16 +1394,19 @@ export async function addAppToSteamWishlist(
       trace.push("web=nosess");
     }
   } catch (err) {
+    if (!isCurrentStoreAccount(account)) return accountChangedResult();
     const msg = err instanceof Error ? err.message : String(err);
     trace.push(`web=err:${msg.slice(0, 24)}`);
   }
 
-  // 4. Final authoritative check: if an earlier path (e.g. CM RPC) actually succeeded on
-  // Steam's server even though response parsing threw, `GetUserGameInterestState` confirms it.
-  const verified = await fetchSteamUserGameInterestState(appId, { bypassCache: true });
-  if (verified?.wishlist) {
-    markAppWishlistedLocally(appId);
-    return { synced: true, method: "verified_interest" };
+  // 4. Final authoritative check: if an earlier path (e.g. CM RPC or no-cors web POST)
+  // succeeded on Steam's server, `GetUserGameInterestState` confirms it.
+  if (!isCurrentStoreAccount(account)) return accountChangedResult();
+  const verified = await verifyWishlistInterestState(appId, true, webOpaqueSent, account);
+  if (!isCurrentStoreAccount(account)) return accountChangedResult();
+  if (verified) {
+    markAppWishlistedLocally(appId, account);
+    return { synced: true, method: webOpaqueSent ? "web_session_verified" : "verified_interest" };
   }
 
   const debug = trace.join("|");
@@ -1287,6 +1440,7 @@ export async function ignoreAppInSteamClient(
     return { synced: false, method: "invalid", debug: "invalid_appid" };
   }
 
+  const account = captureStoreAccount();
   const steamReason = reason === "owned_elsewhere" ? 2 : 0;
   const trace: string[] = [];
 
@@ -1302,18 +1456,21 @@ export async function ignoreAppInSteamClient(
       ];
       for (const cand of candidates) {
         if (typeof cand.fn === "function") {
+          if (!isCurrentStoreAccount(account)) return accountChangedResult();
           dynTried = true;
           try {
             const res = await cand.fn.apply(dyn, cand.args);
+            if (!isCurrentStoreAccount(account)) return accountChangedResult();
             if (!isExplicitSteamIgnoreFailure(res)) {
               if (isSteamActionSuccess(res)) {
-                markAppIgnoredLocally(appId, steamReason);
+                markAppIgnoredLocally(appId, steamReason, account);
                 return { synced: true, method: `dyn_${cand.name}` };
               }
               // Steam's /recommended/ignorerecommendation often returns empty/200; verify via CM RPC
               const verified = await fetchSteamUserGameInterestState(appId, { bypassCache: true });
+              if (!isCurrentStoreAccount(account)) return accountChangedResult();
               if (verified?.ignored) {
-                markAppIgnoredLocally(appId, steamReason);
+                markAppIgnoredLocally(appId, steamReason, account);
                 return { synced: true, method: `dyn_${cand.name}_verified` };
               }
               trace.push(`dyn:${cand.name}=unverified`);
@@ -1321,6 +1478,7 @@ export async function ignoreAppInSteamClient(
               trace.push(`dyn:${cand.name}=fail_${res?.success ?? typeof res}`);
             }
           } catch (err) {
+            if (!isCurrentStoreAccount(account)) return accountChangedResult();
             const msg = err instanceof Error ? err.message : String(err);
             trace.push(`dyn:${cand.name}=err:${msg.slice(0, 24)}`);
           }
@@ -1333,12 +1491,15 @@ export async function ignoreAppInSteamClient(
       trace.push("dyn=none");
     }
   } catch {
+    if (!isCurrentStoreAccount(account)) return accountChangedResult();
     trace.push("dyn=throw");
   }
 
   // 2. Fallback: Store web session FormData POST (same payload as SteamUI's CDynamicStore.UpdateAppIgnore)
+  if (!isCurrentStoreAccount(account)) return accountChangedResult();
   try {
     const sessionId = await resolveSteamWebSessionId();
+    if (!isCurrentStoreAccount(account)) return accountChangedResult();
     if (sessionId && typeof fetch === "function") {
       const buildFormBody = () => {
         const form = new FormData();
@@ -1357,16 +1518,19 @@ export async function ignoreAppInSteamClient(
           credentials: "include",
           body: buildFormBody(),
         });
+        if (!isCurrentStoreAccount(account)) return accountChangedResult();
         if (resp.ok) {
           const data = await resp.json().catch(() => null);
+          if (!isCurrentStoreAccount(account)) return accountChangedResult();
           if (!isExplicitSteamIgnoreFailure(data)) {
             if (isSteamActionSuccess(data)) {
-              markAppIgnoredLocally(appId, steamReason);
+              markAppIgnoredLocally(appId, steamReason, account);
               return { synced: true, method: "web_session" };
             }
             const verified = await fetchSteamUserGameInterestState(appId, { bypassCache: true });
+            if (!isCurrentStoreAccount(account)) return accountChangedResult();
             if (verified?.ignored) {
-              markAppIgnoredLocally(appId, steamReason);
+              markAppIgnoredLocally(appId, steamReason, account);
               return { synced: true, method: "web_session_verified" };
             }
             trace.push("web=unverified");
@@ -1377,6 +1541,7 @@ export async function ignoreAppInSteamClient(
           trace.push(`web=http_${resp.status}`);
         }
       } catch (corsErr) {
+        if (!isCurrentStoreAccount(account)) return accountChangedResult();
         // Retry with URLSearchParams + no-cors, then require authoritative CM verification below
         const params = new URLSearchParams({
           sessionid: sessionId,
@@ -1391,6 +1556,7 @@ export async function ignoreAppInSteamClient(
           credentials: "include",
           body: params,
         });
+        if (!isCurrentStoreAccount(account)) return accountChangedResult();
         const msg = corsErr instanceof Error ? corsErr.message : String(corsErr);
         trace.push(`web=nocors(${msg.slice(0, 16)})`);
       }
@@ -1398,14 +1564,17 @@ export async function ignoreAppInSteamClient(
       trace.push("web=nosess");
     }
   } catch (err) {
+    if (!isCurrentStoreAccount(account)) return accountChangedResult();
     const msg = err instanceof Error ? err.message : String(err);
     trace.push(`web=err:${msg.slice(0, 24)}`);
   }
 
   // 3. Final authoritative check via Store.GetUserGameInterestState#1
+  if (!isCurrentStoreAccount(account)) return accountChangedResult();
   const verified = await fetchSteamUserGameInterestState(appId, { bypassCache: true });
+  if (!isCurrentStoreAccount(account)) return accountChangedResult();
   if (verified?.ignored) {
-    markAppIgnoredLocally(appId, steamReason);
+    markAppIgnoredLocally(appId, steamReason, account);
     return { synced: true, method: "verified_interest" };
   }
 
@@ -1425,7 +1594,8 @@ export async function unignoreAppInSteamClient(
     return { synced: false, method: "invalid", debug: "invalid_appid" };
   }
 
-  markAppUnignoredLocally(appId);
+  const account = captureStoreAccount();
+  markAppUnignoredLocally(appId, account);
   const trace: string[] = [];
 
   try {
@@ -1437,16 +1607,19 @@ export async function unignoreAppInSteamClient(
       ];
       for (const cand of candidates) {
         if (typeof cand.fn === "function") {
+          if (!isCurrentStoreAccount(account)) return accountChangedResult();
           try {
             const res = await cand.fn.apply(dyn, cand.args);
+            if (!isCurrentStoreAccount(account)) return accountChangedResult();
             if (!isExplicitSteamIgnoreFailure(res)) {
               if (isSteamActionSuccess(res)) {
-                markAppUnignoredLocally(appId);
+                markAppUnignoredLocally(appId, account);
                 return { synced: true, method: `dyn_${cand.name}` };
               }
               const verified = await fetchSteamUserGameInterestState(appId, { bypassCache: true });
+              if (!isCurrentStoreAccount(account)) return accountChangedResult();
               if (verified && !verified.ignored) {
-                markAppUnignoredLocally(appId);
+                markAppUnignoredLocally(appId, account);
                 return { synced: true, method: `dyn_${cand.name}_verified` };
               }
               trace.push(`dyn:${cand.name}=unverified`);
@@ -1454,6 +1627,7 @@ export async function unignoreAppInSteamClient(
               trace.push(`dyn:${cand.name}=fail_${res?.success ?? typeof res}`);
             }
           } catch (err) {
+            if (!isCurrentStoreAccount(account)) return accountChangedResult();
             const msg = err instanceof Error ? err.message : String(err);
             trace.push(`dyn:${cand.name}=err:${msg.slice(0, 24)}`);
           }
@@ -1463,11 +1637,14 @@ export async function unignoreAppInSteamClient(
       trace.push("dyn=none");
     }
   } catch {
+    if (!isCurrentStoreAccount(account)) return accountChangedResult();
     trace.push("dyn=throw");
   }
 
+  if (!isCurrentStoreAccount(account)) return accountChangedResult();
   try {
     const sessionId = await resolveSteamWebSessionId();
+    if (!isCurrentStoreAccount(account)) return accountChangedResult();
     if (sessionId && typeof fetch === "function") {
       const form = new FormData();
       form.append("sessionid", sessionId);
@@ -1483,14 +1660,17 @@ export async function unignoreAppInSteamClient(
           credentials: "include",
           body: form,
         });
+        if (!isCurrentStoreAccount(account)) return accountChangedResult();
         if (resp.ok) {
           const verified = await fetchSteamUserGameInterestState(appId, { bypassCache: true });
+          if (!isCurrentStoreAccount(account)) return accountChangedResult();
           if (!verified || !verified.ignored) {
-            markAppUnignoredLocally(appId);
+            markAppUnignoredLocally(appId, account);
             return { synced: true, method: "web_session" };
           }
         }
       } catch {
+        if (!isCurrentStoreAccount(account)) return accountChangedResult();
         const params = new URLSearchParams({
           sessionid: sessionId,
           appid: String(appId),
@@ -1504,16 +1684,20 @@ export async function unignoreAppInSteamClient(
           credentials: "include",
           body: params,
         });
+        if (!isCurrentStoreAccount(account)) return accountChangedResult();
       }
     }
   } catch (err) {
+    if (!isCurrentStoreAccount(account)) return accountChangedResult();
     const msg = err instanceof Error ? err.message : String(err);
     trace.push(`web=err:${msg.slice(0, 24)}`);
   }
 
+  if (!isCurrentStoreAccount(account)) return accountChangedResult();
   const verified = await fetchSteamUserGameInterestState(appId, { bypassCache: true });
+  if (!isCurrentStoreAccount(account)) return accountChangedResult();
   if (verified && !verified.ignored) {
-    markAppUnignoredLocally(appId);
+    markAppUnignoredLocally(appId, account);
     return { synced: true, method: "verified_interest" };
   }
 

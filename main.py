@@ -249,12 +249,14 @@ class Plugin:
             self._cache.prune_expired()
         except sqlite3.Error as exc:
             decky.logger.warning(f"Cache maintenance skipped: {exc}")
+        config_gen = self._hltb.config_generation
         hltb_cfg = self._cache.preload_l1_sync()
         if hltb_cfg is not None:
-            self._hltb.set_preloaded_config(hltb_cfg)
+            self._hltb.set_preloaded_config(hltb_cfg, expected_gen=config_gen)
 
     async def _main(self) -> None:
-        self._ensure_initialized()
+        if self._cache._db_conn is None:
+            await asyncio.to_thread(self._ensure_initialized)
         await asyncio.to_thread(self._preload_l1_cache_sync)
         decky.logger.info("Wishlist Browser backend initialized.")
 
@@ -288,22 +290,30 @@ class Plugin:
             return {}
         return await asyncio.to_thread(read_libraries, home)
 
-    async def get_settings(self) -> Dict[str, Any]:
-        with self._settings_lock:
-            return dict(self._settings)
-
-    async def save_settings(self, partial: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def _save_settings_sync(self, partial: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         with self._settings_lock:
             merged = dict(self._settings)
             if isinstance(partial, dict):
                 merged.update(partial)
-            self._save_settings_to_disk(validate_settings(merged))
+            validated = validate_settings(merged)
+            self._save_settings_to_disk(validated)
             return dict(self._settings)
 
-    async def reset_settings(self) -> Dict[str, Any]:
+    def _reset_settings_sync(self) -> Dict[str, Any]:
         with self._settings_lock:
             self._save_settings_to_disk(dict(DEFAULT_SETTINGS))
             return dict(self._settings)
+
+    async def get_settings(self) -> Dict[str, Any]:
+        # self._settings is replaced atomically with a fresh dict after disk commit,
+        # so event-loop readers never need to block on _settings_lock during fsync.
+        return dict(self._settings)
+
+    async def save_settings(self, partial: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        return await asyncio.to_thread(self._save_settings_sync, partial)
+
+    async def reset_settings(self) -> Dict[str, Any]:
+        return await asyncio.to_thread(self._reset_settings_sync)
 
     # ------------------------------------------------------------------
     # Low-level HTTP helpers (overridable/mockable in tests)
@@ -324,7 +334,8 @@ class Plugin:
     def _http_post_json(
         self, url: str, body: Any, headers: Optional[Dict[str, str]] = None
     ) -> Any:
-        return self._http_pool.post_json(url, body, headers=headers)
+        # This callback is reserved for read-only ITAD and HLTB lookups.
+        return self._http_pool.post_json(url, body, headers=headers, retry_stale=True)
 
     # ------------------------------------------------------------------
     # Thin Cache / Fetcher Delegates (preserved for unit test compatibility)
@@ -359,7 +370,7 @@ class Plugin:
         )
 
     def _resolve_store_for_ids_sync(
-        self, app_ids: List[int], country: str, force_refresh: bool
+        self, app_ids: List[int], country: str, force_refresh: bool, *, include_tags: bool = True
     ) -> Dict[int, Dict[str, Any]]:
         return resolve_store_for_ids_sync(
             app_ids,
@@ -368,6 +379,7 @@ class Plugin:
             cache=self._cache,
             io_pool=self._store_pool,
             http_get_json=self._http_get_json,
+            include_tags=include_tags,
         )
 
     def _resolve_itad_for_ids_sync(
@@ -423,7 +435,9 @@ class Plugin:
         settings = await self.get_settings()
         region = normalize_country(settings["country"], fallback=country or "US")
         key = settings["itadApiKey"]
-        store = asyncio.to_thread(self._resolve_store_for_ids_sync, ids, region, False)
+        store = asyncio.to_thread(
+            lambda: self._resolve_store_for_ids_sync(ids, region, False, include_tags=False)
+        )
         offers, error = {}, None
         requested = set(ids) if itad_app_ids is None else {i for i in itad_app_ids if type(i) is int}
         itad_ids = [aid for aid in ids if aid in requested]
@@ -436,7 +450,7 @@ class Plugin:
             )
         else:
             stores = await store
-        fields = ("priceCents", "originalPriceCents", "discountPct", "discountEndDate", "isFree")
+        fields = ("priceCents", "originalPriceCents", "discountPct", "discountEndDate", "isFree", "currency")
         items = []
         for aid in ids:
             listing = stores.get(aid) or build_fallback_store_item(aid, region)
@@ -453,8 +467,7 @@ class Plugin:
         client_app_ids: Optional[List[int]] = None,
         force_refresh: bool = False,
     ) -> Dict[str, Any]:
-        with self._settings_lock:
-            settings = dict(self._settings)
+        settings = dict(self._settings)
 
         effective_steam_id = settings["steamIdOverride"] or str(steam_id or "").strip()
         effective_country = normalize_country(settings["country"], fallback=country or "US")
@@ -779,8 +792,7 @@ class Plugin:
         return data
 
     async def get_price_history(self, game_id: str, country: str = "US") -> Dict[str, Any]:
-        with self._settings_lock:
-            settings = dict(self._settings)
+        settings = dict(self._settings)
         region = normalize_country(settings["country"], fallback=country or "US")
         return await asyncio.to_thread(
             fetch_price_history_sync, game_id, region, settings["itadApiKey"], settings["itadShops"],
@@ -793,8 +805,7 @@ class Plugin:
         self, app_id: int, country: str = "US", game_name: str = "", include_metadata: bool = True
     ) -> Dict[str, Any]:
         aid = to_int(app_id, 0) or 0
-        with self._settings_lock:
-            settings = dict(self._settings)
+        settings = dict(self._settings)
         effective_country = normalize_country(settings["country"], fallback=country or "US")
         itad_key = settings["itadApiKey"]
         itad_shops = sorted(
@@ -863,8 +874,7 @@ class Plugin:
         limit: int = 100,
         force_refresh: bool = False,
     ) -> Dict[str, Any]:
-        with self._settings_lock:
-            settings = dict(self._settings)
+        settings = dict(self._settings)
 
         return await discover(
             settings, country, excluded_app_ids, sort_mode, offset, limit, force_refresh,
@@ -894,8 +904,7 @@ class Plugin:
 
     async def get_ignored_apps_details(self, country: str = "US") -> List[Dict[str, Any]]:
         """Return ignored apps with resolved game names, reasons, and timestamps."""
-        with self._settings_lock:
-            settings = dict(self._settings)
+        settings = dict(self._settings)
         effective_country = normalize_country(settings["country"], fallback=country or "US")
 
         def _load_details() -> List[Dict[str, Any]]:
@@ -945,8 +954,7 @@ class Plugin:
     async def test_itad_key(self, api_key: str = "") -> Dict[str, Any]:
         key_to_test = str(api_key or "").strip()
         if not key_to_test:
-            with self._settings_lock:
-                key_to_test = self._settings["itadApiKey"]
+            key_to_test = self._settings["itadApiKey"]
         if not key_to_test:
             return {"ok": False, "message": "Enter an IsThereAnyDeal API key first."}
         return await asyncio.to_thread(
@@ -959,7 +967,7 @@ class Plugin:
     async def clear_cache(self) -> Dict[str, Any]:
         try:
             await asyncio.to_thread(self._cache.clear_caches)
-            self._hltb.reset_cache()
+            await asyncio.to_thread(self._hltb.reset_cache)
             self._profile_cache.clear()
             return {"ok": True, "message": "Cleared wishlist, ITAD, HLTB, and Metacritic caches."}
         except Exception as exc:
@@ -968,8 +976,7 @@ class Plugin:
 
     async def get_diagnostics(self) -> Dict[str, Any]:
         counts = await asyncio.to_thread(self._cache.get_diagnostics_counts)
-        with self._settings_lock:
-            settings = dict(self._settings)
+        settings = dict(self._settings)
 
         return {
             **counts,
@@ -987,15 +994,20 @@ class Plugin:
         if not raw_path:
             return {"ok": False, "message": "No file selected.", "keySaved": False}
         target = Path(raw_path)
-        if not target.is_file():
-            return {"ok": False, "message": "Selected file does not exist.", "keySaved": False}
+
+        def _read_key_file() -> Tuple[bool, str]:
+            if not target.is_file():
+                return False, ""
+            with target.open("rb") as fh:
+                raw = fh.read(4096)
+            return True, raw.decode("utf-8", errors="replace")
 
         try:
-            content = await asyncio.to_thread(
-                lambda: target.read_bytes()[:4096].decode("utf-8", errors="replace")
-            )
+            exists, content = await asyncio.to_thread(_read_key_file)
         except Exception as exc:
             return {"ok": False, "message": f"Failed to read file: {exc}", "keySaved": False}
+        if not exists:
+            return {"ok": False, "message": "Selected file does not exist.", "keySaved": False}
 
         extracted = extract_api_key_from_text(content)
         if not extracted:

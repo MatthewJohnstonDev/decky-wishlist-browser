@@ -33,6 +33,7 @@ export interface UiStateCache {
   sortMode: SortMode;
   sortCustomized: boolean;
   visibleLimit: number;
+  calendarVisibleLimit: number;
   scrollTop: number;
   recentScrollTop: number;
   calendarScrollTop: number;
@@ -52,6 +53,7 @@ export interface UiStateCache {
   discoverOrder: DiscoverOrder;
   discoverViews: Partial<Record<HotDealsSortMode, DiscoverView>>;
   previews: Map<string, { at: number; request: Promise<HotDealsResponse> }>;
+  discoverySourcesCache: Map<string, { at: number; items: Array<{ appId: number; name: string; tags: string[]; played: number }> }>;
   hotDealsFilters: WishlistFilters;
   hotDealsItems: WishlistGame[];
   hotDealsNextOffset: number;
@@ -72,6 +74,7 @@ const freshState = (): UiStateCache => ({
   sortMode: "discount",
   sortCustomized: false,
   visibleLimit: 30,
+  calendarVisibleLimit: 30,
   scrollTop: 0,
   recentScrollTop: 0,
   calendarScrollTop: 0,
@@ -85,7 +88,7 @@ const freshState = (): UiStateCache => ({
   requestKey: null,
   pendingWishlistPrefetch: null,
   hotDealsSort: "for_you",
-  discoverOrder: "default", discoverViews: {}, previews: new Map(),
+  discoverOrder: "default", discoverViews: {}, previews: new Map(), discoverySourcesCache: new Map(),
   hotDealsFilters: { ...DEFAULT_FILTERS },
   hotDealsItems: [],
   hotDealsNextOffset: 0,
@@ -103,6 +106,19 @@ type DiscoverView = Pick<UiStateCache, "hotDealsScrollTop" | "hotDealsLastAppId"
   "hotDealsExcludedCount" | "discoverOrder">;
 
 export const uiStateCache = freshState();
+
+const hotDealsItemListeners = new Set<() => void>();
+
+export function subscribeHotDealsItems(listener: () => void): () => void {
+  hotDealsItemListeners.add(listener);
+  return () => {
+    hotDealsItemListeners.delete(listener);
+  };
+}
+
+export function notifyHotDealsItemsChanged(): void {
+  hotDealsItemListeners.forEach((fn) => fn());
+}
 
 // Only the active view is mounted. Preserve pagination and position independently per feed.
 export function switchDiscoverFeed(next: HotDealsSortMode) {
@@ -122,6 +138,7 @@ export function switchDiscoverFeed(next: HotDealsSortMode) {
     Object.assign(c, view);
     delete c.discoverViews[next];
     c.hotDealsSort = next;
+    notifyHotDealsItemsChanged();
   }
   return c.discoverOrder;
 }
@@ -129,7 +146,10 @@ let owner: string | undefined;
 
 // Drop hydrated games, applied preset filters and pending work when Steam users change.
 export function selectBrowserAccount(account: string) {
-  if (owner !== undefined && owner !== account) Object.assign(uiStateCache, freshState());
+  if (owner !== undefined && owner !== account) {
+    Object.assign(uiStateCache, freshState());
+    notifyHotDealsItemsChanged();
+  }
   owner = account;
   return account;
 }
@@ -179,9 +199,11 @@ export function clearWishlistUiCache(): void {
   uiStateCache.pendingWishlistPrefetch = null;
   uiStateCache.discoverViews = {};
   uiStateCache.previews.clear();
+  uiStateCache.discoverySourcesCache.clear();
   uiStateCache.hotDealsItems = [];
   uiStateCache.hotDealsFetchedAt = 0;
   uiStateCache.hotDealsRequestKey = null;
+  notifyHotDealsItemsChanged();
 }
 
 export function createResetFilters(): WishlistFilters {

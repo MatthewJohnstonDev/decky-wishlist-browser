@@ -42,6 +42,7 @@ export const fetchMetacritic = sharedLookup<Metacritic>((games) =>
 );
 
 const EMPTY: WishlistGame[] = [];
+const MAX_BATCH_RETRIES = 2;
 
 // A modal and the grid may deliver the same response. Keep the original array
 // when no cards changed so that the page can reuse its filtered/sorted lists.
@@ -70,10 +71,26 @@ function mergeCards<T>(
   return next;
 }
 
+function sameHltb(a: HltbData | null | undefined, b: HltbData): boolean {
+  if (a === b) return true;
+  if (!a) return false;
+  return (
+    a.status === b.status &&
+    a.gameName === b.gameName &&
+    a.mainHours === b.mainHours &&
+    a.mainExtraHours === b.mainExtraHours &&
+    a.completionistHours === b.completionistHours &&
+    a.allStylesHours === b.allStylesHours &&
+    Boolean(a.stale) === Boolean(b.stale) &&
+    Boolean(a.transient) === Boolean(b.transient) &&
+    a.retryAfter === b.retryAfter
+  );
+}
+
 export function useMetadataUpdates(setGames: Dispatch<SetStateAction<WishlistGame[]>>) {
   const mergeHltbUpdates = useCallback((updates: Results<HltbData>) => {
     setGames((games) => mergeCards(games, updates, (game, hltb) =>
-      game.hltb === hltb ? game : { ...game, hltb }
+      sameHltb(game.hltb, hltb) ? game : { ...game, hltb }
     ));
   }, [setGames]);
   const mergeMetacriticUpdates = useCallback((updates: Results<Metacritic>) => {
@@ -97,27 +114,39 @@ export function useBatchQueue<T>(
   fetchBatch: (games: WishlistGame[]) => Promise<T>,
   merge: (results: T) => void,
   nextRow: WishlistGame[] = EMPTY,
-  scope: unknown = remaining
+  scope: unknown = remaining,
+  retryDelayMs?: (results: T, appId: number) => number | null
 ): boolean {
   const renderedGeneration = generation.current;
   const queue = useRef({ generation: -1, attempted: new Set<number>(), busy: false });
   const scan = useRef({ generation: -1, scope, length: 0, cursor: 0 });
+  const retryCounts = useRef(new Map<number, number>());
+  const retryTimers = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
   const mounted = useRef(false);
   const mergeRef = useRef(merge);
+  const retryDelayRef = useRef(retryDelayMs);
   const [, advance] = useReducer((step: number) => step + 1, 0);
   const [running, setRunning] = useState(false);
 
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; };
+    return () => {
+      mounted.current = false;
+      for (const timer of retryTimers.current) clearTimeout(timer);
+      retryTimers.current.clear();
+    };
   }, []);
 
   useEffect(() => {
     mergeRef.current = merge;
+    retryDelayRef.current = retryDelayMs;
     // An earlier effect may have started a page replacement in this commit.
     if (renderedGeneration !== generation.current) return;
     if (queue.current.generation !== generation.current) {
       queue.current = { generation: generation.current, attempted: new Set(), busy: false };
+      retryCounts.current.clear();
+      for (const timer of retryTimers.current) clearTimeout(timer);
+      retryTimers.current.clear();
     }
     const current = queue.current;
     if (current.busy) return;
@@ -145,7 +174,33 @@ export function useBatchQueue<T>(
       for (const id of batch.keys()) current.attempted.add(id);
       try {
         const results = await fetchBatch([...batch.values()]);
-        if (valid()) mergeRef.current(results);
+        if (valid()) {
+          mergeRef.current(results);
+          const getRetryDelay = retryDelayRef.current;
+          if (getRetryDelay) {
+            const byDelay = new Map<number, number[]>();
+            for (const id of batch.keys()) {
+              const delay = getRetryDelay(results, id);
+              const retries = retryCounts.current.get(id) ?? 0;
+              if (delay != null && delay > 0 && retries < MAX_BATCH_RETRIES) {
+                retryCounts.current.set(id, retries + 1);
+                const group = byDelay.get(delay) ?? [];
+                group.push(id);
+                byDelay.set(delay, group);
+              }
+            }
+            for (const [delay, ids] of byDelay) {
+              const timer = setTimeout(() => {
+                retryTimers.current.delete(timer);
+                if (!valid() || queue.current !== current) return;
+                for (const id of ids) current.attempted.delete(id);
+                scan.current.cursor = 0;
+                advance();
+              }, delay);
+              retryTimers.current.add(timer);
+            }
+          }
+        }
       } catch {
         // Skip failed IDs until the next refresh, avoiding a tight retry loop.
       } finally {
@@ -209,8 +264,13 @@ export function useCardMetadata({
   const hltbRunning = useBatchQueue(
     generation, enabled && autoHltb ? visible : EMPTY,
     enabled && autoHltb && scanHltb ? all : EMPTY, 15,
-    (g) => !g.isComingSoon && !!g.name && (!g.hltb || !!g.hltb.stale),
-    fetchHltb, mergeHltb, enabled && autoHltb && !scanHltb ? nextRow : EMPTY, scope
+    (g) => !g.isComingSoon && !!g.name && (!g.hltb || !!g.hltb.stale || !!g.hltb.transient),
+    fetchHltb, mergeHltb, enabled && autoHltb && !scanHltb ? nextRow : EMPTY, scope,
+    (results, appId) => {
+      const entry = results[String(appId)];
+      if (!entry?.transient) return null;
+      return Math.max(1000, (entry.retryAfter ?? 120) * 1000);
+    }
   );
   const needMc = enabled && (showMc || scanMc);
   const mcRunning = useBatchQueue(

@@ -177,8 +177,12 @@ function matchesCommonFilters(
 }
 
 export function sortEndingSoon(games: WishlistGame[], now: number) {
-  return games.sort((a, b) =>
-    (computeDealMetrics(a, now).expiry ?? Infinity) - (computeDealMetrics(b, now).expiry ?? Infinity));
+  return games.sort(
+    (a, b) =>
+      (computeDealMetrics(a, now).expiry ?? Number.MAX_SAFE_INTEGER) -
+        (computeDealMetrics(b, now).expiry ?? Number.MAX_SAFE_INTEGER) ||
+      a.wishlistOrder - b.wishlistOrder
+  );
 }
 
 export function countMatchingWishlist(

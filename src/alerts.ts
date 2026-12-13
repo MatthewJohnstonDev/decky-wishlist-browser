@@ -1,6 +1,7 @@
 import type { WishlistGame } from "./types";
+import { COUNTRY_TO_CURRENCY } from "./formatting.ts";
 
-export type Quote = Pick<WishlistGame, "appId" | "country" | "priceCents" | "originalPriceCents" |
+export type Quote = Pick<WishlistGame, "appId" | "country" | "currency" | "priceCents" | "originalPriceCents" |
   "discountPct" | "discountEndDate" | "isFree" | "itad">;
 
 export interface PriceAlert {
@@ -24,6 +25,24 @@ export function parseTarget(mode: PriceAlert["mode"], input: string): number | n
   return Math.round(Number(value) * 100);
 }
 
+export function normalizeAlertCurrency(code: string): string {
+  const upper = code.trim().toUpperCase();
+  return COUNTRY_TO_CURRENCY[upper] ?? upper;
+}
+
+export function normalizeAlerts(alerts: PriceAlert[]): PriceAlert[] {
+  let changed = false;
+  const next = alerts.map(a => {
+    const currency = normalizeAlertCurrency(a.currency);
+    if (currency === a.currency) return a;
+    changed = true;
+    return a.issue?.startsWith("Currency changed")
+      ? { ...a, currency, issue: undefined }
+      : { ...a, currency };
+  });
+  return changed ? next : alerts;
+}
+
 export function readAlerts(raw: string | null): PriceAlert[] {
   const data = JSON.parse(raw ?? "[]");
   if (!Array.isArray(data) || !data.every(a => a && Number.isSafeInteger(a.appId) && a.appId > 0 &&
@@ -31,7 +50,7 @@ export function readAlerts(raw: string | null): PriceAlert[] {
       ["price", "discount", "low"].includes(a.mode) && Number.isSafeInteger(a.target) && a.target >= 0)) {
     throw new Error("Invalid saved alerts");
   }
-  return data;
+  return normalizeAlerts(data);
 }
 
 export interface Observation {

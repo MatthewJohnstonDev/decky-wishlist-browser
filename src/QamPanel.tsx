@@ -15,6 +15,7 @@ import {
 } from "@decky/ui";
 import { ItadSetupModal } from "./ItadSetupModal";
 import {
+  clearSteamClientCaches,
   detectCountryCode,
   detectCurrentSteamId,
   fetchSteamFamilyLibrary,
@@ -435,6 +436,7 @@ export const QamPanel: React.FC = () => {
     try {
       const res = await call<[], { ok: boolean; message: string }>("clear_cache");
       clearWishlistUiCache();
+      clearSteamClientCaches();
       toaster.toast({
         title: "Wishlist Browser",
         body: res.message,

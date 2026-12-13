@@ -174,8 +174,14 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   const offers = useMemo(() => {
     if (tab !== "All Deals") return [];
     const items = rows.map((offer, i) => ({ offer, key: offer.shop + ":" + i }));
-    if (sort === 1) items.sort((a, b) => b.offer.cut - a.offer.cut);
-    if (sort === 2) items.sort((a, b) => (a.offer.expiry ?? Infinity) - (b.offer.expiry ?? Infinity));
+    if (sort === 1) items.sort((a, b) => b.offer.cut - a.offer.cut || a.offer.price - b.offer.price);
+    if (sort === 2) {
+      items.sort(
+        (a, b) =>
+          (a.offer.expiry ?? Number.MAX_SAFE_INTEGER) - (b.offer.expiry ?? Number.MAX_SAFE_INTEGER) ||
+          a.offer.price - b.offer.price
+      );
+    }
     return items;
   }, [rows, sort, tab]);
   const money = (price: number) => formatPrice(price, metrics.currency);
@@ -184,6 +190,27 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   const retailer = rows.find(offer => !offer.steam);
   const steamWins = !!retailer && metrics.steamCents != null && metrics.steamCents < retailer.price;
   const retailerWins = !!retailer && metrics.steamCents != null && retailer.price < metrics.steamCents;
+  const overviewFacts = useMemo(() => (
+    <>
+      <div className="dwb-detail-badges">
+        {game.reviewPercent != null && <span className="dwb-steam-score"
+          title={game.reviewPercent + "% positive on Steam" + (game.reviewCount ? " · " + game.reviewCount.toLocaleString() + " reviews" : "")}>
+          <FaSteam aria-label="Steam" />
+          <strong style={{ color: getReviewColor(game.reviewPercent) }}>{game.reviewPercent}%</strong>
+          <span>positive</span>
+          {game.reviewCount > 0 && <small>{formatReviewCount(game.reviewCount)}<span> reviews</span></small>}
+        </span>}
+        {mcScore != null && <span className="dwb-meta-score">
+          <strong style={{ backgroundColor: getMetacriticColor(mcScore) }}>{mcScore}</strong>Metacritic
+        </span>}
+        {game.isEarlyAccess && <span className="dwb-early-access">Early Access</span>}
+      </div>
+      {!!game.ownedOn?.length && <div className="dwb-in-family">Owned on {game.ownedOn.join(" · ")}</div>}
+      {!!game.otherEditions?.length && <div className="dwb-in-family">Other edition on {game.otherEditions.join(" · ")}</div>}
+      {familyCopies > 0 && <div className="dwb-in-family"><FaUsers /> Available in {familyName || "Steam Family"} · {familyCopies} {familyCopies === 1 ? "copy" : "copies"}</div>}
+    </>
+  ), [game, mcScore, familyCopies, familyName]);
+
   const release = formatCalendarDate(game.releaseDate, game.releaseText);
   const prices = { game: snapshot, listing: game, tab, best, now, id, country, configured: dealsResp?.itadConfigured, loading };
   const history = usePriceHistory(prices);
@@ -366,24 +393,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
                 profiles={profiles} nextId={sequence[index + 1]?.appId} previousId={sequence[index - 1]?.appId}
                 hltb={hltb} cinema={cinema} toggleCinema={toggleCinema} autoplay={autoplay} sound={sound} toggleSound={toggleSound}
                 mediaRef={media} onPlayAction={setPlayAction} release={release}
-                facts={<>
-                  <div className="dwb-detail-badges">
-                    {game.reviewPercent != null && <span className="dwb-steam-score"
-                      title={game.reviewPercent + "% positive on Steam" + (game.reviewCount ? " · " + game.reviewCount.toLocaleString() + " reviews" : "")}>
-                      <FaSteam aria-label="Steam" />
-                      <strong style={{ color: getReviewColor(game.reviewPercent) }}>{game.reviewPercent}%</strong>
-                      <span>positive</span>
-                      {game.reviewCount > 0 && <small>{formatReviewCount(game.reviewCount)}<span> reviews</span></small>}
-                    </span>}
-                    {mcScore != null && <span className="dwb-meta-score">
-                      <strong style={{ backgroundColor: getMetacriticColor(mcScore) }}>{mcScore}</strong>Metacritic
-                    </span>}
-                    {game.isEarlyAccess && <span className="dwb-early-access">Early Access</span>}
-                  </div>
-                  {!!game.ownedOn?.length && <div className="dwb-in-family">Owned on {game.ownedOn.join(" · ")}</div>}
-                  {!!game.otherEditions?.length && <div className="dwb-in-family">Other edition on {game.otherEditions.join(" · ")}</div>}
-                  {familyCopies > 0 && <div className="dwb-in-family"><FaUsers /> Available in {familyName || "Steam Family"} · {familyCopies} {familyCopies === 1 ? "copy" : "copies"}</div>}
-                </>} />
+                facts={overviewFacts} />
               <Focusable className="dwb-detail-tabs" flow-children="row">
                 {tabs.map((label, i) => (
                   <Focusable key={label} focusClassName="dwb-highlight"

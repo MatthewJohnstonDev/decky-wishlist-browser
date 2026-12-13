@@ -3,6 +3,7 @@ import json
 import os
 import re
 import stat
+import threading
 from pathlib import Path
 
 STORES = {
@@ -13,8 +14,19 @@ STORES = {
 MAX_BYTES = 96 * 1024 * 1024
 EXTRAS = re.compile(r"\b(dlc|demo|playtest|soundtrack|artbook|beta|season pass|dedicated server)\b", re.I)
 
+_CACHE_LOCK = threading.Lock()
+_FILE_CACHE: dict[tuple[str, str], tuple[int, int, int, dict]] = {}
+_CACHE_MAX = 16
+
+
+def clear_library_cache() -> None:
+    with _CACHE_LOCK:
+        _FILE_CACHE.clear()
+
 
 def _read(path, key):
+    # Check existence before resolving so missing files under symlinked dirs report "missing".
+    os.lstat(path)
     # Decky may run with elevated privileges. Reject symlinks, devices and pipes.
     if path.resolve() != path:
         raise ValueError("Unexpected link")
@@ -23,6 +35,12 @@ def _read(path, key):
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES:
             raise ValueError("Invalid library file")
+        sig = (info.st_ino, info.st_mtime_ns, info.st_size)
+        cache_key = (str(path), key)
+        with _CACHE_LOCK:
+            cached = _FILE_CACHE.get(cache_key)
+            if cached is not None and cached[:3] == sig:
+                return dict(cached[3], titles=list(cached[3]["titles"]))
         raw = stream.read(MAX_BYTES + 1)
         if len(raw) > MAX_BYTES:
             raise ValueError("Library too large")
@@ -43,7 +61,12 @@ def _read(path, key):
                 or EXTRAS.search(title)):
             continue
         titles.add(title.strip())
-    return {"status": "ready", "updated": int(info.st_mtime), "titles": sorted(titles)}
+    result = {"status": "ready", "updated": int(info.st_mtime), "titles": sorted(titles)}
+    with _CACHE_LOCK:
+        if len(_FILE_CACHE) >= _CACHE_MAX:
+            _FILE_CACHE.clear()
+        _FILE_CACHE[cache_key] = (*sig, result)
+    return dict(result, titles=list(result["titles"]))
 
 
 def read_libraries(home):

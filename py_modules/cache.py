@@ -91,6 +91,8 @@ class CacheStore:
         self._db_lock = threading.Lock()
         self._mem_lock = threading.Lock()
         self._db_conn: Optional[sqlite3.Connection] = None
+        self._cache_gen = 0
+        self._ignored_gen = 0
 
         self.store_mem: BoundedLRUDict[Tuple[int, str], Tuple[Dict[str, Any], float]] = (
             BoundedLRUDict(L1_STORE_MAX_ENTRIES)
@@ -290,47 +292,60 @@ class CacheStore:
         ignored_rows: List[Tuple[int]] = []
         hltb_cfg_row: Optional[Tuple[str, float]] = None
 
-        with self._db_lock:
-            if self._db_conn is None:
-                return None
-            try:
-                store_rows = self._db_conn.execute(
-                    "SELECT app_id, country, payload, fetched_at FROM store_items "
-                    "WHERE fetched_at >= ? ORDER BY fetched_at DESC LIMIT ?",
-                    (now - STORE_CACHE_TTL_SECONDS, L1_STORE_MAX_ENTRIES),
-                ).fetchall()
-                itad_id_rows = self._db_conn.execute(
-                    "SELECT app_id, itad_id, fetched_at FROM itad_ids "
-                    "WHERE fetched_at >= ? ORDER BY fetched_at DESC LIMIT ?",
-                    (now - ITAD_ID_CACHE_TTL_SECONDS, L1_ITAD_ID_MAX_ENTRIES),
-                ).fetchall()
-                itad_rev_rows = self._db_conn.execute(
-                    "SELECT itad_id, app_ids, fetched_at FROM itad_reverse_ids "
-                    "WHERE fetched_at >= ? ORDER BY fetched_at DESC LIMIT ?",
-                    (now - ITAD_ID_CACHE_TTL_SECONDS, L1_ITAD_REV_MAX_ENTRIES),
-                ).fetchall()
-                itad_ov_rows = self._db_conn.execute(
-                    "SELECT app_id, country, payload, fetched_at FROM itad_overview "
-                    "WHERE fetched_at >= ? ORDER BY fetched_at DESC LIMIT ?",
-                    (now - ITAD_OVERVIEW_TTL_SECONDS, L1_ITAD_OV_MAX_ENTRIES),
-                ).fetchall()
-                hltb_rows = self._db_conn.execute(
-                    "SELECT app_id, payload, fetched_at, schema_version FROM hltb_cache "
-                    "WHERE schema_version = ? ORDER BY fetched_at DESC LIMIT ?",
-                    (HLTB_SCHEMA_VERSION, L1_HLTB_MAX_ENTRIES),
-                ).fetchall()
-                mc_rows = self._db_conn.execute(
-                    "SELECT app_id, score, url, fetched_at FROM metacritic_cache "
-                    "WHERE fetched_at >= ? ORDER BY fetched_at DESC LIMIT ?",
-                    (now - METACRITIC_CACHE_TTL_SECONDS, L1_MC_MAX_ENTRIES),
-                ).fetchall()
-                ignored_rows = self._db_conn.execute("SELECT app_id FROM ignored_apps").fetchall()
-                hltb_cfg_row = self._db_conn.execute(
-                    "SELECT value, fetched_at FROM kv_cache WHERE key = 'hltb_config'",
-                ).fetchone()
-            except Exception as exc:
-                decky.logger.warning(f"L1 cache preload skipped: {exc}")
-                return None
+        with self._mem_lock:
+            ignored_gen = self._ignored_gen
+            cache_gen = self._cache_gen
+
+        def _query_all(sql: str, params: Tuple[Any, ...] = ()) -> List[Any]:
+            with self._db_lock:
+                if self._db_conn is None:
+                    return []
+                return self._db_conn.execute(sql, params).fetchall()
+
+        def _query_one(sql: str, params: Tuple[Any, ...] = ()) -> Any:
+            with self._db_lock:
+                if self._db_conn is None:
+                    return None
+                return self._db_conn.execute(sql, params).fetchone()
+
+        try:
+            store_rows = _query_all(
+                "SELECT app_id, country, payload, fetched_at FROM store_items "
+                "WHERE fetched_at >= ? ORDER BY fetched_at DESC LIMIT ?",
+                (now - STORE_CACHE_TTL_SECONDS, L1_STORE_MAX_ENTRIES),
+            )
+            itad_id_rows = _query_all(
+                "SELECT app_id, itad_id, fetched_at FROM itad_ids "
+                "WHERE fetched_at >= ? ORDER BY fetched_at DESC LIMIT ?",
+                (now - ITAD_ID_CACHE_TTL_SECONDS, L1_ITAD_ID_MAX_ENTRIES),
+            )
+            itad_rev_rows = _query_all(
+                "SELECT itad_id, app_ids, fetched_at FROM itad_reverse_ids "
+                "WHERE fetched_at >= ? ORDER BY fetched_at DESC LIMIT ?",
+                (now - ITAD_ID_CACHE_TTL_SECONDS, L1_ITAD_REV_MAX_ENTRIES),
+            )
+            itad_ov_rows = _query_all(
+                "SELECT app_id, country, payload, fetched_at FROM itad_overview "
+                "WHERE fetched_at >= ? ORDER BY fetched_at DESC LIMIT ?",
+                (now - ITAD_OVERVIEW_TTL_SECONDS, L1_ITAD_OV_MAX_ENTRIES),
+            )
+            hltb_rows = _query_all(
+                "SELECT app_id, payload, fetched_at, schema_version FROM hltb_cache "
+                "WHERE schema_version = ? ORDER BY fetched_at DESC LIMIT ?",
+                (HLTB_SCHEMA_VERSION, L1_HLTB_MAX_ENTRIES),
+            )
+            mc_rows = _query_all(
+                "SELECT app_id, score, url, fetched_at FROM metacritic_cache "
+                "WHERE fetched_at >= ? ORDER BY fetched_at DESC LIMIT ?",
+                (now - METACRITIC_CACHE_TTL_SECONDS, L1_MC_MAX_ENTRIES),
+            )
+            ignored_rows = _query_all("SELECT app_id FROM ignored_apps")
+            hltb_cfg_row = _query_one(
+                "SELECT value, fetched_at FROM kv_cache WHERE key = 'hltb_config'",
+            )
+        except Exception as exc:
+            decky.logger.warning(f"L1 cache preload skipped: {exc}")
+            return None
 
         store_mem: Dict[Tuple[int, str], Tuple[Dict[str, Any], float]] = {}
         for app_id, country, payload_str, fetched_at in store_rows:
@@ -399,20 +414,25 @@ class CacheStore:
             if parsed_aid and parsed_aid > 0:
                 ignored_set.add(parsed_aid)
 
+        # Insert oldest-first (reversing ORDER BY fetched_at DESC) so BoundedLRUDict
+        # places the most recently fetched entries at the tail and evicts oldest first.
         with self._mem_lock:
-            for k, v in store_mem.items():
-                self.store_mem.setdefault(k, v)
-            for k, v in itad_id_mem.items():
-                self.itad_id_mem.setdefault(k, v)
-            for k, v in itad_rev_mem.items():
-                self.itad_rev_mem.setdefault(k, v)
-            for k, v in itad_ov_mem.items():
-                self.itad_ov_mem.setdefault(k, v)
-            for k, v in hltb_mem.items():
-                self.hltb_mem.setdefault(k, v)
-            for k, v in mc_mem.items():
-                self.mc_mem.setdefault(k, v)
-            if self.ignored_mem is None:
+            if self._cache_gen == cache_gen:
+                for k, v in reversed(list(store_mem.items())):
+                    self.store_mem.setdefault(k, v)
+                for k, v in reversed(list(itad_id_mem.items())):
+                    self.itad_id_mem.setdefault(k, v)
+                for k, v in reversed(list(itad_rev_mem.items())):
+                    self.itad_rev_mem.setdefault(k, v)
+                for k, v in reversed(list(itad_ov_mem.items())):
+                    self.itad_ov_mem.setdefault(k, v)
+                for k, v in reversed(list(hltb_mem.items())):
+                    self.hltb_mem.setdefault(k, v)
+                for k, v in reversed(list(mc_mem.items())):
+                    self.mc_mem.setdefault(k, v)
+            else:
+                hltb_cfg_row = None
+            if self.ignored_mem is None and self._ignored_gen == ignored_gen:
                 self.ignored_mem = ignored_set
 
         if hltb_cfg_row is not None and (now - float(hltb_cfg_row[1])) <= HLTB_CONFIG_TTL_SECONDS:
@@ -448,17 +468,48 @@ class CacheStore:
         with self._db_lock:
             if self._db_conn is None:
                 return
-            self._db_conn.execute(
-                """
-                INSERT INTO kv_cache(key, value, fetched_at)
-                VALUES (?, ?, ?)
-                ON CONFLICT(key) DO UPDATE SET
-                    value = excluded.value,
-                    fetched_at = excluded.fetched_at
-                """,
-                (key, value, now),
-            )
-            self._db_conn.commit()
+            with self._db_conn:
+                self._db_conn.execute(
+                    """
+                    INSERT INTO kv_cache(key, value, fetched_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET
+                        value = excluded.value,
+                        fetched_at = excluded.fetched_at
+                    """,
+                    (key, value, now),
+                )
+
+    def write_tag_names(
+        self,
+        names: Dict[int, str],
+        retry_at: float,
+        expected_gen: Optional[int] = None,
+    ) -> bool:
+        """Persist Steam tag names to kv_cache and L1 atomically with clear_caches()."""
+        payload = json.dumps(names, separators=(",", ":"))
+        now = time.time()
+        with self._db_lock:
+            if expected_gen is not None:
+                with self._mem_lock:
+                    if self._cache_gen != expected_gen:
+                        return False
+            if self._db_conn is not None:
+                with self._db_conn:
+                    self._db_conn.execute(
+                        """
+                        INSERT INTO kv_cache(key, value, fetched_at)
+                        VALUES (?, ?, ?)
+                        ON CONFLICT(key) DO UPDATE SET
+                            value = excluded.value,
+                            fetched_at = excluded.fetched_at
+                        """,
+                        ("steam_tag_names", payload, now),
+                    )
+            with self._mem_lock:
+                self.tag_names = dict(names)
+                self.tag_retry_at = retry_at
+            return True
 
     # ------------------------------------------------------------------
     # Store Items Cache
@@ -472,6 +523,7 @@ class CacheStore:
         missing: List[int] = []
 
         with self._mem_lock:
+            cache_gen = self._cache_gen
             for aid in app_ids:
                 entry = self.store_mem.get((aid, country))
                 if entry is not None and (now - entry[1]) <= STORE_CACHE_TTL_SECONDS:
@@ -482,33 +534,40 @@ class CacheStore:
         if not missing:
             return found
 
-        db_hits: List[Tuple[int, Dict[str, Any], float]] = []
+        raw_rows: List[Tuple[int, str, float]] = []
         with self._db_lock:
             if self._db_conn is None:
                 return found
             for chunk in self.chunk_list(missing):
                 placeholders = ",".join("?" for _ in chunk)
-                rows = self._db_conn.execute(
-                    f"SELECT app_id, payload, fetched_at FROM store_items "
-                    f"WHERE country = ? AND app_id IN ({placeholders})",
-                    [country, *chunk],
-                ).fetchall()
-                for app_id, payload_str, fetched_at in rows:
-                    ts = float(fetched_at)
-                    if (now - ts) <= STORE_CACHE_TTL_SECONDS:
-                        try:
-                            parsed = json.loads(payload_str)
-                            if isinstance(parsed, dict) and "controllerSupport" in parsed:
-                                aid_int = int(app_id)
-                                found[aid_int] = parsed
-                                db_hits.append((aid_int, parsed, ts))
-                        except Exception:
-                            pass
+                raw_rows.extend(
+                    self._db_conn.execute(
+                        f"SELECT app_id, payload, fetched_at FROM store_items "
+                        f"WHERE country = ? AND app_id IN ({placeholders})",
+                        [country, *chunk],
+                    ).fetchall()
+                )
+
+        db_hits: List[Tuple[int, Dict[str, Any], float]] = []
+        for app_id, payload_str, fetched_at in raw_rows:
+            ts = float(fetched_at)
+            if (now - ts) <= STORE_CACHE_TTL_SECONDS:
+                try:
+                    parsed = json.loads(payload_str)
+                    if isinstance(parsed, dict) and "controllerSupport" in parsed:
+                        aid_int = int(app_id)
+                        found[aid_int] = parsed
+                        db_hits.append((aid_int, parsed, ts))
+                except Exception:
+                    pass
 
         if db_hits:
             with self._mem_lock:
-                for aid_int, parsed, ts in db_hits:
-                    self.store_mem[(aid_int, country)] = (parsed, ts)
+                if self._cache_gen == cache_gen:
+                    for aid_int, parsed, ts in db_hits:
+                        existing = self.store_mem.get((aid_int, country))
+                        if existing is None or existing[1] < ts:
+                            self.store_mem[(aid_int, country)] = (parsed, ts)
 
         return found
 
@@ -516,46 +575,72 @@ class CacheStore:
         """Return any cached game names for app_ids regardless of TTL/country (for UI labels)."""
         if not app_ids:
             return {}
+        want = set(app_ids)
         names: Dict[int, str] = {}
         missing: List[int] = []
 
         with self._mem_lock:
-            by_app: Dict[int, str] = {}
-            for (aid, _country), (payload, _ts) in self.store_mem.items():
-                if aid not in by_app and isinstance(payload, dict):
-                    nm = str(payload.get("name") or "").strip()
-                    if nm and nm != f"App {aid}":
-                        by_app[aid] = nm
+            best_by_app: Dict[int, Tuple[str, float]] = {}
+            for (aid, _country), (payload, ts) in self.store_mem.items():
+                if aid not in want or not isinstance(payload, dict):
+                    continue
+                nm = str(payload.get("name") or "").strip()
+                if nm and nm != f"App {aid}":
+                    prev = best_by_app.get(aid)
+                    if prev is None or ts > prev[1]:
+                        best_by_app[aid] = (nm, ts)
             for aid in app_ids:
-                if aid in by_app:
-                    names[aid] = by_app[aid]
+                if aid in best_by_app:
+                    names[aid] = best_by_app[aid][0]
                 else:
                     missing.append(aid)
 
         if not missing:
             return names
 
+        extracted_rows: List[Tuple[int, Any]] = []
+        fallback_rows: List[Tuple[int, str]] = []
         with self._db_lock:
             if self._db_conn is None:
                 return names
             for chunk in self.chunk_list(missing):
                 placeholders = ",".join("?" for _ in chunk)
-                rows = self._db_conn.execute(
-                    f"SELECT app_id, payload FROM store_items "
-                    f"WHERE app_id IN ({placeholders}) ORDER BY fetched_at DESC",
-                    chunk,
-                ).fetchall()
-                for app_id, payload_str in rows:
-                    aid_int = int(app_id)
-                    if aid_int in names:
-                        continue
-                    try:
-                        parsed = json.loads(payload_str)
-                        nm = str(parsed.get("name") or "").strip() if isinstance(parsed, dict) else ""
-                        if nm and nm != f"App {aid_int}":
-                            names[aid_int] = nm
-                    except Exception:
-                        pass
+                try:
+                    extracted_rows.extend(
+                        self._db_conn.execute(
+                            f"SELECT app_id, json_extract(payload, '$.name') FROM store_items "
+                            f"WHERE app_id IN ({placeholders}) ORDER BY fetched_at DESC",
+                            chunk,
+                        ).fetchall()
+                    )
+                except sqlite3.OperationalError:
+                    fallback_rows.extend(
+                        self._db_conn.execute(
+                            f"SELECT app_id, payload FROM store_items "
+                            f"WHERE app_id IN ({placeholders}) ORDER BY fetched_at DESC",
+                            chunk,
+                        ).fetchall()
+                    )
+
+        for app_id, raw_name in extracted_rows:
+            aid_int = int(app_id)
+            if aid_int in names:
+                continue
+            nm = str(raw_name or "").strip()
+            if nm and nm != f"App {aid_int}":
+                names[aid_int] = nm
+
+        for app_id, payload_str in fallback_rows:
+            aid_int = int(app_id)
+            if aid_int in names:
+                continue
+            try:
+                parsed = json.loads(payload_str)
+                nm = str(parsed.get("name") or "").strip() if isinstance(parsed, dict) else ""
+                if nm and nm != f"App {aid_int}":
+                    names[aid_int] = nm
+            except Exception:
+                pass
 
         return names
 
@@ -563,26 +648,27 @@ class CacheStore:
         if not items:
             return
         now = time.time()
-        with self._mem_lock:
-            for item in items:
-                self.store_mem[(int(item["appId"]), country)] = (item, now)
+        rows_to_insert = [
+            (int(item["appId"]), country, json.dumps(item, separators=(",", ":")), now)
+            for item in items
+        ]
         with self._db_lock:
             if self._db_conn is None:
                 return
-            self._db_conn.executemany(
-                """
-                INSERT INTO store_items(app_id, country, payload, fetched_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(app_id, country) DO UPDATE SET
-                    payload = excluded.payload,
-                    fetched_at = excluded.fetched_at
-                """,
-                [
-                    (int(item["appId"]), country, json.dumps(item, separators=(",", ":")), now)
-                    for item in items
-                ],
-            )
-            self._db_conn.commit()
+            with self._db_conn:
+                self._db_conn.executemany(
+                    """
+                    INSERT INTO store_items(app_id, country, payload, fetched_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(app_id, country) DO UPDATE SET
+                        payload = excluded.payload,
+                        fetched_at = excluded.fetched_at
+                    """,
+                    rows_to_insert,
+                )
+            with self._mem_lock:
+                for item in items:
+                    self.store_mem[(int(item["appId"]), country)] = (item, now)
 
     # ------------------------------------------------------------------
     # ITAD Forward / Reverse IDs & Overview Cache
@@ -596,6 +682,7 @@ class CacheStore:
         missing: List[int] = []
 
         with self._mem_lock:
+            cache_gen = self._cache_gen
             for aid in app_ids:
                 entry = self.itad_id_mem.get(aid)
                 if entry is not None:
@@ -630,8 +717,11 @@ class CacheStore:
 
         if db_hits:
             with self._mem_lock:
-                for aid_int, val, ts in db_hits:
-                    self.itad_id_mem[aid_int] = (val, ts)
+                if self._cache_gen == cache_gen:
+                    for aid_int, val, ts in db_hits:
+                        existing = self.itad_id_mem.get(aid_int)
+                        if existing is None or existing[1] < ts:
+                            self.itad_id_mem[aid_int] = (val, ts)
 
         return found
 
@@ -639,23 +729,23 @@ class CacheStore:
         if not mapping:
             return
         now = time.time()
-        with self._mem_lock:
-            for aid, gid in mapping.items():
-                self.itad_id_mem[int(aid)] = (gid or None, now)
         with self._db_lock:
             if self._db_conn is None:
                 return
-            self._db_conn.executemany(
-                """
-                INSERT INTO itad_ids(app_id, itad_id, fetched_at)
-                VALUES (?, ?, ?)
-                ON CONFLICT(app_id) DO UPDATE SET
-                    itad_id = excluded.itad_id,
-                    fetched_at = excluded.fetched_at
-                """,
-                [(int(aid), str(gid or ""), now) for aid, gid in mapping.items()],
-            )
-            self._db_conn.commit()
+            with self._db_conn:
+                self._db_conn.executemany(
+                    """
+                    INSERT INTO itad_ids(app_id, itad_id, fetched_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(app_id) DO UPDATE SET
+                        itad_id = excluded.itad_id,
+                        fetched_at = excluded.fetched_at
+                    """,
+                    [(int(aid), str(gid or ""), now) for aid, gid in mapping.items()],
+                )
+            with self._mem_lock:
+                for aid, gid in mapping.items():
+                    self.itad_id_mem[int(aid)] = (gid or None, now)
 
     def read_itad_reverse_ids(self, itad_ids: List[str]) -> Dict[str, List[int]]:
         if not itad_ids:
@@ -665,6 +755,7 @@ class CacheStore:
         missing: List[str] = []
 
         with self._mem_lock:
+            cache_gen = self._cache_gen
             for gid in itad_ids:
                 entry = self.itad_rev_mem.get(gid)
                 if entry is not None:
@@ -678,33 +769,40 @@ class CacheStore:
         if not missing:
             return found
 
-        db_hits: List[Tuple[str, List[int], float]] = []
+        raw_rows: List[Tuple[str, str, float]] = []
         with self._db_lock:
             if self._db_conn is None:
                 return found
             for chunk in self.chunk_list(missing):
                 placeholders = ",".join("?" for _ in chunk)
-                rows = self._db_conn.execute(
-                    f"SELECT itad_id, app_ids, fetched_at FROM itad_reverse_ids "
-                    f"WHERE itad_id IN ({placeholders})",
-                    chunk,
-                ).fetchall()
-                for gid, app_ids_str, fetched_at in rows:
-                    ts = float(fetched_at)
-                    try:
-                        parsed_raw = json.loads(app_ids_str)
-                        aids = [int(x) for x in parsed_raw if isinstance(x, int) and x > 0]
-                    except Exception:
-                        continue
-                    ttl = ITAD_ID_CACHE_TTL_SECONDS if aids else ITAD_MISS_TTL_SECONDS
-                    if (now - ts) <= ttl:
-                        found[str(gid)] = aids
-                        db_hits.append((str(gid), aids, ts))
+                raw_rows.extend(
+                    self._db_conn.execute(
+                        f"SELECT itad_id, app_ids, fetched_at FROM itad_reverse_ids "
+                        f"WHERE itad_id IN ({placeholders})",
+                        chunk,
+                    ).fetchall()
+                )
+
+        db_hits: List[Tuple[str, List[int], float]] = []
+        for gid, app_ids_str, fetched_at in raw_rows:
+            ts = float(fetched_at)
+            try:
+                parsed_raw = json.loads(app_ids_str)
+                aids = [int(x) for x in parsed_raw if isinstance(x, int) and x > 0]
+            except Exception:
+                continue
+            ttl = ITAD_ID_CACHE_TTL_SECONDS if aids else ITAD_MISS_TTL_SECONDS
+            if (now - ts) <= ttl:
+                found[str(gid)] = aids
+                db_hits.append((str(gid), aids, ts))
 
         if db_hits:
             with self._mem_lock:
-                for gid, aids, ts in db_hits:
-                    self.itad_rev_mem[gid] = (list(aids), ts)
+                if self._cache_gen == cache_gen:
+                    for gid, aids, ts in db_hits:
+                        existing = self.itad_rev_mem.get(gid)
+                        if existing is None or existing[1] < ts:
+                            self.itad_rev_mem[gid] = (list(aids), ts)
 
         return found
 
@@ -712,26 +810,27 @@ class CacheStore:
         if not mapping:
             return
         now = time.time()
-        with self._mem_lock:
-            for gid, aids in mapping.items():
-                self.itad_rev_mem[gid] = (list(aids), now)
+        rows_to_insert = [
+            (gid, json.dumps(aids, separators=(",", ":")), now)
+            for gid, aids in mapping.items()
+        ]
         with self._db_lock:
             if self._db_conn is None:
                 return
-            self._db_conn.executemany(
-                """
-                INSERT INTO itad_reverse_ids(itad_id, app_ids, fetched_at)
-                VALUES (?, ?, ?)
-                ON CONFLICT(itad_id) DO UPDATE SET
-                    app_ids = excluded.app_ids,
-                    fetched_at = excluded.fetched_at
-                """,
-                [
-                    (gid, json.dumps(aids, separators=(",", ":")), now)
-                    for gid, aids in mapping.items()
-                ],
-            )
-            self._db_conn.commit()
+            with self._db_conn:
+                self._db_conn.executemany(
+                    """
+                    INSERT INTO itad_reverse_ids(itad_id, app_ids, fetched_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(itad_id) DO UPDATE SET
+                        app_ids = excluded.app_ids,
+                        fetched_at = excluded.fetched_at
+                    """,
+                    rows_to_insert,
+                )
+            with self._mem_lock:
+                for gid, aids in mapping.items():
+                    self.itad_rev_mem[gid] = (list(aids), now)
 
     def read_itad_overview(
         self, app_ids: List[int], country: str
@@ -743,6 +842,7 @@ class CacheStore:
         missing: List[int] = []
 
         with self._mem_lock:
+            cache_gen = self._cache_gen
             for aid in app_ids:
                 entry = self.itad_ov_mem.get((aid, country))
                 if entry is not None and (now - entry[1]) <= ITAD_OVERVIEW_TTL_SECONDS:
@@ -753,32 +853,39 @@ class CacheStore:
         if not missing:
             return found
 
-        db_hits: List[Tuple[int, Dict[str, Any], float]] = []
+        raw_rows: List[Tuple[int, str, float]] = []
         with self._db_lock:
             if self._db_conn is None:
                 return found
             for chunk in self.chunk_list(missing):
                 placeholders = ",".join("?" for _ in chunk)
-                rows = self._db_conn.execute(
-                    f"SELECT app_id, payload, fetched_at FROM itad_overview "
-                    f"WHERE country = ? AND app_id IN ({placeholders})",
-                    [country, *chunk],
-                ).fetchall()
-                for app_id, payload_str, fetched_at in rows:
-                    ts = float(fetched_at)
-                    if (now - ts) <= ITAD_OVERVIEW_TTL_SECONDS:
-                        try:
-                            parsed = json.loads(payload_str)
-                            aid_int = int(app_id)
-                            found[aid_int] = parsed
-                            db_hits.append((aid_int, parsed, ts))
-                        except Exception:
-                            pass
+                raw_rows.extend(
+                    self._db_conn.execute(
+                        f"SELECT app_id, payload, fetched_at FROM itad_overview "
+                        f"WHERE country = ? AND app_id IN ({placeholders})",
+                        [country, *chunk],
+                    ).fetchall()
+                )
+
+        db_hits: List[Tuple[int, Dict[str, Any], float]] = []
+        for app_id, payload_str, fetched_at in raw_rows:
+            ts = float(fetched_at)
+            if (now - ts) <= ITAD_OVERVIEW_TTL_SECONDS:
+                try:
+                    parsed = json.loads(payload_str)
+                    aid_int = int(app_id)
+                    found[aid_int] = parsed
+                    db_hits.append((aid_int, parsed, ts))
+                except Exception:
+                    pass
 
         if db_hits:
             with self._mem_lock:
-                for aid_int, parsed, ts in db_hits:
-                    self.itad_ov_mem[(aid_int, country)] = (parsed, ts)
+                if self._cache_gen == cache_gen:
+                    for aid_int, parsed, ts in db_hits:
+                        existing = self.itad_ov_mem.get((aid_int, country))
+                        if existing is None or existing[1] < ts:
+                            self.itad_ov_mem[(aid_int, country)] = (parsed, ts)
 
         return found
 
@@ -788,26 +895,27 @@ class CacheStore:
         if not items:
             return
         now = time.time()
-        with self._mem_lock:
-            for aid, payload in items.items():
-                self.itad_ov_mem[(int(aid), country)] = (payload, now)
+        rows_to_insert = [
+            (int(aid), country, json.dumps(payload, separators=(",", ":")), now)
+            for aid, payload in items.items()
+        ]
         with self._db_lock:
             if self._db_conn is None:
                 return
-            self._db_conn.executemany(
-                """
-                INSERT INTO itad_overview(app_id, country, payload, fetched_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(app_id, country) DO UPDATE SET
-                    payload = excluded.payload,
-                    fetched_at = excluded.fetched_at
-                """,
-                [
-                    (int(aid), country, json.dumps(payload, separators=(",", ":")), now)
-                    for aid, payload in items.items()
-                ],
-            )
-            self._db_conn.commit()
+            with self._db_conn:
+                self._db_conn.executemany(
+                    """
+                    INSERT INTO itad_overview(app_id, country, payload, fetched_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(app_id, country) DO UPDATE SET
+                        payload = excluded.payload,
+                        fetched_at = excluded.fetched_at
+                    """,
+                    rows_to_insert,
+                )
+            with self._mem_lock:
+                for aid, payload in items.items():
+                    self.itad_ov_mem[(int(aid), country)] = (payload, now)
 
     # ------------------------------------------------------------------
     # HLTB Cache
@@ -823,6 +931,7 @@ class CacheStore:
         missing: List[int] = []
 
         with self._mem_lock:
+            cache_gen = self._cache_gen
             for aid in app_ids:
                 entry = self.hltb_mem.get(aid)
                 if entry is not None:
@@ -839,40 +948,47 @@ class CacheStore:
         if not missing:
             return result
 
-        db_hits: List[Tuple[int, Dict[str, Any], float]] = []
+        raw_rows: List[Tuple[int, str, float, int]] = []
         with self._db_lock:
             if self._db_conn is None:
                 return result
             for chunk in self.chunk_list(missing):
                 placeholders = ",".join("?" for _ in chunk)
-                rows = self._db_conn.execute(
-                    f"SELECT app_id, payload, fetched_at, schema_version FROM hltb_cache "
-                    f"WHERE app_id IN ({placeholders})",
-                    chunk,
-                ).fetchall()
-                for app_id, payload_str, fetched_at, schema_ver in rows:
-                    if int(schema_ver or 0) != HLTB_SCHEMA_VERSION:
-                        continue
-                    try:
-                        parsed = json.loads(payload_str)
-                    except Exception:
-                        continue
-                    ts = float(fetched_at)
-                    ttl = (
-                        HLTB_CACHE_TTL_SECONDS
-                        if parsed.get("status") == "ok"
-                        else HLTB_ERROR_TTL_SECONDS
-                    )
-                    is_fresh = (now - ts) <= ttl
-                    parsed["cached"] = True
-                    aid_int = int(app_id)
-                    result[aid_int] = (parsed, is_fresh)
-                    db_hits.append((aid_int, parsed, ts))
+                raw_rows.extend(
+                    self._db_conn.execute(
+                        f"SELECT app_id, payload, fetched_at, schema_version FROM hltb_cache "
+                        f"WHERE app_id IN ({placeholders})",
+                        chunk,
+                    ).fetchall()
+                )
+
+        db_hits: List[Tuple[int, Dict[str, Any], float]] = []
+        for app_id, payload_str, fetched_at, schema_ver in raw_rows:
+            if int(schema_ver or 0) != HLTB_SCHEMA_VERSION:
+                continue
+            try:
+                parsed = json.loads(payload_str)
+            except Exception:
+                continue
+            ts = float(fetched_at)
+            ttl = (
+                HLTB_CACHE_TTL_SECONDS
+                if parsed.get("status") == "ok"
+                else HLTB_ERROR_TTL_SECONDS
+            )
+            is_fresh = (now - ts) <= ttl
+            parsed["cached"] = True
+            aid_int = int(app_id)
+            result[aid_int] = (parsed, is_fresh)
+            db_hits.append((aid_int, parsed, ts))
 
         if db_hits:
             with self._mem_lock:
-                for aid_int, parsed, ts in db_hits:
-                    self.hltb_mem[aid_int] = (parsed, ts)
+                if self._cache_gen == cache_gen:
+                    for aid_int, parsed, ts in db_hits:
+                        existing = self.hltb_mem.get(aid_int)
+                        if existing is None or existing[1] < ts:
+                            self.hltb_mem[aid_int] = (parsed, ts)
 
         return result
 
@@ -901,25 +1017,25 @@ class CacheStore:
             )
         if not rows_to_insert:
             return
-        with self._mem_lock:
-            for aid, to_store in mem_updates:
-                self.hltb_mem[aid] = (to_store, now)
         with self._db_lock:
             if self._db_conn is None:
                 return
-            self._db_conn.executemany(
-                """
-                INSERT INTO hltb_cache(app_id, game_name, payload, fetched_at, schema_version)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(app_id) DO UPDATE SET
-                    game_name = excluded.game_name,
-                    payload = excluded.payload,
-                    fetched_at = excluded.fetched_at,
-                    schema_version = excluded.schema_version
-                """,
-                rows_to_insert,
-            )
-            self._db_conn.commit()
+            with self._db_conn:
+                self._db_conn.executemany(
+                    """
+                    INSERT INTO hltb_cache(app_id, game_name, payload, fetched_at, schema_version)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(app_id) DO UPDATE SET
+                        game_name = excluded.game_name,
+                        payload = excluded.payload,
+                        fetched_at = excluded.fetched_at,
+                        schema_version = excluded.schema_version
+                    """,
+                    rows_to_insert,
+                )
+            with self._mem_lock:
+                for aid, to_store in mem_updates:
+                    self.hltb_mem[aid] = (to_store, now)
 
     # ------------------------------------------------------------------
     # Metacritic Cache
@@ -933,6 +1049,7 @@ class CacheStore:
         missing: List[int] = []
 
         with self._mem_lock:
+            cache_gen = self._cache_gen
             for aid in app_ids:
                 entry = self.mc_mem.get(aid)
                 if entry is not None:
@@ -980,8 +1097,11 @@ class CacheStore:
 
         if db_hits:
             with self._mem_lock:
-                for aid_int, parsed, ts in db_hits:
-                    self.mc_mem[aid_int] = (parsed, ts)
+                if self._cache_gen == cache_gen:
+                    for aid_int, parsed, ts in db_hits:
+                        existing = self.mc_mem.get(aid_int)
+                        if existing is None or existing[1] < ts:
+                            self.mc_mem[aid_int] = (parsed, ts)
 
         return found
 
@@ -992,32 +1112,32 @@ class CacheStore:
             return
         now = time.time()
         rows_to_insert: List[Tuple[int, Optional[int], Optional[str], float]] = []
-        with self._mem_lock:
-            for app_id, score, url in entries:
-                if app_id <= 0:
-                    continue
-                self.mc_mem[app_id] = (
-                    {"score": score, "url": url, "loaded": True},
-                    now,
-                )
-                rows_to_insert.append((app_id, score, url, now))
+        mem_updates: List[Tuple[int, Dict[str, Any]]] = []
+        for app_id, score, url in entries:
+            if app_id <= 0:
+                continue
+            mem_updates.append((app_id, {"score": score, "url": url, "loaded": True}))
+            rows_to_insert.append((app_id, score, url, now))
         if not rows_to_insert:
             return
         with self._db_lock:
             if self._db_conn is None:
                 return
-            self._db_conn.executemany(
-                """
-                INSERT INTO metacritic_cache(app_id, score, url, fetched_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(app_id) DO UPDATE SET
-                    score = excluded.score,
-                    url = excluded.url,
-                    fetched_at = excluded.fetched_at
-                """,
-                rows_to_insert,
-            )
-            self._db_conn.commit()
+            with self._db_conn:
+                self._db_conn.executemany(
+                    """
+                    INSERT INTO metacritic_cache(app_id, score, url, fetched_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(app_id) DO UPDATE SET
+                        score = excluded.score,
+                        url = excluded.url,
+                        fetched_at = excluded.fetched_at
+                    """,
+                    rows_to_insert,
+                )
+            with self._mem_lock:
+                for app_id, payload in mem_updates:
+                    self.mc_mem[app_id] = (payload, now)
 
     # ------------------------------------------------------------------
     # Ignored Apps Persistence
@@ -1036,8 +1156,8 @@ class CacheStore:
                 parsed = _to_int(aid)
                 if parsed and parsed > 0:
                     out.add(parsed)
-        with self._mem_lock:
-            self.ignored_mem = set(out)
+            with self._mem_lock:
+                self.ignored_mem = set(out)
         return out
 
     def read_ignored_apps_rows(self) -> List[Dict[str, Any]]:
@@ -1077,9 +1197,10 @@ class CacheStore:
                     "INSERT OR REPLACE INTO ignored_apps (app_id, ignored_at, reason) VALUES (?, ?, ?)",
                     (aid, time.time(), clean_reason),
                 )
-        with self._mem_lock:
-            if self.ignored_mem is not None:
-                self.ignored_mem.add(aid)
+            with self._mem_lock:
+                self._ignored_gen += 1
+                if self.ignored_mem is not None:
+                    self.ignored_mem.add(aid)
         return {"ok": True, "appId": aid, "reason": clean_reason}
 
     def unignore_app(self, app_id: int) -> Dict[str, Any]:
@@ -1098,9 +1219,10 @@ class CacheStore:
                 return {"ok": False}
             with self._db_conn:
                 self._db_conn.executemany("DELETE FROM ignored_apps WHERE app_id = ?", ((i,) for i in ids))
-        with self._mem_lock:
-            if self.ignored_mem is not None:
-                self.ignored_mem.difference_update(ids)
+            with self._mem_lock:
+                self._ignored_gen += 1
+                if self.ignored_mem is not None:
+                    self.ignored_mem.difference_update(ids)
         return {"ok": True}
 
     # ------------------------------------------------------------------
@@ -1111,32 +1233,35 @@ class CacheStore:
         """Delete all cached tables (preserving ignored_apps), reclaim disk space with VACUUM, and clear L1."""
         with self._db_lock:
             if self._db_conn is not None:
-                self._db_conn.execute("DELETE FROM store_items")
-                self._db_conn.execute("DELETE FROM itad_ids")
-                self._db_conn.execute("DELETE FROM itad_reverse_ids")
-                self._db_conn.execute("DELETE FROM itad_overview")
-                self._db_conn.execute("DELETE FROM hltb_cache")
-                self._db_conn.execute("DELETE FROM metacritic_cache")
-                self._db_conn.execute("DELETE FROM kv_cache")
-                self._db_conn.commit()
+                with self._db_conn:
+                    self._db_conn.execute("DELETE FROM store_items")
+                    self._db_conn.execute("DELETE FROM itad_ids")
+                    self._db_conn.execute("DELETE FROM itad_reverse_ids")
+                    self._db_conn.execute("DELETE FROM itad_overview")
+                    self._db_conn.execute("DELETE FROM hltb_cache")
+                    self._db_conn.execute("DELETE FROM metacritic_cache")
+                    self._db_conn.execute("DELETE FROM kv_cache")
                 try:
                     self._db_conn.execute("VACUUM")
                     self._db_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
                 except Exception as exc:
                     decky.logger.warning(f"SQLite VACUUM skipped: {exc}")
-        with self._mem_lock:
-            self.store_mem.clear()
-            self.itad_id_mem.clear()
-            self.itad_rev_mem.clear()
-            self.itad_ov_mem.clear()
-            self.hltb_mem.clear()
-            self.mc_mem.clear()
-            self.game_prices_mem.clear()
-            self.history_mem.clear()
-            self.wishlist_mem.clear()
-            self.steam_charts.clear()
-            self.itad_hot_deals_cache.clear()
-            self.itad_shops_cache.clear()
+            with self._mem_lock:
+                self._cache_gen += 1
+                self.store_mem.clear()
+                self.itad_id_mem.clear()
+                self.itad_rev_mem.clear()
+                self.itad_ov_mem.clear()
+                self.hltb_mem.clear()
+                self.mc_mem.clear()
+                self.game_prices_mem.clear()
+                self.history_mem.clear()
+                self.wishlist_mem.clear()
+                self.steam_charts.clear()
+                self.itad_hot_deals_cache.clear()
+                self.itad_shops_cache.clear()
+                self.tag_names = {}
+                self.tag_retry_at = 0.0
 
     def get_diagnostics_counts(self) -> Dict[str, int]:
         counts = {

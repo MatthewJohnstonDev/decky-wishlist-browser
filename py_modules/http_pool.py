@@ -74,25 +74,32 @@ class HttpConnectionPool:
 
     def _borrow(self, key: Tuple[str, str, int]) -> Tuple[http.client.HTTPConnection, bool]:
         now = time.monotonic()
+        stale: list[http.client.HTTPConnection] = []
+        borrowed: Optional[http.client.HTTPConnection] = None
         with self._lock:
             bucket = self._pools.get(key)
             while bucket:
                 conn, last_used = bucket.pop()
                 if (now - last_used) <= self._idle_ttl and conn.sock is not None:
-                    return conn, True
-                try:
-                    conn.close()
-                except Exception:
-                    pass
+                    borrowed = conn
+                    break
+                stale.append(conn)
+        for conn in stale:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        if borrowed is not None:
+            return borrowed, True
+        return self._connect(key), False
+
+    def _connect(self, key: Tuple[str, str, int]) -> http.client.HTTPConnection:
         scheme, host, port = key
         if scheme == "https":
-            return (
-                http.client.HTTPSConnection(
-                    host, port, timeout=self._timeout, context=self._ssl_ctx
-                ),
-                False,
+            return http.client.HTTPSConnection(
+                host, port, timeout=self._timeout, context=self._ssl_ctx
             )
-        return http.client.HTTPConnection(host, port, timeout=self._timeout), False
+        return http.client.HTTPConnection(host, port, timeout=self._timeout)
 
     def _release(self, key: Tuple[str, str, int], conn: http.client.HTTPConnection) -> None:
         if conn.sock is None:
@@ -133,18 +140,26 @@ class HttpConnectionPool:
         body: Optional[bytes] = None,
         headers: Optional[Dict[str, str]] = None,
         max_redirects: int = 5,
+        *,
+        retry_stale: bool = False,
     ) -> bytes:
         current_url = url
         current_method = method.upper()
         current_body = body
+        current_headers: Dict[str, str] = dict(headers) if headers else {}
 
         for _ in range(max_redirects + 1):
-            parsed = urllib.parse.urlsplit(current_url)
-            scheme = (parsed.scheme or "https").lower()
+            try:
+                parsed = urllib.parse.urlsplit(current_url)
+                scheme = (parsed.scheme or "https").lower()
+                port = parsed.port or (443 if scheme == "https" else 80)
+            except ValueError as exc:
+                raise urllib.error.URLError("Invalid request URL") from exc
+            if scheme not in ("http", "https"):
+                raise urllib.error.URLError(f"Unsupported URL scheme: {current_url}")
             host = parsed.hostname or ""
             if not host:
                 raise urllib.error.URLError(f"Invalid URL: {current_url}")
-            port = parsed.port or (443 if scheme == "https" else 80)
             target = parsed.path or "/"
             if parsed.query:
                 target = f"{target}?{parsed.query}"
@@ -154,21 +169,16 @@ class HttpConnectionPool:
                 "Accept-Encoding": "gzip, deflate",
                 "Connection": "keep-alive",
             }
-            if headers:
-                req_headers.update(headers)
+            if current_headers:
+                req_headers.update(current_headers)
             if current_body is not None and not any(
                 k.lower() == "content-length" for k in req_headers
             ):
                 req_headers["Content-Length"] = str(len(current_body))
 
             key = (scheme, host, port)
-            last_exc: Optional[Exception] = None
-            resp: Optional[http.client.HTTPResponse] = None
-            raw = b""
-            conn: Optional[http.client.HTTPConnection] = None
-
-            for attempt in range(2):
-                conn, reused = self._borrow(key)
+            conn, reused = self._borrow(key)
+            while True:
                 try:
                     conn.request(
                         current_method,
@@ -178,28 +188,21 @@ class HttpConnectionPool:
                     )
                     resp = conn.getresponse()
                     raw = resp.read()
-                    last_exc = None
                     break
-                except (
-                    http.client.RemoteDisconnected,
-                    http.client.BadStatusLine,
-                    http.client.CannotSendRequest,
-                    ConnectionResetError,
-                    BrokenPipeError,
-                    OSError,
-                ) as exc:
-                    last_exc = exc
+                except (http.client.HTTPException, OSError) as exc:
                     try:
                         conn.close()
                     except Exception:
                         pass
-                    conn = None
-                    if reused and attempt == 0:
-                        continue
-                    raise
-
-            if last_exc is not None or resp is None or conn is None:
-                raise last_exc or urllib.error.URLError(f"Request failed for {current_url}")
+                    if not reused or isinstance(exc, TimeoutError):
+                        raise
+                    if current_method not in ("GET", "HEAD") and not (
+                        current_method == "POST" and retry_stale
+                        and isinstance(exc, (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError))
+                    ):
+                        raise
+                    # Other idle sockets in the same pool may have expired too.
+                    conn, reused = self._connect(key), False
 
             status = resp.status
             reason = resp.reason
@@ -219,15 +222,41 @@ class HttpConnectionPool:
             if status in (301, 302, 303, 307, 308):
                 location = resp_headers.get("Location")
                 if location:
-                    target_url = urllib.parse.urljoin(current_url, location)
-                    if any(name.lower() == "itad-api-key" for name in req_headers):
+                    try:
+                        target_url = urllib.parse.urljoin(current_url, location)
                         target_parts = urllib.parse.urlsplit(target_url)
-                        if target_parts.scheme != "https" or target_parts.netloc != "api.isthereanydeal.com":
+                        target_scheme = (target_parts.scheme or "").lower()
+                        target_port = target_parts.port or (443 if target_scheme == "https" else 80)
+                    except ValueError as exc:
+                        raise urllib.error.URLError("Invalid redirect URL") from exc
+                    if target_scheme not in ("http", "https"):
+                        raise urllib.error.URLError(f"Unsupported redirect scheme: {target_url}")
+                    if any(name.lower() == "itad-api-key" for name in req_headers):
+                        if target_scheme != "https" or target_parts.netloc != "api.isthereanydeal.com":
                             raise urllib.error.URLError("Unexpected ITAD redirect")
+                    if (target_scheme, target_parts.hostname or "", target_port) != key:
+                        current_headers = {
+                            k: v
+                            for k, v in current_headers.items()
+                            if k.lower()
+                            not in (
+                                "authorization",
+                                "cookie",
+                                "itad-api-key",
+                                "x-auth-token",
+                                "x-hp-key",
+                                "x-hp-val",
+                            )
+                        }
                     current_url = target_url
                     if status == 303 or (status in (301, 302) and current_method == "POST"):
                         current_method = "GET"
                         current_body = None
+                        current_headers = {
+                            k: v
+                            for k, v in current_headers.items()
+                            if k.lower() not in ("content-type", "content-length")
+                        }
                     continue
 
             raw = decompress_http_body(raw, str(resp_headers.get("Content-Encoding") or ""))
@@ -259,13 +288,15 @@ class HttpConnectionPool:
         return json.loads(raw)
 
     def post_json(
-        self, url: str, body: Any, headers: Optional[Dict[str, str]] = None
+        self, url: str, body: Any, headers: Optional[Dict[str, str]] = None,
+        *, retry_stale: bool = False,
     ) -> Any:
         encoded = json.dumps(body, separators=(",", ":")).encode("utf-8")
         raw = self.request(
             "POST",
             url,
             body=encoded,
+            retry_stale=retry_stale,
             headers={
                 "Content-Type": "application/json",
                 "Accept": "application/json",

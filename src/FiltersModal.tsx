@@ -130,6 +130,8 @@ export interface FiltersModalProps {
   initialIncludeFamilyGames?: boolean;
   /** Used to show a live matching game count in the footer. */
   gamesForCount?: WishlistGame[];
+  /** Feed-aware counter for Discover feeds with extra eligibility rules (e.g. For You, Ending Soon). */
+  countGames?: (draft: WishlistFilters, includeFamilyGames: boolean) => number;
   nowEpochSec?: number;
   onApply: (nextFilters: WishlistFilters, nextIncludeFamilyGames?: boolean) => void;
   closeModal?: () => void;
@@ -162,6 +164,7 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
   showFamilyOption = false,
   initialIncludeFamilyGames = false,
   gamesForCount,
+  countGames,
   nowEpochSec,
   onApply,
   closeModal,
@@ -184,7 +187,13 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
     mode === "hot_deals" && !initialIncludeFamilyGames && draftIncludeFamily;
 
   const liveMatchCount = useMemo(() => {
-    if (!gamesForCount || willReloadForFamily) {
+    if (willReloadForFamily) {
+      return null;
+    }
+    if (mode === "hot_deals" && countGames) {
+      return countGames(draft, draftIncludeFamily);
+    }
+    if (!gamesForCount) {
       return null;
     }
     if (mode === "wishlist") {
@@ -197,6 +206,7 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
     return countMatchingHotDeals(base, draft, nowEpochSec);
   }, [
     gamesForCount,
+    countGames,
     willReloadForFamily,
     mode,
     draft,

@@ -28,7 +28,7 @@ import { collectionGames, randomGame, readOrganizer, storageKey, type Organizer,
 import { FiltersModal } from "./FiltersModal";
 import { useCardMetadata, useMetadataUpdates } from "./metadata";
 import { ViewModal } from "./ViewModal";
-import { CARD_CSS, GameCard } from "./GameCard";
+import { CARD_CSS, GameCard, setCountdownClockPaused } from "./GameCard";
 import { browserDownOrRight } from "./browserNavigation";
 import { GameDetailsPage } from "./GameDetailsPage";
 import { DISCOVER_FEEDS, DISCOVER_ORDERS, HotDealsTab, type HotDealsSummary } from "./HotDealsTab";
@@ -281,14 +281,22 @@ export const WishlistPage: React.FC = () => {
   const [calendarSubTab, setCalendarSubTab] = useState<CalendarSubTab>(
     () => uiStateCache.calendarSubTab
   );
+  const [detailsPage, setDetailsPage] = useState<React.ReactElement | null>(null);
   const { settings, setSettings, games, setGames, loading, refreshing, metadataReady, country, itadConfigured,
     itadError, statusMessage, sortMode, setSortMode, familyLibrary, setFamilyLibrary, familyEnrichedAppIdsRef,
-    loadGenRef, nowEpochSec, loadWishlist } = useWishlistData();
+    loadGenRef, nowEpochSec, loadWishlist } = useWishlistData(Boolean(detailsPage));
+  useEffect(() => {
+    if (typeof setCountdownClockPaused === "function") {
+      setCountdownClockPaused(Boolean(detailsPage));
+      return () => setCountdownClockPaused(false);
+    }
+  }, [detailsPage]);
   const view = settings.cardView ?? DEFAULT_VIEW;
   const readOnly = !!settings.steamIdOverride && settings.steamIdOverride !== account;
   const columns = view.layout === "list" ? 1 : settings.cardsPerRow;
-  const [detailsPage, setDetailsPage] = useState<React.ReactElement | null>(null);
   const [visibleLimit, setVisibleLimit] = useState(() => uiStateCache.visibleLimit);
+  const [calendarVisibleLimit, setCalendarVisibleLimit] = useState(() => uiStateCache.calendarVisibleLimit);
+  const loadMoreCalendar = useCallback(() => setCalendarVisibleLimit(prev => prev + PAGE_SIZE), []);
   const [hotDealsRefreshNonce, setHotDealsRefreshNonce] = useState(0);
 
   const [libraryRefresh, setLibraryRefresh] = useState(0);
@@ -363,17 +371,36 @@ export const WishlistPage: React.FC = () => {
     needsItadKey: false,
   }));
   const hotDealsUnexcludedRef = useRef<WishlistGame[]>([]);
+  const hotDealsCountGamesRef = useRef<((draft: WishlistFilters, includeFamilyGames: boolean) => number) | null>(null);
 
   const enteringBrowser = useRef(true);
   const bumperTarget = useRef<HTMLElement | null>(null);
+  const shouldRestoreScrollRef = useRef(true);
+  const keepToolbarVisibleRef = useRef(false);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const initialScrollTopRef = useRef(
-    uiStateCache.activeTab === "calendar"
-      ? uiStateCache.calendarSubTab === "recent"
-        ? uiStateCache.recentScrollTop
-        : uiStateCache.calendarScrollTop
-      : uiStateCache.scrollTop
-  );
+  const restoringScrollRef = useRef(false);
+  const restoringScrollFrameRef = useRef(0);
+  const setScrollTopGuarded = useCallback((container: HTMLDivElement | null, top: number) => {
+    if (!container) return;
+    restoringScrollRef.current = true;
+    container.scrollTop = top;
+    if (typeof window.requestAnimationFrame !== "function") {
+      restoringScrollRef.current = false;
+      return;
+    }
+    if (restoringScrollFrameRef.current) {
+      window.cancelAnimationFrame(restoringScrollFrameRef.current);
+    }
+    restoringScrollFrameRef.current = window.requestAnimationFrame(() => {
+      restoringScrollFrameRef.current = 0;
+      restoringScrollRef.current = false;
+    });
+  }, []);
+  useEffect(() => () => {
+    if (restoringScrollFrameRef.current) {
+      window.cancelAnimationFrame(restoringScrollFrameRef.current);
+    }
+  }, []);
   const cardElementRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const cardNavRefs = useRef<Map<number, any>>(new Map());
   const pendingLoadMoreRef = useRef<{
@@ -413,6 +440,10 @@ export const WishlistPage: React.FC = () => {
   }, [visibleLimit]);
 
   useEffect(() => {
+    uiStateCache.calendarVisibleLimit = calendarVisibleLimit;
+  }, [calendarVisibleLimit]);
+
+  useEffect(() => {
     uiStateCache.discoverOrder = order;
   }, [order]);
 
@@ -430,18 +461,49 @@ export const WishlistPage: React.FC = () => {
     }
   }, [games]);
 
-  useEffect(() => {
-    if (activeTab === "hot_deals") return;
-    if (loading || initialScrollTopRef.current <= 0) return;
-    const savedTop = initialScrollTopRef.current;
-    const frame = window.requestAnimationFrame(() => {
-      initialScrollTopRef.current = 0;
-      if (scrollContainerRef.current) {
-        scrollContainerRef.current.scrollTop = savedTop;
+  const handleSelectTab = useCallback((tab: BrowserTab) => {
+    shouldRestoreScrollRef.current = false;
+    keepToolbarVisibleRef.current = true;
+    setActiveTab(tab);
+  }, []);
+
+  const handleSelectCalendarSubTab = useCallback((subTab: CalendarSubTab) => {
+    shouldRestoreScrollRef.current = false;
+    keepToolbarVisibleRef.current = true;
+    setCalendarSubTab(subTab);
+  }, []);
+
+  useLayoutEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    const keepToolbar = keepToolbarVisibleRef.current;
+    keepToolbarVisibleRef.current = false;
+    if (keepToolbar) {
+      setScrollTopGuarded(container, 0);
+      return;
+    }
+    if (activeTab === "hot_deals") {
+      shouldRestoreScrollRef.current = false;
+      if (uiStateCache.hotDealsScrollTop <= 0 && uiStateCache.hotDealsLastAppId === null) {
+        setScrollTopGuarded(container, 0);
       }
+      return;
+    }
+    if (loading || !shouldRestoreScrollRef.current) return;
+    shouldRestoreScrollRef.current = false;
+    const savedTop =
+      activeTab === "calendar"
+        ? calendarSubTab === "recent"
+          ? uiStateCache.recentScrollTop
+          : uiStateCache.calendarScrollTop
+        : uiStateCache.scrollTop;
+    setScrollTopGuarded(container, savedTop);
+    if (savedTop <= 0 || typeof window.requestAnimationFrame !== "function") return;
+    const frame = window.requestAnimationFrame(() => {
+      setScrollTopGuarded(scrollContainerRef.current, savedTop);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [loading, activeTab]);
+  }, [loading, activeTab, calendarSubTab, setScrollTopGuarded]);
 
   // Reset pagination only when filters or sort change after mount
   const prevFilterSortKeyRef = useRef(JSON.stringify({ filters, sortMode }));
@@ -805,6 +867,7 @@ export const WishlistPage: React.FC = () => {
           showFamilyOption={familyLibrary.inFamily || hotDealsIncludeFamily}
           initialIncludeFamilyGames={hotDealsIncludeFamily}
           gamesForCount={hotDealsUnexcludedRef.current}
+          countGames={hotDealsCountGamesRef.current ?? undefined}
           nowEpochSec={nowEpochSec}
           onApply={(nextFilters, nextIncludeFamily) => {
             if (
@@ -844,6 +907,7 @@ export const WishlistPage: React.FC = () => {
     try {
       const res = await removeAppFromSteamWishlist(game.appId);
       if (res.synced) {
+        if (account !== detectCurrentSteamId()) return;
         const currentVisible = visibleGamesRef.current;
         const idx = currentVisible.findIndex((g) => g.appId === game.appId);
         if (idx >= 0) {
@@ -859,7 +923,7 @@ export const WishlistPage: React.FC = () => {
           title: "Wishlist Browser",
           body: `Removed "${game.name}" from your Steam Wishlist.`,
         });
-      } else {
+      } else if (res.method !== "account_changed") {
         const detail = res.debug ? ` (${res.debug})` : "";
         toaster.toast({
           title: "Wishlist Browser",
@@ -1043,6 +1107,9 @@ export const WishlistPage: React.FC = () => {
   const detailGames = useRef<WishlistGame[]>([]);
   const collectionsAction = useRef(openCollections);
   collectionsAction.current = openCollections;
+  const handleOpenCollections = useCallback((game?: WishlistGame) => {
+    collectionsAction.current(game);
+  }, []);
   detailGames.current = activeTab === "calendar"
     ? calendarSubTab === "recent" ? recentGames : calendarSections.flatMap(section => section.items)
     : filteredGames;
@@ -1071,6 +1138,9 @@ export const WishlistPage: React.FC = () => {
       const index = current.findIndex(item => item.appId === appId);
       if (discover && index >= 0) discoverDetails.current?.reveal(index);
       else if (activeTab === "wishlist") setVisibleLimit(limit => Math.max(limit, Math.ceil((index + 1) / PAGE_SIZE) * PAGE_SIZE));
+      else if (activeTab === "calendar" && calendarSubTab === "upcoming" && index >= 0) {
+        setCalendarVisibleLimit(limit => Math.max(limit, Math.ceil((index + 1) / PAGE_SIZE) * PAGE_SIZE));
+      }
       // Wait for the browser to become visible and paginated rows to mount.
       window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
         const browser = scrollContainerRef.current;
@@ -1101,7 +1171,7 @@ export const WishlistPage: React.FC = () => {
         }}
       />
     );
-  }, [activeTab, returnSection, returnTab, country, familyLibrary.familyName, handleRequestRemoveFromWishlist,
+  }, [activeTab, calendarSubTab, returnSection, returnTab, country, familyLibrary.familyName, handleRequestRemoveFromWishlist,
     findSimilar, mergeHltbUpdates, mergeMetacriticUpdates]);
 
   const pickRandom = () => {
@@ -1177,6 +1247,8 @@ export const WishlistPage: React.FC = () => {
               // Move focus before the previous tab's card tree unmounts.
               const tab = scrollContainerRef.current?.querySelectorAll<HTMLElement>(".dwb-tab-bar .dwb-tab-group:first-child > .dwb-chip")[index];
               bumperTarget.current = tab ?? null;
+              shouldRestoreScrollRef.current = false;
+              keepToolbarVisibleRef.current = true;
               if (tab) focusGamepadElement(null, tab);
               setActiveTab(tabs[index]);
             }
@@ -1191,16 +1263,19 @@ export const WishlistPage: React.FC = () => {
                 chooseFeed(DISCOVER_FEEDS[next].data);
               } else if (activeTab === "calendar") {
                 next = calendarSubTab === "upcoming" ? 1 : 0;
+                shouldRestoreScrollRef.current = false;
+                keepToolbarVisibleRef.current = true;
                 setCalendarSubTab(next ? "recent" : "upcoming");
               } else {
                 const size = organizer.groups.length + 1;
                 const index = organizer.groups.findIndex(g => g.id === group?.id) + 1;
                 next = (index + step + size) % size;
+                uiStateCache.scrollTop = 0;
                 chooseCollection(organizer.groups[next - 1]?.id);
               }
               const bar = scrollContainerRef.current;
               if (bar && !restoreFeed.current) {
-                bar.scrollTop = 0;
+                setScrollTopGuarded(bar, 0);
                 const target = bar.querySelectorAll<HTMLElement>(".dwb-feed-bar .dwb-chip")[next];
                 if (target) focusGamepadElement(null, target);
               }
@@ -1214,9 +1289,11 @@ export const WishlistPage: React.FC = () => {
           event.preventDefault();
         }}
         onScroll={(e) => {
+          if (restoringScrollRef.current) return;
           const top = (e.currentTarget as HTMLDivElement).scrollTop;
           if (activeTab === "hot_deals") {
-            uiStateCache.hotDealsScrollTop = top;
+            // The spinner can shrink the scroll range and clamp the previous tab's offset.
+            if (!hotDealsSummary.loading) uiStateCache.hotDealsScrollTop = top;
           } else if (activeTab === "calendar") {
             if (calendarSubTab === "recent") {
               uiStateCache.recentScrollTop = top;
@@ -1342,7 +1419,7 @@ export const WishlistPage: React.FC = () => {
 
       <BrowserToolbar
         collections={organizer.groups} activeCollection={group?.id} chooseCollection={chooseCollection}
-        activeTab={activeTab} setActiveTab={setActiveTab} calendarSubTab={calendarSubTab} setCalendarSubTab={setCalendarSubTab}
+        activeTab={activeTab} setActiveTab={handleSelectTab} calendarSubTab={calendarSubTab} setCalendarSubTab={handleSelectCalendarSubTab}
         releasedCount={releasedGames.length} recentCount={recentGames.length} unreleasedCount={unreleasedCount}
         filteredCount={filteredGames.length} scopedCount={scopedGames.length} hotDealsSummary={hotDealsSummary}
         currentSearchQuery={currentSearchQuery} currentModalFilterCount={currentModalFilterCount}
@@ -1380,6 +1457,7 @@ export const WishlistPage: React.FC = () => {
           onResetFilters={resetHotDealsFilters}
           detailsRef={discoverDetails}
           unexcludedItemsRef={hotDealsUnexcludedRef}
+          countGamesRef={hotDealsCountGamesRef}
           onSummaryChange={setHotDealsSummary}
           scrollContainerRef={scrollContainerRef}
           onOpenDetails={handleOpenDetails}
@@ -1420,6 +1498,9 @@ export const WishlistPage: React.FC = () => {
             hltbDisplay={settings.hltbDisplay}
             view={view}
             cardsPerRow={columns}
+            visibleLimit={calendarVisibleLimit}
+            onLoadMore={loadMoreCalendar}
+            scrollContainerRef={scrollContainerRef}
             onOpenDetails={handleOpenDetails}
             onRequestRemoveFromWishlist={handleRequestRemoveFromWishlist}
           />
@@ -1575,7 +1656,7 @@ export const WishlistPage: React.FC = () => {
                   nowEpochSec={nowEpochSec}
                   onOpenStore={handleOpenSteamStoreForGame}
                   onSimilar={findSimilar}
-                  onCollections={openCollections}
+                  onCollections={handleOpenCollections}
                   onRemoveOrIgnore={handleRequestRemoveFromWishlist}
                   registerCardElement={registerCardElement}
                   registerCardNav={registerCardNav}

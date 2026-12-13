@@ -4,21 +4,66 @@ const CURRENCY_SYMBOLS: Record<string, string> = {
   USD: "$",
   CAD: "CA$",
   AUD: "A$",
+  NZD: "NZ$",
   GBP: "£",
   EUR: "€",
+  CHF: "CHF ",
+  NOK: "kr ",
   JPY: "¥",
+  KRW: "₩",
+  CNY: "¥",
+  HKD: "HK$",
+  TWD: "NT$",
+  SGD: "S$",
+  INR: "₹",
   BRL: "R$",
+  MXN: "Mex$",
   PLN: "zł ",
+  UAH: "₴",
+  ZAR: "R ",
+  ILS: "₪",
 };
 
 export const COUNTRY_TO_CURRENCY: Record<string, string> = {
   US: "USD",
   CA: "CAD",
   AU: "AUD",
+  NZ: "NZD",
   GB: "GBP",
   UK: "GBP",
+  CH: "CHF",
+  LI: "CHF",
+  NO: "NOK",
   JP: "JPY",
+  KR: "KRW",
+  CN: "CNY",
+  HK: "HKD",
+  TW: "TWD",
+  SG: "SGD",
+  MY: "MYR",
+  TH: "THB",
+  ID: "IDR",
+  PH: "PHP",
+  VN: "VND",
+  IN: "INR",
   BR: "BRL",
+  MX: "MXN",
+  CL: "CLP",
+  CO: "COP",
+  PE: "PEN",
+  UY: "UYU",
+  CR: "CRC",
+  ZA: "ZAR",
+  UA: "UAH",
+  KZ: "KZT",
+  RU: "RUB",
+  IL: "ILS",
+  SA: "SAR",
+  AE: "AED",
+  KW: "KWD",
+  QA: "QAR",
+  AR: "USD",
+  TR: "USD",
   PL: "PLN",
   DE: "EUR",
   FR: "EUR",
@@ -40,6 +85,13 @@ export const COUNTRY_TO_CURRENCY: Record<string, string> = {
   MT: "EUR",
   CY: "EUR",
   HR: "EUR",
+  SE: "EUR",
+  DK: "EUR",
+  CZ: "EUR",
+  HU: "EUR",
+  RO: "EUR",
+  BG: "EUR",
+  IS: "EUR",
 };
 
 export function formatShortPriceLimit(
@@ -50,8 +102,8 @@ export function formatShortPriceLimit(
     return "Any";
   }
   const code = (countryOrCurrency || "US").toUpperCase();
-  const currency = CURRENCY_SYMBOLS[code] ? code : COUNTRY_TO_CURRENCY[code] || "USD";
-  const sym = CURRENCY_SYMBOLS[currency] ?? "$";
+  const currency = COUNTRY_TO_CURRENCY[code] ?? (/^[A-Z]{3}$/.test(code) ? code : "USD");
+  const sym = CURRENCY_SYMBOLS[currency] ?? `${currency} `;
   return `≤ ${sym}${maxPrice}`;
 }
 
@@ -61,6 +113,8 @@ export function formatPriceFilterLabel(maxPrice: number, countryOrCurrency: stri
   }
   return `Price: ${formatShortPriceLimit(maxPrice, countryOrCurrency)}`;
 }
+
+const WHOLE_UNIT_CURRENCIES = new Set(["JPY", "KRW", "VND", "CLP", "IDR"]);
 
 export function formatPrice(
   cents: number | null | undefined,
@@ -79,7 +133,7 @@ export function formatPrice(
   const code = (currency || "USD").toUpperCase();
   const upperCurr = COUNTRY_TO_CURRENCY[code] || code;
   const sym = CURRENCY_SYMBOLS[upperCurr] ?? `${upperCurr} `;
-  if (upperCurr === "JPY") {
+  if (WHOLE_UNIT_CURRENCIES.has(upperCurr)) {
     return `${sym}${Math.round(cents / 100)}`;
   }
   return `${sym}${(cents / 100).toFixed(2)}`;

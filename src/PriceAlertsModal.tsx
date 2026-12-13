@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { DialogBody, DialogButton, DialogButtonPrimary, DialogHeader, Focusable, ModalRoot, TextField } from "@decky/ui";
 import { toaster } from "@decky/api";
-import { parseTarget, type PriceAlert } from "./alerts";
+import { normalizeAlerts, parseTarget, type PriceAlert } from "./alerts";
 import { addAlerts, checkAlerts, loadAlerts, subscribeAlerts, updateAlert } from "./alertService";
 import { detectCurrentSteamId, openSteamStorePage } from "./steamClient";
 import type { WishlistGame } from "./types";
@@ -67,7 +67,7 @@ export function PriceAlertsModal({ game, batch, scope, closeModal }: Props) {
     const reload = async () => {
       const ticket = ++request;
       try {
-        const items = await loadAlerts(account);
+        const items = normalizeAlerts(await loadAlerts(account));
         if (!alive || ticket !== request) return;
         setReady(true);
         setAlerts(items);
@@ -127,6 +127,10 @@ export function PriceAlertsModal({ game, batch, scope, closeModal }: Props) {
   };
   const save = () => {
     if (target == null || !selected) return;
+    if (currency.length !== 3) {
+      setError("Currency unavailable for this region. Try refreshing prices first.");
+      return;
+    }
     const same = saved && saved.currency === currency && saved.mode === mode &&
       saved.target === target && saved.steamOnly === steam;
     commit({ ...(same ? saved : {}), appId: selected, name, currency, mode, target, steamOnly: steam, paused: false });

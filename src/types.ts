@@ -85,6 +85,8 @@ export interface HltbData {
   allStylesHours: number | null;
   cached?: boolean;
   stale?: boolean;
+  transient?: boolean;
+  retryAfter?: number;
 }
 
 export interface ItadPriceSummary {
@@ -119,6 +121,7 @@ export interface WishlistGame {
   playersNow?: number;
   appId: number;
   country: string;
+  currency?: string | null;
   name: string;
   shortDescription: string;
   headerImage: string;

@@ -40,9 +40,13 @@ function load(file, modules) {
   return exports;
 }
 
-async function mount(t, { tab = "wishlist", ready = false, length = "any", stale = false, library = [], count = 30, showMc = false, autoFetchHltb = true, order = "default", hasMore = false, failAppend = false, failIgnore = false } = {}) {
+async function mount(t, {
+  tab = "wishlist", ready = false, length = "any", stale = false, library = [], count = 30,
+  showMc = false, autoFetchHltb = true, order = "default", hasMore = false, failAppend = false,
+  failIgnore = false, initialCache = {}, discoverProps = {},
+} = {}) {
   const cache = ui.uiStateCache;
-  Object.assign(cache, structuredClone(defaults));
+  Object.assign(cache, structuredClone(defaults), initialCache);
   const discover = tab === "discover";
   if (!discover) cache.activeTab = tab;
   cache.filters.lengthFilter = length;
@@ -68,12 +72,14 @@ async function mount(t, { tab = "wishlist", ready = false, length = "any", stale
   const modules = {
     react: React,
     "./utils": utils,
+    "./gamepadFocus": { focusGamepadElement() {} },
     "./DeckCompatIcon": { DeckCompatIcon: "span", getControllerSupportLabel: () => null },
     "./uiStateCache": ui,
     "./collections": collections,
     "./discovery": discovery,
     "./steamFamily": { getAppStoreObject: () => library, collectAppStoreOverviews: store => store },
     "./steamClient": {
+      clearSteamClientCaches: () => {},
       detectCurrentSteamId: () => library.length ? "account" : "",
       detectCountryCode: async () => "US",
       readClientWishlistAppIds: () => games.map((g) => g.appId),
@@ -127,6 +133,7 @@ async function mount(t, { tab = "wishlist", ready = false, length = "any", stale
     settings, filters: cache.filters, sortMode: "hot", order, wishlistAppIds: [], country: "US",
     cardsPerRow: 3, hltbDisplay: "main", refreshNonce: 0, includeFamilyGames: false,
     familyLibrary: family, scrollContainerRef: { current: null },
+    ...discoverProps,
   };
   const root = createRoot({
     nodeType: 1, tagName: "DIV", addEventListener() {}, ownerDocument: { addEventListener() {} },
@@ -220,6 +227,35 @@ test("failed metadata batches advance without a retry loop", async (t) => {
   await view.finish("hltb");
   assert.equal(view.items().filter((g) => g.hltb).length, 15);
   assert.deepEqual(view.pending.map((r) => r.method), ["fetch_metacritic_batch"]);
+});
+
+test("transient HLTB failures retry twice per game and reset when Discover refreshes", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const view = await mount(t, { tab: "discover", count: 1 });
+  const fail = async (retryAfter) => {
+    const request = view.pending.shift();
+    assert.equal(request?.method, "fetch_hltb_batch");
+    await act(async () => request.resolve({ results: {
+      1: { status: "error", transient: true, retryAfter },
+    } }));
+    assert.equal(view.pending.length, 0);
+  };
+  const tick = ms => act(async () => t.mock.timers.tick(ms));
+  await fail(5);
+  await tick(4999);
+  assert.equal(view.pending.length, 0);
+  await tick(1);
+  await fail();
+  await tick(120000);
+  await fail();
+  await tick(120000);
+  assert.equal(view.pending.length, 0);
+
+  view.props.refreshNonce++;
+  await view.render();
+  await fail();
+  await tick(120000);
+  assert.equal(await view.finish("hltb"), 1);
 });
 
 test("Discover ignores late responses after a refresh replaces the list", async (t) => {
@@ -316,6 +352,36 @@ test("Menu and Y stay together in native footer rows and reset on blur", () => {
   }
 });
 
+test("expiry badges keep ticking after a long pause even with an old page clock", async t => {
+  const start = 1800000000;
+  let now = start, tick, label, renders = 0;
+  t.mock.method(Date, "now", () => now * 1000 + renders);
+  t.mock.method(globalThis, "setInterval", fn => { tick = fn; return 1; });
+  t.mock.method(globalThis, "clearInterval", () => { tick = undefined; });
+  const { GameCard, setCountdownClockPaused } = load("GameCard.tsx", { react: React, "./utils": utils });
+  const game = { appId: 1, name: "Sale", priceCents: 100, discountPct: 50, discountEndDate: start + 14400 };
+  const root = createRoot({ nodeType: 1, tagName: "DIV", addEventListener() {}, ownerDocument: { addEventListener() {} } });
+  t.after(async () => { await act(async () => root.unmount()); });
+  function Probe() {
+    const card = GameCard.type({ game, country: "US", nowEpochSec: start });
+    const badge = card.props.children[0].props.children.find(child => child?.props?.expiry);
+    label = badge.type.type(badge.props)?.props.children;
+    renders++;
+    return null;
+  }
+  await act(async () => root.render(React.createElement(Probe)));
+  assert.equal(label, "Ends in 4h 0m");
+  assert.equal(renders, 1);
+  setCountdownClockPaused(true);
+  assert.equal(tick, undefined);
+  now += 7200;
+  await act(async () => setCountdownClockPaused(false));
+  assert.equal(label, "Ends in 2h 0m");
+  now += 60;
+  await act(async () => tick());
+  assert.equal(label, "Ends in 1h 59m");
+});
+
 test("shared cards render the selected fields, preserve calendar dates and keep Steam Store in the menu without an X shortcut", async () => {
   const { renderToStaticMarkup } = await import("react-dom/server");
   let controls, modal;
@@ -345,6 +411,8 @@ test("shared cards render the selected fields, preserve calendar dates and keep 
     onRemoveOrIgnore: () => calls.push("options"),
   };
   const render = (extra) => renderToStaticMarkup(React.createElement(GameCard, { ...props, ...extra }));
+  assert.match(render({ game: { ...game, itad: null, discountEndDate: 4600 }, nowEpochSec: 1000 }),
+    /Ends in 1h 0m/);
   const standard = render({});
   assert.match(render({ game: { ...game, ownedOn: ["Epic", "GOG"] } }), /Owned on Epic, GOG/);
   assert.match(render({ game: { ...game, otherEditions: ["Epic"] } }), /Other edition on Epic/);
@@ -510,6 +578,25 @@ test("price insights switches ranges and stores without repeating the history re
   const markup = renderToStaticMarkup(chart());
   assert.match(markup, /<svg/);
   assert.match(markup, /£11.00/);
+});
+
+test("Discover ignores scroll clamping while loading and saves scroll again once ready", async t => {
+  const view = await mount(t, { ready: true });
+  const cache = ui.uiStateCache;
+  const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  const scroll = scrollTop => nodes(view.page).find(n => n.props.onScroll).props.onScroll({ currentTarget: { scrollTop } });
+  const switchTo = tab => act(async () => nodes(view.page).find(n => n.props.setActiveTab).props.setActiveTab(tab));
+  scroll(1200);
+  cache.hotDealsScrollTop = 780;
+  await switchTo("hot_deals");
+  scroll(0);
+  await switchTo("wishlist");
+  assert.equal(cache.scrollTop, 1200);
+  assert.equal(cache.hotDealsScrollTop, 780);
+  await switchTo("hot_deals");
+  await act(async () => nodes(view.page).find(n => n.props.onSummaryChange).props.onSummaryChange({ loading: false }));
+  scroll(950);
+  assert.equal(cache.hotDealsScrollTop, 950);
 });
 
 test("Bumper entry to Discover does not restore a cached card over the tab", async t => {
@@ -1566,8 +1653,9 @@ test("feedback reinforces or demotes specific interests, replaces votes and keep
 });
 
 test("For You requests only library IDs and country and discards disabled playtime results", async t => {
+  const library = [{ appid: 99, minutes_playtime_forever: 1500 }];
   const view = await mount(t, { ready: true, tab: "discover", count: 2,
-    library: [{ appid: 99, minutes_playtime_forever: 1500 }] });
+    library });
   const tags = ["Resource Management", "Automation"];
   const source = { appId: 99, name: "Factory", tags };
   view.games[0].tags = tags;
@@ -1585,6 +1673,25 @@ test("For You requests only library IDs and country and discards disabled playti
   await act(async () => view.pending.at(-1).resolve([source]));
   assert.deepEqual(detailsRef.current.games.map(g => g.appId), [1]);
   view.props.playtimeAccount = "";
+  await view.render();
+  assert.deepEqual(detailsRef.current.games, []);
+
+  // Re-enabling hits the cache. An offline country change must drop the US results.
+  const beforeHit = view.pending.length;
+  view.props.playtimeAccount = "account";
+  await view.render();
+  assert.equal(view.pending.length, beforeHit);
+  assert.deepEqual(detailsRef.current.games.map(g => g.appId), [1]);
+  view.props.country = "GB";
+  await view.render();
+  const offline = view.pending.find(r => r.method === "get_discovery_sources" && r.args[1] === "GB");
+  await act(async () => offline.reject(new Error("offline")));
+  assert.deepEqual(detailsRef.current.games, []);
+  view.props.country = "US";
+  await view.render();
+  assert.deepEqual(detailsRef.current.games.map(g => g.appId), [1]);
+  library[0].minutes_playtime_forever = 1;
+  view.props.refreshNonce++;
   await view.render();
   assert.deepEqual(detailsRef.current.games, []);
 });
@@ -1949,6 +2056,12 @@ test("Calendar triggers switch sections and collection tabs keep All available",
   assert.equal(toolbar().props.calendarSubTab, "recent");
   await press(7);
   assert.equal(toolbar().props.calendarSubTab, "upcoming");
+  const upcoming = () => nodes(view.page).find(n => n.props.onLoadMore).props;
+  const { onLoadMore, visibleLimit } = upcoming();
+  await view.render();
+  assert.equal(upcoming().onLoadMore, onLoadMore);
+  await act(async () => onLoadMore());
+  assert.equal(upcoming().visibleLimit, visibleLimit + 30);
 });
 
 test("Settings applies card and browsing choices together without overwriting unrelated settings", async t => {
@@ -2035,4 +2148,960 @@ test("indexHeroic caches annotated game references via WeakMap", () => {
   const second = index.annotate(game);
   assert.equal(first, second);
   assert.deepEqual(first.ownedOn, ["Epic"]);
+});
+
+test("library titles refresh the dynamic store when called first after an account switch", t => {
+  let account = "76561198000000001";
+  const original = window.dynamicStore;
+  t.after(() => { window.dynamicStore = original; });
+  const store = load("steamStore.ts", {
+    "./steamTransport": { detectCurrentSteamId: () => account },
+    "./steamFamily": {
+      getAppStoreObject: () => ({ GetAppOverviewByAppID: appid => ({ appid, name: "Game " + appid }) }),
+      collectAppStoreOverviews: () => [],
+    },
+    "./utils": utils,
+  });
+  window.dynamicStore = { m_setOwnedApps: new Set([1]) };
+  assert.deepEqual(store.libraryTitles(false), ["Game 1"]);
+  account = "76561198000000002";
+  window.dynamicStore = { m_setOwnedApps: new Set([2]) };
+  assert.deepEqual(store.libraryTitles(false), ["Game 2"]);
+});
+
+test("refresh keeps the last country only for the same account when Steam is unavailable", async t => {
+  const original = globalThis.SteamClient;
+  t.after(() => { globalThis.SteamClient = original; });
+  let account = "A", country = "GB", calls = 0;
+  const store = load("steamStore.ts", { "./steamTransport": { detectCurrentSteamId: () => account } });
+  globalThis.SteamClient = { User: { GetIPCountry: async () => {
+    calls++;
+    if (!country) throw new Error("offline");
+    return country;
+  } } };
+
+  assert.equal(await store.detectCountryCode(), "GB");
+  country = "";
+  store.clearSteamClientCaches();
+  assert.equal(await store.detectCountryCode(), "GB");
+  assert.equal(calls, 2);
+
+  country = "NZ";
+  assert.equal(await store.detectCountryCode(), "NZ");
+  account = "B";
+  country = "";
+  assert.equal(await store.detectCountryCode(), "US");
+});
+
+test("a late country lookup cannot overwrite a fresh result after an A to B to A switch", async t => {
+  const original = globalThis.SteamClient;
+  t.after(() => { globalThis.SteamClient = original; });
+  let account = "A", calls = 0, finishFirst;
+  const store = load("steamStore.ts", { "./steamTransport": { detectCurrentSteamId: () => account } });
+  globalThis.SteamClient = { User: { GetIPCountry: () =>
+    ++calls === 1 ? new Promise(resolve => { finishFirst = resolve; }) : Promise.resolve("NZ")
+  } };
+
+  const pending = store.detectCountryCode();
+  account = "B";
+  store.readClientWishlistAppIds();
+  account = "A";
+  assert.equal(await store.detectCountryCode(), "NZ");
+  finishFirst("GB");
+  assert.equal(await pending, "NZ");
+  assert.equal(await store.detectCountryCode(), "NZ");
+  assert.equal(calls, 2);
+});
+
+test("country lookups retry an account change once, including failed requests", async t => {
+  const original = globalThis.SteamClient;
+  t.after(() => { globalThis.SteamClient = original; });
+  for (const mode of ["success", "failure", "repeated switch"]) {
+    let account = "A", calls = 0;
+    const store = load("steamStore.ts", { "./steamTransport": { detectCurrentSteamId: () => account } });
+    globalThis.SteamClient = { User: { GetIPCountry: async () => {
+      calls++;
+      if (calls === 1) {
+        account = "B";
+        if (mode === "failure") throw new Error("offline");
+        return "GB";
+      }
+      if (mode === "repeated switch" && calls === 2) account = "C";
+      return "NZ";
+    } } };
+    assert.equal(await store.detectCountryCode(), mode === "repeated switch" ? "US" : "NZ");
+    assert.equal(calls, 2);
+  }
+});
+
+test("no-cors opaque wishlist mutation requires authoritative CM verification before reporting synced", async (t) => {
+  const origFetch = globalThis.fetch;
+  const origSteamClient = globalThis.SteamClient;
+  let cmInterest = { owned: false, wishlist: false, ignored: false, temporarilyOwned: false };
+  let accountId = "76561198000000001";
+  let ipCountry = "US";
+  globalThis.fetch = async () => ({ type: "opaque", ok: false, status: 0 });
+  globalThis.SteamClient = {
+    User: { GetIPCountry: async () => ipCountry },
+    URL: { GetWebSessionID: async () => "sess-123" },
+  };
+  t.after(() => {
+    globalThis.fetch = origFetch;
+    globalThis.SteamClient = origSteamClient;
+  });
+
+  let verifyCalls = 0;
+  const storeMod = load("steamStore.ts", {
+    "@decky/ui": {
+      findModule: () => null,
+      findModuleExport: (pred) => {
+        const fakeStore = {
+          GetUserGameInterestState: async () => {
+            verifyCalls += 1;
+            return {
+              Body: () => ({
+                owned: () => cmInterest.owned,
+                wishlist: () => cmInterest.wishlist,
+                ignored: () => cmInterest.ignored,
+                temporarily_owned: () => cmInterest.temporarilyOwned,
+              }),
+              GetEResult: () => 1,
+            };
+          },
+        };
+        return pred(fakeStore) ? fakeStore : null;
+      },
+      Navigation: {},
+    },
+    "./steamTransport": {
+      detectCurrentSteamId: () => accountId,
+      resolveServiceTransport: () => ({ SendMsg: async () => ({ GetEResult: () => 2 }) }),
+      resolveProtoMsgClass: () => ({
+        Init: () => ({
+          Body: () => ({ set_appid() {} }),
+          Serialize: () => new Uint8Array(),
+        }),
+      }),
+      resolveProtoClassByName: () => ({}),
+    },
+    "./steamFamily": { getAppStoreObject: () => null, isOverviewSharedFromFamily: () => false, collectAppStoreOverviews: () => [] },
+    "./steamProtobuf": {
+      decodeSteamIgnoreListProtobuf: () => [],
+      decodeSteamInterestStateProtobuf: () => null,
+      encodeSteamAppIdProtobuf: () => new Uint8Array(),
+    },
+    "./utils": utils,
+  });
+
+  // Opaque response without CM confirmation must NOT return synced: true
+  const failedAdd = await storeMod.addAppToSteamWishlist(500);
+  assert.equal(failedAdd.synced, false);
+  assert.ok(verifyCalls >= 1);
+
+  // When CM confirms wishlist: true, opaque response verifies cleanly
+  cmInterest = { owned: false, wishlist: true, ignored: false, temporarilyOwned: false };
+  const okAdd = await storeMod.addAppToSteamWishlist(500);
+  assert.equal(okAdd.synced, true);
+  assert.equal(okAdd.method, "web_session_verified");
+
+  // Account switch invalidates detectCountryCode cache immediately
+  assert.equal(await storeMod.detectCountryCode(), "US");
+  accountId = "76561198000000002";
+  ipCountry = "NZ";
+  assert.equal(await storeMod.detectCountryCode(), "NZ");
+
+  // interestStateCache expires via clearSteamClientCaches
+  const beforeClear = verifyCalls;
+  await storeMod.fetchSteamUserGameInterestState(500);
+  assert.equal(verifyCalls, beforeClear + 1);
+  await storeMod.fetchSteamUserGameInterestState(500);
+  assert.equal(verifyCalls, beforeClear + 1);
+  storeMod.clearSteamClientCaches();
+  await storeMod.fetchSteamUserGameInterestState(500);
+  assert.equal(verifyCalls, beforeClear + 2);
+});
+
+test("Discover filter count shares For You, Ending Soon, and Heroic Owned-only eligibility", () => {
+  const { selectDiscoverFeedGames } = load("HotDealsTab.tsx", {
+    react: React,
+    "@decky/api": { call: async () => ({}), toaster: { toast() {} } },
+    "@decky/ui": new Proxy({}, { get: () => "div" }),
+    "./discovery": discovery,
+    "./utils": utils,
+    "./uiStateCache": ui,
+    "./metadata": { useBatchQueue: () => false, useCardMetadata: () => ({}), useMetadataUpdates: () => ({}) },
+    "./GameCard": { GameCard: "div" },
+    "./IgnoreReasonModal": { IgnoreReasonModal: "div" },
+    "./gamepadFocus": { focusGamepadElement: () => {} },
+    "./steamFamily": { collectAppStoreOverviews: () => [], getAppStoreObject: () => null },
+    "./steamClient": {},
+  });
+  const now = 1800000000;
+  const source = { appId: 1, name: "Hades", tags: ["Roguelike", "Hack and Slash", "Isometric"], priority: 1 };
+  const matchUnowned = {
+    appId: 10, name: "Dead Cells", tags: ["Roguelike", "Hack and Slash", "Isometric"],
+    country: "US", priceCents: 999, originalPriceCents: 1999, discountPct: 50,
+    discountEndDate: now + 3600, isFree: false, isComingSoon: false, deckCategory: 3,
+    developers: [], publishers: [], reviewPercent: 95, reviewCount: 5000, itad: null,
+  };
+  const matchHeroicOwned = { ...matchUnowned, appId: 11, name: "Curse of the Dead Gods", ownedOn: ["Epic"] };
+  const unrelatedNoExpiry = {
+    ...matchUnowned, appId: 12, name: "Tractor Sim", tags: ["Farming", "Driving"], discountEndDate: null,
+  };
+  const pool = [matchUnowned, matchHeroicOwned, unrelatedNoExpiry];
+  const baseFilters = ui.createResetFilters();
+
+  // For You with heroicHideRecommendations hides Epic-owned match unless externalFilter === "only"
+  const forYouDefault = selectDiscoverFeedGames(pool, baseFilters, now, {
+    sortMode: "for_you", personal: true, sources: [source], heroicHideRecommendations: true,
+  });
+  assert.deepEqual(forYouDefault.orderedBase.map((g) => g.appId), [10]);
+
+  const forYouHeroicOnly = selectDiscoverFeedGames(pool, { ...baseFilters, externalFilter: "only" }, now, {
+    sortMode: "for_you", personal: true, sources: [source], heroicHideRecommendations: true,
+  });
+  assert.deepEqual(forYouHeroicOnly.orderedBase.map((g) => g.appId), [11]);
+
+  // Ending Soon excludes games without a future expiry
+  const endingSoon = selectDiscoverFeedGames(pool, baseFilters, now, {
+    sortMode: "ending_soon", personal: false, sources: [],
+  });
+  assert.deepEqual(endingSoon.orderedBase.map((g) => g.appId), [10, 11]);
+});
+
+test("ReleaseCalendarTab paginates large upcoming lists while preserving full section counts", async (t) => {
+  const { ReleaseCalendarTab } = load("ReleaseCalendarTab.tsx", {
+    react: React,
+    "@decky/ui": new Proxy({}, { get: () => "div" }),
+    "./gamepadFocus": { focusGamepadElement: () => {} },
+    "./GameCard": { GameCard: "article" },
+    "./steamClient": { openSteamStorePage: () => {} },
+    "./uiStateCache": ui,
+    "./utils": utils,
+  });
+  const items = Array.from({ length: 45 }, (_, i) => ({
+    appId: 1000 + i, name: `Upcoming ${i + 1}`, country: "US", isComingSoon: true,
+  }));
+  const sections = [{ key: "2027-01", title: "January 2027", kind: "month", items }];
+  const root = createRoot({ nodeType: 1, tagName: "DIV", addEventListener() {}, ownerDocument: { addEventListener() {} } });
+  t.after(async () => { await act(async () => root.unmount()); });
+
+  let limit = 30;
+  let rendered;
+  const Harness = () => {
+    rendered = ReleaseCalendarTab.type({
+      sections, nowEpochSec: 1800000000, country: "US", hltbDisplay: "main",
+      view: types.DEFAULT_VIEW, cardsPerRow: 3, visibleLimit: limit,
+      onLoadMore: () => { limit += 30; },
+      onOpenDetails: () => {},
+    });
+    return null;
+  };
+  await act(async () => root.render(React.createElement(Harness)));
+  const walk = (el) => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(walk)] : [];
+  const allNodes = walk(rendered);
+  const cards = allNodes.filter((n) => n.type === "article");
+  assert.equal(cards.length, 30);
+  // Full section count badge (45) and Load More (30 of 45) are preserved
+  assert.ok(allNodes.some((n) => n.props?.children === 45));
+  assert.ok(allNodes.some((n) => Array.isArray(n.props?.children) && n.props.children.join("").includes("Load More (30 of 45)")));
+  // Clicking Load More reveals the remaining 15 cards
+  const loadMoreBtn = allNodes.find((n) => Array.isArray(n.props?.children) && n.props.children.join("").includes("Load More"));
+  await act(async () => {
+    loadMoreBtn.props.onClick();
+    root.render(React.createElement(Harness));
+  });
+  assert.equal(walk(rendered).filter((n) => n.type === "article").length, 45);
+});
+
+test("boundary clock catches up after Details and wake, then reschedules for Discover", async (t) => {
+  let clock = new Date(2026, 11, 13, 10).getTime();
+  t.mock.method(Date, "now", () => clock);
+  let wake;
+  const original = globalThis.SteamClient;
+  globalThis.SteamClient = { System: { RegisterForOnResumeFromSuspend(fn) {
+    wake = fn;
+    return { unregister() { wake = undefined; } };
+  } } };
+  t.after(() => { globalThis.SteamClient = original; });
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const scheduled = [];
+  let nextId = 1;
+  globalThis.setTimeout = (fn, ms) => {
+    const id = nextId++;
+    scheduled.push({ id, ms, cleared: false });
+    return id;
+  };
+  globalThis.clearTimeout = (id) => {
+    const entry = scheduled.find((e) => e.id === id);
+    if (entry) entry.cleared = true;
+  };
+  t.after(() => {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  });
+
+  Object.assign(ui.uiStateCache, structuredClone(defaults));
+  const { useWishlistData } = load("useWishlistData.ts", {
+    react: React,
+    "@decky/api": { call: async () => ({ status: "ok", items: [], country: "US" }) },
+    "./steamClient": {
+      clearSteamClientCaches: () => {},
+      detectCountryCode: async () => "US",
+      detectCurrentSteamId: () => "",
+      fetchSteamFamilyLibrary: async () => ({ inFamily: false, familyGroupId: "", familyName: "", copiesByAppId: {} }),
+      readClientFamilyLibrary: () => ({ inFamily: false, familyGroupId: "", familyName: "", copiesByAppId: {} }),
+      readClientWishlistAppIds: () => [],
+    },
+    "./uiStateCache": ui,
+    "./utils": utils,
+  });
+
+  const root = createRoot({ nodeType: 1, tagName: "DIV", addEventListener() {}, ownerDocument: { addEventListener() {} } });
+  t.after(async () => { await act(async () => root.unmount()); });
+  let pageTime;
+  const Probe = ({ paused }) => { pageTime = useWishlistData(paused).nowEpochSec; return null; };
+  const render = paused => act(async () => root.render(React.createElement(Probe, { paused })));
+  await render(false);
+  await render(true);
+  assert.equal(wake, undefined);
+  clock += 7200000;
+  await render(false);
+  assert.equal(pageTime, clock / 1000);
+  clock += 7200000;
+  await act(async () => wake());
+  assert.equal(pageTime, clock / 1000);
+
+  const activeBefore = scheduled.filter((e) => !e.cleared);
+  assert.ok(activeBefore.length >= 1);
+  assert.ok(activeBefore.at(-1).ms > 10 * 60 * 1000);
+
+  // Discover loads a deal expiring in 2 minutes -> timer reschedules immediately
+  const soon = Math.floor(Date.now() / 1000) + 120;
+  ui.uiStateCache.hotDealsItems = [{
+    appId: 777, name: "Flash Deal", discountPct: 50, discountEndDate: soon,
+  }];
+  ui.notifyHotDealsItemsChanged();
+
+  const activeAfter = scheduled.filter((e) => !e.cleared);
+  assert.equal(activeAfter.length, 1);
+  assert.ok(activeAfter[0].ms <= 125_000 && activeAfter[0].ms >= 100_000);
+
+  // A newly discovered expiry may already be behind wall time without a pause.
+  clock += 60000;
+  ui.uiStateCache.hotDealsItems = [{ discountPct: 50, discountEndDate: pageTime + 30 }];
+  await act(async () => ui.notifyHotDealsItemsChanged());
+  assert.equal(pageTime, clock / 1000);
+  assert.ok(scheduled.filter(e => !e.cleared).at(-1).ms > 1000);
+});
+
+test("Discover defers scroll restoration until stale cached cards have refreshed", async t => {
+  const previous = [window.requestAnimationFrame, window.cancelAnimationFrame];
+  window.requestAnimationFrame = () => 1;
+  window.cancelAnimationFrame = () => {};
+  t.after(() => { [window.requestAnimationFrame, window.cancelAnimationFrame] = previous; });
+  const container = { scrollTop: 1200 };
+  const view = await mount(t, {
+    tab: "discover", ready: true,
+    initialCache: {
+      hotDealsItems: [{ appId: 99, name: "Stale deal", discountPct: 50 }],
+      hotDealsRequestKey: JSON.stringify(["US", "hot", 100, false, "key", [], "all"]),
+      hotDealsFetchedAt: Date.now() - 600000, hotDealsScrollTop: 780,
+    },
+    discoverProps: {
+      scrollContainerRef: { current: container },
+      onSummaryChange: ({ loading }) => { if (loading) container.scrollTop = 0; },
+    },
+  });
+  assert.equal(view.feedCalls.length, 1);
+  assert.equal(container.scrollTop, 780);
+  await view.unmount();
+});
+
+test("Discover does not reset scroll position to 0 after subsequent HLTB batch updates", async (t) => {
+  const view = await mount(t, { tab: "discover", ready: false, showMc: false });
+  const container = { scrollTop: 950 };
+  view.props.scrollContainerRef.current = container;
+  await view.render();
+  // Initial restore already ran during mount; user scrolled to 950
+  container.scrollTop = 950;
+  // Trigger a length filter / HLTB update that changes visibleDeals.length
+  view.props.filters = { ...view.props.filters, lengthFilter: "short" };
+  await view.render();
+  await view.finish("hltb");
+  assert.equal(container.scrollTop, 950);
+});
+
+test("late wishlist and ignore mutations after an account switch do not corrupt the new account", async (t) => {
+  const origDynamicStore = window.dynamicStore;
+  const origSteamClient = globalThis.SteamClient;
+  const origFetch = globalThis.fetch;
+  t.after(() => {
+    window.dynamicStore = origDynamicStore;
+    globalThis.SteamClient = origSteamClient;
+    globalThis.fetch = origFetch;
+  });
+
+  let accountId = "76561198000000001";
+  const pendingSend = [];
+  const pendingIgnore = [];
+  const makeDyn = (wishlisted = [], ignored = []) => ({
+    m_setWishlistedApps: new Set(wishlisted),
+    m_setIgnoredApps: new Set(ignored),
+    m_mapIgnoredApps: new Map(ignored.map((id) => [id, 0])),
+    UpdateAppIgnore: () => {
+      const deferred = Promise.withResolvers();
+      pendingIgnore.push(deferred);
+      return deferred.promise;
+    },
+  });
+
+  const storeMod = load("steamStore.ts", {
+    "@decky/ui": {
+      findModule: () => null,
+      findModuleExport: () => null,
+      Navigation: {},
+    },
+    "./steamTransport": {
+      detectCurrentSteamId: () => accountId,
+      resolveServiceTransport: () => ({
+        SendMsg: () => {
+          const deferred = Promise.withResolvers();
+          pendingSend.push(deferred);
+          return deferred.promise;
+        },
+      }),
+      resolveProtoMsgClass: () => ({
+        Init: () => ({
+          Body: () => ({ set_appid() {} }),
+          Serialize: () => new Uint8Array(),
+        }),
+      }),
+      resolveProtoClassByName: () => ({}),
+    },
+    "./steamFamily": { getAppStoreObject: () => null, isOverviewSharedFromFamily: () => false, collectAppStoreOverviews: () => [] },
+    "./steamProtobuf": {
+      decodeSteamIgnoreListProtobuf: () => [],
+      decodeSteamInterestStateProtobuf: () => null,
+      encodeSteamAppIdProtobuf: () => new Uint8Array(),
+    },
+    "./utils": utils,
+  });
+
+  // 1. Add completes after switching from A -> B: B's wishlist & cache stay clean
+  accountId = "76561198000000001";
+  const dynA1 = makeDyn();
+  const dynB1 = makeDyn();
+  window.dynamicStore = dynA1;
+  const addPromise = storeMod.addAppToSteamWishlist(101);
+  assert.equal(pendingSend.length, 1);
+  accountId = "76561198000000002";
+  window.dynamicStore = dynB1;
+  pendingSend.pop().resolve({ GetEResult: () => 1, BSuccess: () => true });
+  const addRes = await addPromise;
+  assert.equal(addRes.synced, false);
+  assert.equal(addRes.method, "account_changed");
+  assert.equal(dynB1.m_setWishlistedApps.has(101), false);
+  assert.deepEqual(storeMod.readClientWishlistAppIds(), []);
+
+  // 2. Remove completes after switching from B -> C: C's wishlisted app stays intact
+  const dynC1 = makeDyn([202]);
+  const removePromise = storeMod.removeAppFromSteamWishlist(202);
+  assert.equal(pendingSend.length, 1);
+  accountId = "76561198000000003";
+  window.dynamicStore = dynC1;
+  pendingSend.pop().resolve({ GetEResult: () => 1, BSuccess: () => true });
+  const removeRes = await removePromise;
+  assert.equal(removeRes.synced, false);
+  assert.equal(removeRes.method, "account_changed");
+  assert.equal(dynC1.m_setWishlistedApps.has(202), true);
+  assert.deepEqual(storeMod.readClientWishlistAppIds(), [202]);
+
+  // 3. Ignore completes after switching from C -> D: D's ignore list stays clean
+  const dynD1 = makeDyn();
+  const ignorePromise = storeMod.ignoreAppInSteamClient(303, "not_interested");
+  assert.equal(pendingIgnore.length, 1);
+  accountId = "76561198000000004";
+  window.dynamicStore = dynD1;
+  pendingIgnore.pop().resolve({ success: 1 });
+  const ignoreRes = await ignorePromise;
+  assert.equal(ignoreRes.synced, false);
+  assert.equal(ignoreRes.method, "account_changed");
+  assert.equal(dynD1.m_setIgnoredApps.has(303), false);
+  assert.equal(storeMod.readClientExcludedAppIds().includes(303), false);
+
+  // 4. Unignore completes after switching from D -> E: E's ignored app stays intact
+  const dynE1 = makeDyn([], [404]);
+  const unignorePromise = storeMod.unignoreAppInSteamClient(404);
+  assert.equal(pendingIgnore.length, 1);
+  accountId = "76561198000000005";
+  window.dynamicStore = dynE1;
+  pendingIgnore.pop().resolve({ success: 1 });
+  const unignoreRes = await unignorePromise;
+  assert.equal(unignoreRes.synced, false);
+  assert.equal(unignoreRes.method, "account_changed");
+  assert.equal(dynE1.m_setIgnoredApps.has(404), true);
+  assert.equal(storeMod.readClientExcludedAppIds().includes(404), true);
+});
+
+test("Discover recalculates owned edition exclusions once library hydration completes", async (t) => {
+  Object.assign(ui.uiStateCache, structuredClone(defaults));
+  let hydratedLibrary = [];
+  let dealsDeferred = Promise.withResolvers();
+  const modules = {
+    react: React,
+    "@decky/api": {
+      toaster: { toast() {} },
+      call: async (method) => {
+        if (method === "get_hot_deals") return dealsDeferred.promise;
+        return { results: {} };
+      },
+    },
+    "@decky/ui": new Proxy({}, { get: () => "div" }),
+    "./utils": utils,
+    "./uiStateCache": ui,
+    "./discovery": discovery,
+    "./gamepadFocus": { focusGamepadElement: () => {} },
+    "./GameCard": { GameCard: "article" },
+    "./IgnoreReasonModal": { IgnoreReasonModal: "div" },
+    "./metadata": {
+      useBatchQueue: () => false,
+      useCardMetadata: () => ({ hltbRunning: false, mcRunning: false }),
+      useMetadataUpdates: () => ({ mergeHltbUpdates: () => {}, mergeMetacriticUpdates: () => {} }),
+    },
+    "./steamFamily": { getAppStoreObject: () => null, collectAppStoreOverviews: () => [] },
+    "./steamClient": {
+      clearSteamClientCaches: () => {},
+      detectCurrentSteamId: () => "76561198000000001",
+      fetchSteamIgnoredAppIds: async () => [],
+      fetchSteamUserGameInterestState: async () => null,
+      addAppToSteamWishlist: async () => ({ synced: true, method: "cm" }),
+      ignoreAppInSteamClient: async () => ({ synced: true, method: "dyn" }),
+      openSteamStorePage: () => {},
+      readClientExcludedAppIds: () => [],
+      libraryTitles: () => hydratedLibrary,
+      createClientExclusionChecker: () => () => false,
+    },
+  };
+  const { HotDealsTab } = load("HotDealsTab.tsx", modules);
+  const unexcludedItemsRef = { current: [] };
+  const root = createRoot({ nodeType: 1, tagName: "DIV", addEventListener() {}, ownerDocument: { addEventListener() {} } });
+  t.after(async () => { await act(async () => root.unmount()); });
+
+  const props = {
+    wishlistAppIds: [],
+    wishlist: [],
+    familyLibrary: { inFamily: false, familyGroupId: "", familyName: "", copiesByAppId: {} },
+    country: "US",
+    settings: {
+      ...types.DEFAULT_SETTINGS,
+      itadApiKey: "example",
+    },
+    hltbDisplay: "main",
+    cardsPerRow: 3,
+    refreshNonce: 0,
+    sortMode: "hot",
+    order: "default",
+    nowEpochSec: 1800000000,
+    filters: ui.createResetFilters(),
+    includeFamilyGames: false,
+    hasActiveFilters: false,
+    onResetFilters: () => {},
+    unexcludedItemsRef,
+    scrollContainerRef: { current: { scrollTop: 0 } },
+    onOpenDetails: () => {},
+    onGameWishlisted: () => {},
+  };
+
+  const Harness = () => {
+    HotDealsTab(props);
+    return null;
+  };
+
+  // Mount while Steam library has not hydrated yet (`loading` is true)
+  await act(async () => root.render(React.createElement(Harness)));
+  // Library hydrates before deals response completes (`loading` transitions true -> false)
+  hydratedLibrary = ["Control"];
+  await act(async () => {
+    dealsDeferred.resolve({
+      status: "ok",
+      items: [
+        { appId: 10, name: "Control Ultimate Edition", country: "US", discountPct: 50, priceCents: 999, originalPriceCents: 1999, isComingSoon: false, deckCategory: 3, developers: [], reviewPercent: 90, reviewCount: 1000, itad: null },
+        { appId: 11, name: "Hades", country: "US", discountPct: 50, priceCents: 999, originalPriceCents: 1999, isComingSoon: false, deckCategory: 3, developers: [], reviewPercent: 98, reviewCount: 5000, itad: null },
+      ],
+      hasMore: false,
+      nextOffset: 2,
+      excludedCount: 0,
+    });
+    await Promise.resolve();
+  });
+
+  assert.deepEqual(unexcludedItemsRef.current.map((g) => g.appId), [11]);
+});
+
+test("boundary clock schedules 30-, 90-, and 365-day release-date filter thresholds", async (t) => {
+  let clock = new Date(2026, 11, 13, 10, 0, 0).getTime();
+  t.mock.method(Date, "now", () => clock);
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const scheduled = [];
+  let nextId = 1;
+  globalThis.setTimeout = (fn, ms) => {
+    const id = nextId++;
+    scheduled.push({ id, ms, cleared: false });
+    return id;
+  };
+  globalThis.clearTimeout = (id) => {
+    const entry = scheduled.find((e) => e.id === id);
+    if (entry) entry.cleared = true;
+  };
+  t.after(() => {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  });
+
+  const nowSec = clock / 1000;
+  const DAY = 86400;
+  const leavingRecentGame = { appId: 1, name: "Leaving Recent", discountPct: 0, releaseDate: nowSec - (30 * DAY - 61) };
+
+  Object.assign(ui.uiStateCache, structuredClone(defaults));
+  const { computeNextClockBoundary, useWishlistData } = load("useWishlistData.ts", {
+    react: React,
+    "@decky/api": {
+      call: async (method) =>
+        method === "get_settings"
+          ? types.DEFAULT_SETTINGS
+          : { status: "ok", items: [leavingRecentGame], country: "US" },
+    },
+    "./steamClient": {
+      clearSteamClientCaches: () => {},
+      detectCountryCode: async () => "US",
+      detectCurrentSteamId: () => "",
+      fetchSteamFamilyLibrary: async () => ({ inFamily: false, familyGroupId: "", familyName: "", copiesByAppId: {} }),
+      readClientFamilyLibrary: () => ({ inFamily: false, familyGroupId: "", familyName: "", copiesByAppId: {} }),
+      readClientWishlistAppIds: () => [],
+    },
+    "./uiStateCache": ui,
+    "./utils": utils,
+  });
+
+  // Direct checks for 30-, 90-, and 365-day release-age boundaries
+  assert.equal(computeNextClockBoundary([leavingRecentGame], [], nowSec), nowSec + 61);
+  assert.equal(computeNextClockBoundary([{ appId: 2, releaseDate: nowSec - (90 * DAY - 120) }], [], nowSec), nowSec + 120);
+  assert.equal(computeNextClockBoundary([{ appId: 3, releaseDate: nowSec - (365 * DAY - 180) }], [], nowSec), nowSec + 180);
+
+  // Hook schedules ~61.25s instead of waiting an hour for a game leaving the 30-day Recent window
+  const root = createRoot({ nodeType: 1, tagName: "DIV", addEventListener() {}, ownerDocument: { addEventListener() {} } });
+  t.after(async () => { await act(async () => root.unmount()); });
+  const Probe = () => { useWishlistData(false); return null; };
+  await act(async () => root.render(React.createElement(Probe)));
+
+  const active = scheduled.filter((e) => !e.cleared);
+  assert.equal(active.length, 1);
+  assert.ok(active[0].ms >= 61_000 && active[0].ms <= 62_000, `expected ~61.25s delay, got ${active[0].ms}ms`);
+});
+
+test("wishlist mutations abort before sending RPC when account switches during transport.MakeReady", async (t) => {
+  const origDynamicStore = window.dynamicStore;
+  t.after(() => { window.dynamicStore = origDynamicStore; });
+
+  let accountId = "76561198000000001";
+  const makeReadyQueue = [];
+  let sendCalls = 0;
+  let svcCalls = 0;
+
+  const storeMod = load("steamStore.ts", {
+    "@decky/ui": {
+      findModule: () => null,
+      findModuleExport: (pred) => {
+        const svc = {
+          AddToWishlist: async () => { svcCalls += 1; return { BSuccess: () => true }; },
+          RemoveFromWishlist: async () => { svcCalls += 1; return { BSuccess: () => true }; },
+        };
+        return pred(svc) ? svc : null;
+      },
+      Navigation: {},
+    },
+    "./steamTransport": {
+      detectCurrentSteamId: () => accountId,
+      resolveServiceTransport: () => ({
+        MakeReady: () => {
+          const deferred = Promise.withResolvers();
+          makeReadyQueue.push(deferred);
+          return deferred.promise;
+        },
+        SendMsg: async () => {
+          sendCalls += 1;
+          return { BSuccess: () => true };
+        },
+      }),
+      resolveProtoMsgClass: () => ({
+        Init: () => ({ Body: () => ({ set_appid() {} }) }),
+      }),
+      resolveProtoClassByName: () => ({}),
+    },
+    "./steamFamily": { getAppStoreObject: () => null, isOverviewSharedFromFamily: () => false, collectAppStoreOverviews: () => [] },
+    "./steamProtobuf": {
+      decodeSteamIgnoreListProtobuf: () => [],
+      decodeSteamInterestStateProtobuf: () => null,
+      encodeSteamAppIdProtobuf: () => new Uint8Array(),
+    },
+    "./utils": utils,
+  });
+
+  window.dynamicStore = { m_setWishlistedApps: new Set([502]) };
+
+  const addPromise = storeMod.addAppToSteamWishlist(501);
+  assert.equal(makeReadyQueue.length, 1);
+  accountId = "76561198000000002";
+  makeReadyQueue.pop().resolve();
+  const addRes = await addPromise;
+  assert.equal(addRes.synced, false);
+  assert.equal(addRes.method, "account_changed");
+  assert.equal(sendCalls, 0);
+  assert.equal(svcCalls, 0);
+
+  const removePromise = storeMod.removeAppFromSteamWishlist(502);
+  assert.equal(makeReadyQueue.length, 1);
+  accountId = "76561198000000003";
+  makeReadyQueue.pop().resolve();
+  const removeRes = await removePromise;
+  assert.equal(removeRes.synced, false);
+  assert.equal(removeRes.method, "account_changed");
+  assert.equal(sendCalls, 0);
+  assert.equal(svcCalls, 0);
+});
+
+test("clearSteamClientCaches invalidates in-flight Steam reads without aborting same-account mutations", async (t) => {
+  const origDynamicStore = window.dynamicStore;
+  const origSteamClient = globalThis.SteamClient;
+  t.after(() => {
+    window.dynamicStore = origDynamicStore;
+    globalThis.SteamClient = origSteamClient;
+  });
+
+  const accountId = "76561198000000001";
+  const pendingSend = [];
+  const pendingCountry = [];
+  globalThis.SteamClient = {
+    User: {
+      GetIPCountry: () => {
+        const deferred = Promise.withResolvers();
+        pendingCountry.push(deferred);
+        return deferred.promise;
+      },
+    },
+  };
+  window.dynamicStore = { m_setWishlistedApps: new Set(), m_setIgnoredApps: new Set(), m_mapIgnoredApps: new Map() };
+
+  const storeMod = load("steamStore.ts", {
+    "@decky/ui": { findModule: () => null, findModuleExport: () => null, Navigation: {} },
+    "./steamTransport": {
+      detectCurrentSteamId: () => accountId,
+      resolveServiceTransport: () => ({
+        SendMsg: (method) => {
+          const deferred = Promise.withResolvers();
+          pendingSend.push({ method, deferred });
+          return deferred.promise;
+        },
+      }),
+      resolveProtoMsgClass: () => ({
+        Init: () => ({ Body: () => ({ set_appid() {} }) }),
+      }),
+      resolveProtoClassByName: () => null,
+    },
+    "./steamFamily": { getAppStoreObject: () => null, isOverviewSharedFromFamily: () => false, collectAppStoreOverviews: () => [] },
+    "./steamProtobuf": {
+      decodeSteamIgnoreListProtobuf: () => [],
+      decodeSteamInterestStateProtobuf: () => null,
+      encodeSteamAppIdProtobuf: () => new Uint8Array(),
+    },
+    "./utils": utils,
+  });
+
+  // 1. Stale ignore-list response completing after clearSteamClientCaches() cannot overwrite fresh cache
+  const ignoreR1 = storeMod.fetchSteamIgnoredAppIds();
+  assert.equal(pendingSend.length, 1);
+  storeMod.clearSteamClientCaches();
+  const ignoreR2 = storeMod.fetchSteamIgnoredAppIds(true);
+  assert.equal(pendingSend.length, 2);
+  pendingSend[1].deferred.resolve({
+    BSuccess: () => true,
+    Body: () => ({ ignore_list: () => [{ appid: () => 999 }] }),
+  });
+  assert.deepEqual(await ignoreR2, [999]);
+  pendingSend[0].deferred.resolve({
+    BSuccess: () => true,
+    Body: () => ({ ignore_list: () => [{ appid: () => 111 }] }),
+  });
+  await ignoreR1;
+  assert.deepEqual(await storeMod.fetchSteamIgnoredAppIds(false), [999]);
+  assert.equal(pendingSend.length, 2);
+
+  // 2. Stale interest state response completing after clearSteamClientCaches() cannot overwrite fresh entry
+  pendingSend.length = 0;
+  const interestR1 = storeMod.fetchSteamUserGameInterestState(42);
+  storeMod.clearSteamClientCaches();
+  const interestR2 = storeMod.fetchSteamUserGameInterestState(42);
+  assert.equal(pendingSend.length, 2);
+  pendingSend[1].deferred.resolve({
+    BSuccess: () => true,
+    Body: () => ({ owned: () => false, wishlist: () => true, ignored: () => false, temporarily_owned: () => false }),
+  });
+  assert.equal((await interestR2)?.wishlist, true);
+  pendingSend[0].deferred.resolve({
+    BSuccess: () => true,
+    Body: () => ({ owned: () => false, wishlist: () => false, ignored: () => false, temporarily_owned: () => false }),
+  });
+  await interestR1;
+  assert.equal((await storeMod.fetchSteamUserGameInterestState(42))?.wishlist, true);
+  assert.equal(pendingSend.length, 2);
+
+  // 3. Stale country response completing after clearSteamClientCaches() cannot overwrite fresh country
+  const countryR1 = storeMod.detectCountryCode();
+  storeMod.clearSteamClientCaches();
+  const countryR2 = storeMod.detectCountryCode();
+  assert.equal(pendingCountry.length, 2);
+  pendingCountry[1].resolve("GB");
+  assert.equal(await countryR2, "GB");
+  pendingCountry[0].resolve("US");
+  await countryR1;
+  assert.equal(await storeMod.detectCountryCode(), "GB");
+  assert.equal(pendingCountry.length, 2);
+
+  // 4. clearSteamClientCaches() does not falsely abort an in-flight wishlist mutation on the same account
+  pendingSend.length = 0;
+  const addPromise = storeMod.addAppToSteamWishlist(701);
+  assert.equal(pendingSend.length, 1);
+  storeMod.clearSteamClientCaches();
+  pendingSend[0].deferred.resolve({ BSuccess: () => true, GetEResult: () => 1 });
+  const addRes = await addPromise;
+  assert.equal(addRes.synced, true);
+});
+
+test("legacy two-letter regional alerts migrate to ISO currencies on load, notify, and remain editable", async (t) => {
+  // 1. Legacy localStorage parser migrates recognized 2-letter codes and clears stale mismatch issue
+  const legacyAlert = {
+    appId: 42, name: "Kiwi Game", mode: "price", target: 2500, currency: "NZ",
+    steamOnly: true, issue: "Currency changed · edit from Game actions",
+  };
+  const parsed = alerts.readAlerts(JSON.stringify([legacyAlert, { ...legacyAlert, appId: 43, currency: "XX" }]));
+  assert.equal(parsed[0].currency, "NZD");
+  assert.equal(parsed[0].issue, undefined);
+  assert.equal(parsed[1].currency, "XX");
+
+  // 2. Existing SQLite alert with "NZ" matches NZD quotes, fires notifications, and persists "NZD"
+  const messages = [];
+  const documents = new Map([
+    ["Aalerts", { revision: 2, data: [structuredClone(legacyAlert)] }],
+  ]);
+  const modules = {
+    "./alerts": alerts, "./utils": utils,
+    "./steamClient": { detectCurrentSteamId: () => "A", detectCountryCode: async () => "NZ" },
+    "@decky/api": {
+      toaster: { toast: (msg) => messages.push(msg) },
+      call: async (method, owner, kind, revision, data) => {
+        if (method === "get_alert_prices") {
+          return { items: [{ appId: 42, country: "NZ", currency: "NZD", priceCents: 1999, discountPct: 50 }] };
+        }
+        const key = owner + kind;
+        const doc = documents.get(key) ?? { revision: 0 };
+        if (method === "get_user_data") return structuredClone(doc);
+        assert.equal(method, "save_user_data");
+        documents.set(key, structuredClone({ revision: revision + 1, data }));
+        return { saved: true, revision: revision + 1 };
+      },
+    },
+  };
+  modules["./userData"] = load("userData.ts", modules);
+  const service = load("alertService.ts", modules);
+  const loaded = await service.loadAlerts("A");
+  assert.equal(loaded[0].currency, "NZD");
+  assert.equal(loaded[0].issue, undefined);
+  await service.checkAlerts("A");
+  assert.equal(messages.length, 1);
+  assert.equal(documents.get("Aalerts").data[0].currency, "NZD");
+  assert.equal(documents.get("Aalerts").data[0].matched, true);
+  assert.equal(documents.get("Aalerts").data[0].issue, undefined);
+
+  // 3. PriceAlertsModal lets users edit and save a legacy "NZ" alert directly from the alerts list
+  const view = await mount(t, { ready: true, count: 1 });
+  let tree, savedData = [structuredClone(legacyAlert)], refresh;
+  const { PriceAlertsModal } = load("PriceAlertsModal.tsx", {
+    react: React, "./alerts": alerts, "./utils": utils,
+    "./steamClient": { detectCurrentSteamId: () => "A" },
+    "@decky/api": { toaster: { toast() {} } },
+    "./alertService": {
+      loadAlerts: () => savedData,
+      subscribeAlerts(fn) { refresh = fn; return () => {}; },
+      updateAlert(_account, _id, next) { savedData = next ? [next] : []; refresh(); },
+      checkAlerts: async () => {},
+    },
+  });
+  function Panel() {
+    tree = PriceAlertsModal({});
+    return null;
+  }
+  const nodes = (n) => React.isValidElement(n) ? [n, ...React.Children.toArray(n.props.children).flatMap(nodes)] : [];
+  const label = (n) => React.isValidElement(n) ? React.Children.toArray(n.props.children).map(label).join("") : String(n);
+  const click = (prefix) => act(async () => {
+    const button = nodes(tree).find((n) => n.props.onClick && label(n).startsWith(prefix));
+    assert.ok(button && !button.props.disabled, prefix);
+    button.props.onClick();
+  });
+  await view.render(React.createElement(Panel));
+  await click("Kiwi Game");
+  await click("Save alert");
+  assert.equal(savedData.length, 1);
+  assert.equal(savedData[0].currency, "NZD");
+  assert.equal(savedData[0].target, 2500);
+});
+
+test("Bumper tab switches and Calendar triggers keep focused toolbar controls visible instead of scrolling off-screen", async (t) => {
+  const view = await mount(t, { ready: true });
+  const cache = ui.uiStateCache;
+  const nodes = (el) => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  const rootNode = () => nodes(view.page).find((n) => n.props.onOptionsButton);
+  const tabChips = [{ isConnected: true, focus() {} }, { isConnected: true, focus() {} }, { isConnected: true, focus() {} }];
+  const feedChips = [{ isConnected: true, focus() {} }, { isConnected: true, focus() {} }];
+  const container = {
+    scrollTop: 900,
+    querySelectorAll: (sel) => (sel.includes("dwb-feed-bar") ? feedChips : tabChips),
+  };
+  rootNode().ref.current = container;
+
+  cache.scrollTop = 1200;
+  cache.calendarScrollTop = 800;
+  cache.recentScrollTop = 650;
+  cache.hotDealsScrollTop = 780;
+
+  const press = (button) => act(async () => rootNode().props.onButtonDown({
+    detail: { button, is_repeat: false },
+    stopPropagation() {},
+    preventDefault() {},
+  }));
+
+  // Wishlist -> Discover via RB keeps toolbar visible (scrollTop = 0)
+  await press(6);
+  assert.equal(cache.activeTab, "hot_deals");
+  assert.equal(container.scrollTop, 0);
+
+  // Discover -> Calendar via RB keeps toolbar visible even with saved calendarScrollTop
+  container.scrollTop = 400;
+  await press(6);
+  assert.equal(cache.activeTab, "calendar");
+  assert.equal(container.scrollTop, 0);
+
+  // Calendar Upcoming -> Recent via RT keeps focused subtab chip visible even with saved recentScrollTop
+  container.scrollTop = 500;
+  await press(8);
+  assert.equal(cache.calendarSubTab, "recent");
+  assert.equal(container.scrollTop, 0);
+
+  // Calendar -> Wishlist via RB keeps toolbar visible even with saved scrollTop
+  container.scrollTop = 450;
+  await press(6);
+  assert.equal(cache.activeTab, "wishlist");
+  assert.equal(container.scrollTop, 0);
 });

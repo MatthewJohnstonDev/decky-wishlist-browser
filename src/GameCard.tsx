@@ -1,6 +1,6 @@
 import { SiEpicgames, SiGogdotcom } from "react-icons/si";
 import { PriceAlertsModal } from "./PriceAlertsModal";
-import React, { useCallback, useLayoutEffect, useRef } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { DialogBody, DialogButton, DialogHeader, Focusable, ModalRoot, showModal } from "@decky/ui";
 import { FaAmazon, FaClock, FaSteam, FaUsers } from "react-icons/fa";
 import { DeckCompatBadge } from "./DeckCompatIcon";
@@ -22,6 +22,65 @@ import {
 
 // Prevents decky-custom-cards from treating Wishlist Browser cards as Steam Library cards.
 const DCC_IGNORE_CLASS = "dwb-dcc-ignore-modaloverlay";
+
+// Shared 60s countdown ticker subscribed only by mounted cards with active expiries.
+const countdownListeners = new Set<(nowSec: number) => void>();
+let countdownTimer: ReturnType<typeof setInterval> | null = null;
+let countdownPaused = false;
+
+function ensureCountdownTimer() {
+  if (countdownPaused || countdownListeners.size === 0) {
+    if (countdownTimer !== null) {
+      clearInterval(countdownTimer);
+      countdownTimer = null;
+    }
+    return;
+  }
+  if (countdownTimer === null) {
+    countdownTimer = setInterval(() => {
+      const now = Date.now() / 1000;
+      countdownListeners.forEach((fn) => fn(now));
+    }, 60_000);
+  }
+}
+
+export function setCountdownClockPaused(paused: boolean): void {
+  if (countdownPaused === paused) return;
+  countdownPaused = paused;
+  ensureCountdownTimer();
+  if (!paused && countdownListeners.size > 0) {
+    const now = Date.now() / 1000;
+    countdownListeners.forEach((fn) => fn(now));
+  }
+}
+
+const ExpiryBadge = React.memo(({ expiry, nowEpochSec }: { expiry: number | null; nowEpochSec: number }) => {
+  const [liveNow, setLiveNow] = useState(nowEpochSec);
+  const remaining = countdown(expiry, liveNow);
+  const endingSoon = expiry !== null && expiry - liveNow <= 86400;
+  useEffect(() => {
+    if (expiry === null) return;
+    const now = Date.now() / 1000;
+    // Catch up a stale page clock only when the displayed text or colour changes.
+    if (countdown(expiry, now) !== remaining || (expiry - now <= 86400) !== endingSoon) {
+      setLiveNow(now);
+    }
+    if (expiry <= now) return;
+    const listener = (nowSec: number) => setLiveNow(nowSec);
+    countdownListeners.add(listener);
+    ensureCountdownTimer();
+    return () => {
+      countdownListeners.delete(listener);
+      ensureCountdownTimer();
+    };
+  }, [expiry, nowEpochSec]);
+  if (!remaining) return null;
+  return (
+    <span className="dwb-expiry" style={{ color: endingSoon ? "#ffcc83" : "#e1effb" }}>
+      {remaining}
+    </span>
+  );
+});
 
 export interface GameCardProps {
   game: WishlistGame;
@@ -168,7 +227,6 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
     const { fields, layout } = view;
     const now = nowEpochSec ?? Date.now() / 1000;
     const deal = computeDealMetrics(game, now);
-    const remaining = countdown(deal.expiry, now);
     const { offer } = deal;
     const price = deal.bestPriceCents === null ? "" : game.isFree ? "Free" : offer
       ? formatPrice(offer.priceCents, offer.currency)
@@ -202,9 +260,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
       >
         <div className={`dwb-card-cover ${DCC_IGNORE_CLASS}`} data-dcc-ignore="true">
           <img src={game.headerImage} alt="" loading="lazy" decoding="async" />
-          {remaining && deal.expiry !== null && <span className="dwb-expiry" style={{
-            color: deal.expiry - now <= 86400 ? "#ffcc83" : "#e1effb",
-          }}>{remaining}</span>}
+          <ExpiryBadge expiry={deal.expiry} nowEpochSec={now} />
           {(!!game.ownedOn?.length || !!game.otherEditions?.length) &&
             <span className="dwb-ownership" data-edition={!game.ownedOn?.length} title={[
               game.ownedOn?.length && "Owned on " + game.ownedOn.join(", "),

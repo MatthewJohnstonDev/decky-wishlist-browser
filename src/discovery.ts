@@ -3,17 +3,30 @@ import type { WishlistGame } from "./types";
 // Strip marketing suffixes only. Keep subtitles, years, numbers and Roman numerals.
 const edition = / (?:(?:game of the year|goty|remastered|remaster|director s cut|directors cut|digital deluxe|deluxe|ultimate|definitive|complete|enhanced|anniversary|gold|premium|standard|special|collector s|collectors|legendary|platinum|royal|extended|classic|original|digital premium|the definitive|the complete) (?:edition|version)|game of the year|goty|remastered|remaster|director s cut|directors cut|digital deluxe|deluxe|ultimate|enhanced|redux)$/u;
 
+const TITLE_CACHE_MAX = 4000;
+const cleanTitleCache = new Map<string, string>();
+const titleKeyCache = new Map<string, string>();
+
 export function cleanTitle(title: string) {
+  const cached = cleanTitleCache.get(title);
+  if (cached !== undefined) return cached;
   const clean = title.replace(/[™®©]/g, "").normalize("NFKD").toLowerCase()
     .replace(/\p{M}/gu, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  if (cleanTitleCache.size >= TITLE_CACHE_MAX) cleanTitleCache.clear();
+  cleanTitleCache.set(title, clean);
   return clean;
 }
 
 export function titleKey(title: string) {
+  const cached = titleKeyCache.get(title);
+  if (cached !== undefined) return cached;
   const clean = cleanTitle(title);
   let key = clean;
   while (edition.test(key)) key = key.replace(edition, "");
-  return key || clean;
+  const result = key || clean;
+  if (titleKeyCache.size >= TITLE_CACHE_MAX) titleKeyCache.clear();
+  titleKeyCache.set(title, result);
+  return result;
 }
 
 export function uniqueEditions(games: WishlistGame[], blocked: Set<string>) {
@@ -90,6 +103,8 @@ export interface Match {
   score: number;
 }
 
+const SANDBOX_ONLY = new Set(["sandbox", "crafting", "building", "survival"]);
+
 // Match against individual titles so unrelated wishlist interests never combine into a false match.
 export function recommend(candidates: WishlistGame[], sources: Source[], feedback: Feedback[] = []): Match[] {
   const index = new Map<string, { source: Source; weight: number }[]>();
@@ -119,13 +134,21 @@ export function recommend(candidates: WishlistGame[], sources: Source[], feedbac
     for (const [source, shared] of bySource) {
       if (shared.length < 2) continue;
       shared.sort((a, b) => b.value - a.value);
-      const similarity = shared.slice(0, 6).reduce((sum, item) => sum + item.value, 0);
+      let similarity = 0;
+      let anchor = false;
+      let strongCount = 0;
+      let allSandbox = true;
+      for (let i = 0; i < shared.length; i += 1) {
+        const item = shared[i];
+        if (i < 6) similarity += item.value;
+        if (item.value >= .77) anchor = true;
+        if (item.value >= .65) strongCount += 1;
+        if (allSandbox && !SANDBOX_ONLY.has(item.label.toLowerCase())) allSandbox = false;
+      }
       // One defining tag must rank highly on both games. Two top source traits
       // can also match a hybrid game where both appear further down its list.
-      const anchor = shared.some(t => t.value >= .77);
-      const strongPair = shared.filter(t => t.value >= .65).length >= 2;
-      if (shared.every(t => ["sandbox", "crafting", "building", "survival"].includes(t.label.toLowerCase()))) continue;
-      if (similarity < 1.5 || (!anchor && !strongPair)) continue;
+      if (allSandbox) continue;
+      if (similarity < 1.5 || (!anchor && strongCount < 2)) continue;
       // Feedback only transfers across a strong match. A dislike cannot create a suggestion.
       if (source.direction) preference += source.direction * Math.min(1, similarity / 3);
       if (source.direction === -1) continue;

@@ -85,6 +85,11 @@ test("formatPrice formats currencies and fallback strings", () => {
   assert.equal(formatPrice(0, "USD"), "Free");
   assert.equal(formatPrice(null, "USD", "Coming Soon"), "Coming Soon");
   assert.equal(formatPrice(250000, "JPY"), "¥2500");
+  assert.equal(formatPrice(1990000, "KR"), "₩19900");
+  assert.equal(formatPrice(1990000, "VND"), "VND 19900");
+  assert.equal(formatPrice(1990000, "CL"), "CLP 19900");
+  assert.equal(formatPrice(1990000, "IDR"), "IDR 19900");
+  assert.equal(formatPrice(1990000, "KRW", "₩19,900"), "₩19,900");
 });
 
 test("formatPriceFilterLabel formats cycling price filter labels by country", () => {
@@ -688,6 +693,11 @@ test("formatShortPriceLimit, getActiveFilterTags, countActiveModalFilters, and c
   assert.equal(formatShortPriceLimit(15, "US"), "≤ $15");
   assert.equal(formatShortPriceLimit(20, "DE"), "≤ €20");
   assert.equal(formatShortPriceLimit(10, "GB"), "≤ £10");
+  for (const [country, currency] of [["MY", "MYR"], ["TH", "THB"], ["ID", "IDR"],
+    ["PH", "PHP"], ["SA", "SAR"], ["AE", "AED"]]) {
+    assert.equal(formatShortPriceLimit(15, country), `≤ ${currency} 15`);
+    assert.equal(formatShortPriceLimit(15, currency), `≤ ${currency} 15`);
+  }
 
   const empty = {
     onSaleOnly: false,
@@ -1141,4 +1151,25 @@ test("historyBoundary locates lower and upper timestamp bounds", () => {
   assert.equal(historyBoundary(changes, 20, true), 3);
   assert.equal(historyBoundary(changes, 35, true), 4);
   assert.equal(historyBoundary(undefined, 10), 0);
+});
+
+test("regional Steam-only quotes resolve NZD currency consistently without false currency-change failures", () => {
+  const nzSteamOnly = makeGame({
+    country: "NZ",
+    priceCents: 1999,
+    originalPriceCents: 3999,
+    discountPct: 50,
+    itad: null,
+  });
+  const metrics = computeDealMetrics(nzSteamOnly, 1800000000);
+  assert.equal(metrics.currency, "NZD");
+  assert.equal(formatPrice(metrics.bestPriceCents, metrics.currency), "NZ$19.99");
+
+  const explicit = makeGame({
+    country: "XX",
+    currency: "CHF",
+    priceCents: 1490,
+    itad: null,
+  });
+  assert.equal(computeDealMetrics(explicit, 1800000000).currency, "CHF");
 });

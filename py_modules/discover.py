@@ -268,20 +268,17 @@ async def discover(settings, country, excluded_app_ids, sort_mode, offset, limit
         slug = item.get("slug")
         gid = item["itadId"]
         use_store = raw_store if store_has_real_name(raw_store, aid) else None
+        is_steam_deal = deal_summary.get("shopId") == 61
+        deal_currency = str(deal_summary.get("currency") or "").strip().upper() or None
         store = use_store or build_fallback_store_item(
             aid,
             effective_country,
             name=item["title"],
             header_image=item.get("headerImage"),
-            price_cents=(
-                deal_summary.get("priceCents") if deal_summary.get("shopId") == 61 else None
-            ),
-            original_price_cents=(
-                deal_summary.get("regularCents") if deal_summary.get("shopId") == 61 else None
-            ),
-            discount_pct=(
-                deal_summary.get("cut") or 0 if deal_summary.get("shopId") == 61 else 0
-            ),
+            price_cents=deal_summary.get("priceCents") if is_steam_deal else None,
+            original_price_cents=deal_summary.get("regularCents") if is_steam_deal else None,
+            discount_pct=(deal_summary.get("cut") or 0) if is_steam_deal else 0,
+            currency=deal_currency if is_steam_deal else None,
         )
 
         hl = item.get("historyLow")

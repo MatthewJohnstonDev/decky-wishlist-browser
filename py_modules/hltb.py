@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import difflib
+import http.client
 import json
 import re
 import threading
@@ -122,6 +123,12 @@ def parse_hltb_entry(entry: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def _is_transient_hltb_error(exc: Exception) -> bool:
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code == 429 or exc.code >= 500
+    return isinstance(exc, (http.client.HTTPException, OSError))
+
+
 class HltbClient:
     """HowLongToBeat client with dynamic Next.js endpoint discovery, auth token, and batching."""
 
@@ -136,29 +143,50 @@ class HltbClient:
         self._io_pool = io_pool
         self._http_get_text = http_get_text
         self._http_post_json = http_post_json
-        self._init_lock = threading.Lock()
+        self._init_lock = threading.RLock()
         self._config: Optional[Tuple[str, Optional[str], float]] = None
+        self._config_gen = 0
         self._token: Optional[Tuple[str, Optional[str], Optional[Any], float]] = None
+        self._token_gen = 0
         self._rate_limit_until = 0.0
 
-    def set_preloaded_config(self, cfg: Optional[Tuple[str, Optional[str], float]]) -> None:
-        if cfg is not None and self._config is None:
-            self._config = cfg
+    def _clear_token(self) -> None:
+        self._token = None
+        self._token_gen += 1
+
+    def _set_config(self, cfg: Tuple[str, Optional[str], float]) -> None:
+        # Auth belongs to the init endpoint, even if its TTL hasn't elapsed.
+        if self._config is not None and self._config[1] != cfg[1]:
+            self._clear_token()
+        self._config = cfg
+        self._config_gen += 1
+
+    @property
+    def config_generation(self) -> int:
+        with self._init_lock:
+            return self._config_gen
+
+    def set_preloaded_config(self, cfg: Tuple[str, Optional[str], float], *, expected_gen: int) -> None:
+        with self._init_lock:
+            # A reset can occur even after the cache has returned its snapshot.
+            if self._config is None and self._config_gen == expected_gen:
+                self._set_config(cfg)
 
     def reset_cache(self) -> None:
-        self._config = None
-        self._token = None
-
-    def discover_config_sync(self, force_refresh: bool = False) -> Tuple[str, Optional[str]]:
-        if not force_refresh and self._config is not None:
-            search_url, init_url, fetched_at = self._config
-            if (time.time() - fetched_at) < HLTB_CONFIG_TTL_SECONDS:
-                return search_url, init_url
-
         with self._init_lock:
-            if not force_refresh and self._config is not None:
+            self._config = None
+            self._config_gen += 1
+            self._clear_token()
+            self._rate_limit_until = 0.0
+
+    def discover_config_sync(
+        self, force_refresh: bool = False, *, stale_gen: Optional[int] = None
+    ) -> Tuple[str, Optional[str]]:
+        with self._init_lock:
+            if self._config is not None:
                 search_url, init_url, fetched_at = self._config
-                if (time.time() - fetched_at) < HLTB_CONFIG_TTL_SECONDS:
+                already_refreshed = stale_gen is not None and self._config_gen != stale_gen
+                if (not force_refresh or already_refreshed) and (time.time() - fetched_at) < HLTB_CONFIG_TTL_SECONDS:
                     return search_url, init_url
 
             if not force_refresh:
@@ -169,7 +197,7 @@ class HltbClient:
                         s_url = str(parsed_cfg.get("searchUrl") or "")
                         i_url = str(parsed_cfg.get("initUrl") or "") or None
                         if s_url.startswith("https://"):
-                            self._config = (s_url, i_url, time.time())
+                            self._set_config((s_url, i_url, time.time()))
                             return s_url, i_url
                     except Exception:
                         pass
@@ -236,7 +264,7 @@ class HltbClient:
             search_url = f"https://howlongtobeat.com{search_path}"
             init_url = f"https://howlongtobeat.com{init_path}"
 
-            self._config = (search_url, init_url, time.time())
+            self._set_config((search_url, init_url, time.time()))
             if discovered_search or discovered_init:
                 self._cache.write_kv(
                     "hltb_config",
@@ -248,17 +276,13 @@ class HltbClient:
             return search_url, init_url
 
     def get_auth_sync(
-        self, init_url: str, force_refresh: bool = False
+        self, init_url: str, force_refresh: bool = False, *, stale_gen: Optional[int] = None
     ) -> Optional[Tuple[str, Optional[str], Optional[Any]]]:
-        if not force_refresh and self._token is not None:
-            token, hp_key, hp_val, fetched_at = self._token
-            if (time.time() - fetched_at) < HLTB_TOKEN_TTL_SECONDS:
-                return token, hp_key, hp_val
-
         with self._init_lock:
-            if not force_refresh and self._token is not None:
+            if self._token is not None:
                 token, hp_key, hp_val, fetched_at = self._token
-                if (time.time() - fetched_at) < HLTB_TOKEN_TTL_SECONDS:
+                already_refreshed = stale_gen is not None and self._token_gen != stale_gen
+                if (not force_refresh or already_refreshed) and (time.time() - fetched_at) < HLTB_TOKEN_TTL_SECONDS:
                     return token, hp_key, hp_val
 
             try:
@@ -276,9 +300,24 @@ class HltbClient:
                     hp_key = str(init_json["hpKey"]) if init_json.get("hpKey") else None
                     hp_val = init_json.get("hpVal")
                     self._token = (token, hp_key, hp_val, time.time())
+                    self._token_gen += 1
                     return token, hp_key, hp_val
+            except urllib.error.HTTPError as exc:
+                exc.close()
+                if force_refresh and self._token is not None:
+                    self._clear_token()
+                if exc.code == 429:
+                    self._rate_limit_until = time.time() + RATE_LIMIT_COOLDOWN_SECONDS
+                if _is_transient_hltb_error(exc):
+                    raise
+            except (http.client.HTTPException, OSError):
+                if force_refresh and self._token is not None:
+                    self._clear_token()
+                raise
             except Exception:
                 pass
+            if force_refresh and self._token is not None:
+                self._clear_token()
             return None
 
     def query_sync(self, app_id: int, game_name: str) -> Dict[str, Any]:
@@ -286,7 +325,8 @@ class HltbClient:
         if not terms:
             return parse_hltb_entry(None)
 
-        if time.time() < self._rate_limit_until:
+        remaining_cooldown = self._rate_limit_until - time.time()
+        if remaining_cooldown > 0:
             return {
                 "status": "error",
                 "gameName": None,
@@ -295,11 +335,23 @@ class HltbClient:
                 "completionistHours": None,
                 "allStylesHours": None,
                 "cached": False,
+                "transient": True,
+                "retryAfter": max(1, int(remaining_cooldown) + 1),
             }
 
+        stale_cfg_gen: Optional[int] = None
+        stale_tok_gen: Optional[int] = None
         for attempt in range(2):
             force = attempt > 0
-            search_url, init_url = self.discover_config_sync(force_refresh=force)
+            # Snapshot both generations with the values this request will actually use.
+            with self._init_lock:
+                search_url, init_url = self.discover_config_sync(
+                    force_refresh=force, stale_gen=stale_cfg_gen
+                )
+                auth = self.get_auth_sync(
+                    init_url, force_refresh=force, stale_gen=stale_tok_gen
+                ) if init_url else None
+                cfg_gen, tok_gen = self._config_gen, self._token_gen
             extra_headers: Dict[str, str] = {
                 "Origin": "https://howlongtobeat.com",
                 "Referer": "https://howlongtobeat.com/",
@@ -333,15 +385,13 @@ class HltbClient:
                 "useCache": True,
             }
 
-            if init_url:
-                auth = self.get_auth_sync(init_url, force_refresh=force)
-                if auth is not None:
-                    token, hp_key, hp_val = auth
-                    extra_headers["x-auth-token"] = token
-                    if hp_key and hp_val is not None:
-                        extra_headers["x-hp-key"] = hp_key
-                        extra_headers["x-hp-val"] = str(hp_val)
-                        payload[hp_key] = hp_val
+            if auth is not None:
+                token, hp_key, hp_val = auth
+                extra_headers["x-auth-token"] = token
+                if hp_key and hp_val is not None:
+                    extra_headers["x-hp-key"] = hp_key
+                    extra_headers["x-hp-val"] = str(hp_val)
+                    payload[hp_key] = hp_val
 
             try:
                 res = self._http_post_json(search_url, payload, headers=extra_headers)
@@ -350,8 +400,8 @@ class HltbClient:
             except urllib.error.HTTPError as exc:
                 exc.close()
                 if exc.code in (403, 404) and attempt == 0:
-                    self._config = None
-                    self._token = None
+                    stale_cfg_gen = cfg_gen
+                    stale_tok_gen = tok_gen
                     continue
                 if exc.code == 429:
                     self._rate_limit_until = time.time() + RATE_LIMIT_COOLDOWN_SECONDS
@@ -402,14 +452,33 @@ class HltbClient:
             cached = cached_map.get(aid)
             try:
                 parsed = run_query(aid, name)
-                if parsed.get("status") == "error" and cached is not None:
-                    return aid, name, {**cached[0], "stale": True}, False
+                if parsed.get("status") == "error":
+                    if cached is not None:
+                        stale_entry: Dict[str, Any] = {**cached[0], "stale": True}
+                        if parsed.get("transient"):
+                            stale_entry["transient"] = True
+                            if parsed.get("retryAfter") is not None:
+                                stale_entry["retryAfter"] = parsed["retryAfter"]
+                            else:
+                                remaining = self._rate_limit_until - time.time()
+                                if remaining > 0:
+                                    stale_entry["retryAfter"] = max(1, int(remaining) + 1)
+                        return aid, name, stale_entry, False
+                    if parsed.get("transient"):
+                        return aid, name, parsed, False
                 return aid, name, parsed, True
             except Exception as exc:
                 decky.logger.info(f"HLTB lookup failed for '{name}': {exc}")
+                is_transient = _is_transient_hltb_error(exc)
+                retry_fields: Dict[str, Any] = {}
+                if is_transient:
+                    retry_fields["transient"] = True
+                    remaining = self._rate_limit_until - time.time()
+                    if remaining > 0:
+                        retry_fields["retryAfter"] = max(1, int(remaining) + 1)
                 if cached is not None:
-                    return aid, name, {**cached[0], "stale": True}, False
-                err_entry = {
+                    return aid, name, {**cached[0], "stale": True, **retry_fields}, False
+                err_entry: Dict[str, Any] = {
                     "status": "error",
                     "gameName": None,
                     "mainHours": None,
@@ -417,8 +486,9 @@ class HltbClient:
                     "completionistHours": None,
                     "allStylesHours": None,
                     "cached": False,
+                    **retry_fields,
                 }
-                return aid, name, err_entry, True
+                return aid, name, err_entry, not is_transient
 
         to_write: List[Tuple[int, str, Dict[str, Any]]] = []
         # Initialise once, before a cold batch can occupy the search workers.
