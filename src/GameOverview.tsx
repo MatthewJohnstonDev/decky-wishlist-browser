@@ -23,6 +23,7 @@ export interface Profile {
   total?: number;
 }
 interface Props {
+  facts: React.ReactNode;
   game: WishlistGame;
   country: string;
   profiles: DetailCache<Profile>;
@@ -240,13 +241,14 @@ export const GameOverview = React.memo(function GameOverview(props: Props) {
           </div>
         </div>}
       <div className={expanded ? "dwb-synopsis is-expanded" : "dwb-synopsis"}>
-        {(description || tags.length > 5 || (data.features?.length ?? 0) > 4) && <Focusable className="dwb-about" focusClassName="dwb-highlight"
+        {(description || tags.length > 0 || !!data.features?.length) && <Focusable className="dwb-about" focusClassName="dwb-highlight"
           onActivate={() => setExpanded(v => !v)} onClick={() => setExpanded(v => !v)}
           onOKActionDescription={expanded ? "Collapse" : "Read more"}>
           {description && <div className="dwb-kicker">About this game</div>}
           <span className={expanded ? "" : "clamped"}>{description}</span>
           <b>{expanded ? "Show less" : "Read more"}</b>
         </Focusable>}
+        {props.facts}
         {tags.length > 0 && <div className="dwb-tags">{tags.slice(0, expanded ? undefined : 5).join(" · ")}</div>}
         {!!data.features?.length && <div className="dwb-features">{data.features.slice(0, expanded ? undefined : 4).join(" · ")}</div>}
         {!game.isComingSoon && <div className="dwb-hltb">

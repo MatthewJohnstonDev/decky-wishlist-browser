@@ -540,12 +540,18 @@ test("Details gallery, on-screen bumpers and independent trailer preferences", a
   assert.equal(find("autoplay").autoplay, true);
   find("onMenuButton").onMenuButton();
   await act(async () => view.modal.props.actions.find(([label]) => label === "Turn off trailer autoplay")[1]());
-  await click("Next tab");
+  const overviewKey = nodes(tree).find(n => n.props.autoplay !== undefined).key;
   assert.equal(find("listing").tab, "All Deals");
+  assert.deepEqual(nodes(tree).filter(n => n.props.className?.startsWith("dwb-detail-tab "))
+    .map(n => n.props.children), ["All Deals"]);
+  assert.deepEqual(nodes(tree).filter(n => n.props.className?.split(" ").includes("dwb-detail-tab"))
+    .map(n => n.props.children), ["All Deals", "Price History"]);
   await click("Next tab");
   assert.equal(find("listing").tab, "Price History");
+  assert.equal(nodes(tree).find(n => n.props.autoplay !== undefined).key, overviewKey);
+  assert.equal(find("sound").sound, false);
   await click("Previous tab");
-  await click("Previous tab");
+  assert.equal(find("listing").tab, "All Deals");
   await view.render(React.createElement(Details, { key: "reopen" }));
   assert.equal(find("autoplay").autoplay, false);
   assert.equal(find("sound").sound, false);
@@ -581,14 +587,17 @@ test("Details follows the supplied order, keeps the tab and returns the last gam
   const layout = child(panel(), "dwb-detail-layout");
   const info = child(layout, "dwb-detail-info");
   const pane = child(layout, "dwb-detail-pane");
-  const heading = child(child(info, "dwb-detail-copy"), "dwb-heading");
-  assert.ok(child(heading, "dwb-detail-name"));
-  assert.deepEqual(React.Children.toArray(heading.props.children).map(n => n.props.children), ["Game 2", "Publisher", "Coming soon"]);
+  assert.equal(child(info, "dwb-detail-name").props.children, "Game 2");
   assert.equal(React.Children.toArray(info.props.children)[1].props.listing.appId, 2);
-  assert.ok(child(pane, "dwb-detail-tabs"));
   const content = child(pane, "dwb-details-content");
-  const insights = React.Children.toArray(content.props.children)[0].props;
-  assert.equal(insights.tab, "All Deals");
+  const [overview, tabs, prices] = React.Children.toArray(content.props.children);
+  assert.equal(overview.props.game.appId, 2);
+  const heading = child(overview.props.facts, "dwb-heading");
+  assert.deepEqual(React.Children.toArray(heading.props.children).map(n => n.props.children), ["Publisher", "Coming soon"]);
+  assert.equal(tabs.props.className, "dwb-detail-tabs");
+  assert.equal(prices.props.className, "dwb-price-panel");
+  const insights = React.Children.toArray(prices.props.children)[0].props;
+  assert.equal(insights.tab, "Price History");
   assert.equal(insights.game.appId, 2);
   assert.notEqual(insights.id, "old");
   assert.equal(tree.type, "main");
@@ -801,7 +810,15 @@ test("Details moves one visible row at a time and returns to the active tab acro
   }
   assert.equal(verticalTarget(panel, action, 1), action);
   const content = { scrollTop: 550 };
-  revealControl({ querySelector: () => content }, tab);
+  let alignment;
+  const tabs = { scrollIntoView: opts => { alignment = opts.block; } };
+  const root = { querySelector: () => content };
+  revealControl(root, { closest: selector => selector === ".dwb-detail-tabs" ? tabs : null });
+  assert.equal(alignment, "start");
+  assert.equal(content.scrollTop, 550);
+  content.clientHeight = 450;
+  revealControl(root, { closest: selector => selector === ".dwb-overview" ? { clientHeight: 400 } : null,
+    scrollIntoView() {} });
   assert.equal(content.scrollTop, 0);
 });
 

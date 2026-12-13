@@ -18,7 +18,7 @@ import { countdown, detailOffers, formatCalendarDate, formatPrice,
 import { horizontalTarget, revealControl, verticalTarget } from "./detailNavigation";
 import { DETAIL_CSS } from "./detailStyles";
 
-const tabs = ["Overview", "All Deals", "Price History"] as const;
+const tabs = ["All Deals", "Price History"] as const;
 const sorts = ["Cheapest first", "Biggest discount", "Ending soon"] as const;
 
 function ShopIcon({ shop }: { shop: string }) {
@@ -118,7 +118,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   const getOffers = useCallback(() => call<[number, string, string, boolean], GameDealsResponse>(
     "get_game_deals", appId, country, name, false
   ), [appId, country, name]);
-  const dealsResp = useDetailData(deals, country + ":" + appId, getOffers, tab === "Overview" ? delay : 0);
+  const dealsResp = useDetailData(deals, country + ":" + appId, getOffers, tab === "All Deals" ? delay : 0);
   const loading = dealsResp === undefined;
 
   const deckInfo = getDeckCompatInfo(game.deckCategory);
@@ -185,20 +185,35 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     return true;
   };
 
+  // Enter at the current game's thumbnail. Focusing a price tab on entry
+  // would scroll the trailer out of view before the user sees it.
+  const [tabRequest, setTabRequest] = useState(0);
+  const lastRequest = useRef(0);
   useLayoutEffect(() => {
-    if (!panel.current) return;
-    // Reset the old game's scroll offset before the new content is painted.
-    const selected = panel.current.querySelector<HTMLElement>(".dwb-detail-tabs .is-selected");
-    if (!selected) return;
-    revealControl(panel.current, selected);
-    if (selected.matches(".gpfocus, .dwb-highlight, :focus")) return;
+    const pricing = lastRequest.current !== tabRequest;
+    lastRequest.current = tabRequest;
+    const root = panel.current;
+    if (!root) return;
+    const target = root.querySelector<HTMLElement>(pricing
+      ? ".dwb-detail-tabs .is-selected" : ".dwb-hero[aria-current=true]");
+    if (!pricing) {
+      root.scrollTop = 0;
+      const content = root.querySelector<HTMLElement>(".dwb-details-content");
+      if (content) content.scrollTop = 0;
+    }
+    if (!target) return;
     const frame = window.requestAnimationFrame(() => {
-      focusGamepadElement(null, selected);
+      if (!target.matches(".gpfocus, .dwb-highlight, :focus")) focusGamepadElement(null, target);
+      revealControl(root, target);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [index, tabIndex]);
+  }, [index, tabRequest]);
 
-  const switchTab = (step: number) => setTabIndex(i => (i + step + tabs.length) % tabs.length);
+  const selectTab = (i: number) => {
+    setTabIndex(i);
+    setTabRequest(n => n + 1);
+  };
+  const switchTab = (step: number) => selectTab((tabIndex + step + tabs.length) % tabs.length);
   const move = (step: number) => {
     const next = sequence[index + step];
     if (!next || !step) return;
@@ -254,7 +269,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
           <DialogButton aria-label="Previous game" disabled={!index} onClick={() => move(-1)}><FaChevronLeft /> LT</DialogButton>
           {sequence.slice(firstHero, firstHero + 5).map((item, offset) => (
             <DialogButton key={item.appId} className="dwb-hero" aria-label={item.name}
-              aria-current={item.appId === game.appId}
+              aria-current={item.appId === game.appId} preferredFocus={item.appId === game.appId}
               onClick={() => move(firstHero + offset - index)}>
               <img title={item.name} data-dcc-ignore="true" src={item.headerImage} alt={item.name} />
             </DialogButton>
@@ -264,75 +279,76 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
         </Focusable>
         <div className="dwb-detail-layout">
           <div className="dwb-detail-info">
-            <div className="dwb-detail-copy">
-              <div className="dwb-heading">
-                <div className="dwb-detail-name" title={game.name}>{game.name}</div>
-                {publisher && <span title={publisher}>{publisher}</span>}
-                {release && <span className="dwb-release" title={release}>{release}</span>}
-              </div>
-              <div className="dwb-detail-badges">
-                <span><DeckCompatIcon category={game.deckCategory} size={17} />{deckInfo.label}</span>
-                {controller && <span><ControllerSupportIcon support={game.controllerSupport} />{controller}</span>}
-                {game.reviewPercent != null && <span style={{ color: getReviewColor(game.reviewPercent) }}>
-                  {game.reviewPercent}% positive ({formatReviewCount(game.reviewCount)})
-                </span>}
-                {mcScore != null && <span style={{ color: getMetacriticColor(mcScore) }}>Metacritic {mcScore}</span>}
-                {game.isEarlyAccess && <span>Early Access</span>}
-              </div>
-              {familyCopies > 0 && <div className="dwb-in-family"><FaUsers /> Available in {familyName || "Steam Family"} · {familyCopies} {familyCopies === 1 ? "copy" : "copies"}</div>}
-            </div>
+            <div className="dwb-detail-name" title={game.name}>{game.name}</div>
             <HeaderPrice {...prices} history={history} />
           </div>
           <div className="dwb-detail-pane">
-            <Focusable className="dwb-detail-tabs" flow-children="row">
-              <DialogButton aria-label="Previous tab" onClick={() => switchTab(-1)}>LB</DialogButton>
-              {tabs.map((label, i) => (
-                <Focusable key={label} preferredFocus={i === tabIndex} focusClassName="dwb-highlight"
-                  className={i === tabIndex ? "dwb-detail-tab is-selected" : "dwb-detail-tab"}
-                  onActivate={() => setTabIndex(i)} onClick={() => setTabIndex(i)}>
-                  {label}
-                </Focusable>
-              ))}
-              <DialogButton aria-label="Next tab" onClick={() => switchTab(1)}>RB</DialogButton>
-            </Focusable>
-
             <Focusable className="dwb-details-content" flow-children="column">
-              <PriceInsights key={game.appId} {...prices} history={history} />
-              {tab === "Overview" && <GameOverview key={country + ":" + game.appId} game={game} country={country}
+              <GameOverview key={country + ":" + game.appId} game={game} country={country}
                 profiles={profiles} nextId={sequence[index + 1]?.appId} previousId={sequence[index - 1]?.appId}
-                hltb={hltb} cinema={cinema} toggleCinema={toggleCinema} autoplay={autoplay} sound={sound} toggleSound={toggleSound} />}
-
-              {tab === "All Deals" && <>
-                <div className="dwb-deal-sort">
-                  <span>{loading ? "Checking offers…" : dealsResp?.itadError ||
-                    (dealsResp?.itadConfigured === false ? "Add an ITAD key for other retailers." :
-                      !dealsResp ? "Couldn’t refresh offers. Showing available prices." : "Prices include applicable vouchers.")}</span>
-                  <DialogButton onClick={() => setSort((sort + 1) % sorts.length)}>↻ {sorts[sort]}</DialogButton>
-                </div>
-                <div className="dwb-retail-row dwb-kicker">
-                  <span>Store</span><span>Platform</span><span>Discount</span><span>Price</span><span>Ends in</span>
-                </div>
-                {offers.length === 0 && !loading && <p>No matching offers available.</p>}
-                {offers.map(({ offer, key }) => (
-                  <Focusable key={key} flow-children="row" className="dwb-retail-row"
-                    focusClassName="dwb-highlight" onActivate={() => visit(offer)} onClick={() => visit(offer)}
-                    onOKActionDescription={offer.steam || offer.url ? "Open store" : undefined}
-                    onSecondaryActionDescription={offer.voucher ? "Copy voucher" : undefined}
-                    onSecondaryButton={offer.voucher ? () => void copyVoucher(offer.voucher!) : undefined}>
-                    <span className="dwb-store"><ShopIcon shop={offer.shop} /><span title={offer.shop}>{offer.shop}</span>
-                      {offer === best && <b className="dwb-cheapest">Best</b>}
-                      {!offer.steam && !offer.url && <small>No link</small>}
-                    </span>
-                    <span className="dwb-platform">{offer.platform}{offer.voucher && <small>Code · {offer.voucher}</small>}</span>
-                    <span>{offer.cut ? "−" + offer.cut + "%" : "—"}</span>
-                    <span><b>{money(offer.price)}</b>
-                      {metrics.steamCents != null && offer.price < metrics.steamCents &&
-                        <small>Save {money(metrics.steamCents - offer.price)}</small>}
-                    </span>
-                    <span className="dwb-ends">{countdown(offer.expiry, now).replace("Ends in ", "") || "—"}</span>
+                hltb={hltb} cinema={cinema} toggleCinema={toggleCinema} autoplay={autoplay} sound={sound} toggleSound={toggleSound}
+                facts={<>
+                  <div className="dwb-heading">
+                    {publisher && <span title={publisher}>{publisher}</span>}
+                    {release && <span className="dwb-release" title={release}>{release}</span>}
+                  </div>
+                  <div className="dwb-detail-badges">
+                    <span><DeckCompatIcon category={game.deckCategory} size={17} />{deckInfo.label}</span>
+                    {controller && <span><ControllerSupportIcon support={game.controllerSupport} />{controller}</span>}
+                    {game.reviewPercent != null && <span style={{ color: getReviewColor(game.reviewPercent) }}>
+                      {game.reviewPercent}% positive ({formatReviewCount(game.reviewCount)})
+                    </span>}
+                    {mcScore != null && <span style={{ color: getMetacriticColor(mcScore) }}>Metacritic {mcScore}</span>}
+                    {game.isEarlyAccess && <span>Early Access</span>}
+                  </div>
+                  {familyCopies > 0 && <div className="dwb-in-family"><FaUsers /> Available in {familyName || "Steam Family"} · {familyCopies} {familyCopies === 1 ? "copy" : "copies"}</div>}
+                </>} />
+              <Focusable className="dwb-detail-tabs" flow-children="row">
+                <DialogButton aria-label="Previous tab" onClick={() => switchTab(-1)}>LB</DialogButton>
+                {tabs.map((label, i) => (
+                  <Focusable key={label} focusClassName="dwb-highlight"
+                    className={i === tabIndex ? "dwb-detail-tab is-selected" : "dwb-detail-tab"}
+                    onActivate={() => selectTab(i)} onClick={() => selectTab(i)}>
+                    {label}
                   </Focusable>
                 ))}
-              </>}
+                <DialogButton aria-label="Next tab" onClick={() => switchTab(1)}>RB</DialogButton>
+              </Focusable>
+              <div className="dwb-price-panel">
+                <PriceInsights key={game.appId} {...prices} history={history} />
+
+                {tab === "All Deals" && <>
+                  <div className="dwb-deal-sort">
+                    <span>{loading ? "Checking offers…" : dealsResp?.itadError ||
+                      (dealsResp?.itadConfigured === false ? "Add an ITAD key for other retailers." :
+                        !dealsResp ? "Couldn’t refresh offers. Showing available prices." : "Prices include applicable vouchers.")}</span>
+                    <DialogButton onClick={() => setSort((sort + 1) % sorts.length)}>↻ {sorts[sort]}</DialogButton>
+                  </div>
+                  <div className="dwb-retail-row dwb-kicker">
+                    <span>Store</span><span>Platform</span><span>Discount</span><span>Price</span><span>Ends in</span>
+                  </div>
+                  {offers.length === 0 && !loading && <p>No matching offers available.</p>}
+                  {offers.map(({ offer, key }) => (
+                    <Focusable key={key} flow-children="row" className="dwb-retail-row"
+                      focusClassName="dwb-highlight" onActivate={() => visit(offer)} onClick={() => visit(offer)}
+                      onOKActionDescription={offer.steam || offer.url ? "Open store" : undefined}
+                      onSecondaryActionDescription={offer.voucher ? "Copy voucher" : undefined}
+                      onSecondaryButton={offer.voucher ? () => void copyVoucher(offer.voucher!) : undefined}>
+                      <span className="dwb-store"><ShopIcon shop={offer.shop} /><span title={offer.shop}>{offer.shop}</span>
+                        {offer === best && <b className="dwb-cheapest">Best</b>}
+                        {!offer.steam && !offer.url && <small>No link</small>}
+                      </span>
+                      <span className="dwb-platform">{offer.platform}{offer.voucher && <small>Code · {offer.voucher}</small>}</span>
+                      <span>{offer.cut ? "−" + offer.cut + "%" : "—"}</span>
+                      <span><b>{money(offer.price)}</b>
+                        {metrics.steamCents != null && offer.price < metrics.steamCents &&
+                          <small>Save {money(metrics.steamCents - offer.price)}</small>}
+                      </span>
+                      <span className="dwb-ends">{countdown(offer.expiry, now).replace("Ends in ", "") || "—"}</span>
+                    </Focusable>
+                  ))}
+                </>}
+              </div>
             </Focusable>
             <Focusable flow-children="row" className="dwb-detail-actions">
               {best && !best.steam && best.url ?

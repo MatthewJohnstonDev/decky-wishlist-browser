@@ -77,10 +77,15 @@ export function verticalTarget(root: HTMLElement, source: EventTarget | null, st
 
 export function revealControl(root: HTMLElement, target: HTMLElement) {
   const content = root.querySelector<HTMLElement>(".dwb-details-content");
-  if (target.closest(".dwb-detail-tabs, .dwb-detail-nav")) {
+  const tabs = target.closest(".dwb-detail-tabs");
+  if (tabs) {
+    tabs.scrollIntoView({ block: "start", inline: "nearest" });
+  } else if (target.closest(".dwb-detail-nav")) {
     root.scrollTop = 0;
     if (content) content.scrollTop = 0;
   } else {
+    const overview = target.closest(".dwb-overview");
+    if (content && overview && overview.clientHeight <= content.clientHeight) content.scrollTop = 0;
     if (content && target.closest(".dwb-detail-actions")) content.scrollTop = content.scrollHeight;
     target.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
