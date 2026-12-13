@@ -1,3 +1,4 @@
+import { heroicChanged, useHeroic } from "./heroic";
 import { titleKey, updateFeedback } from "./discovery";
 import { useWishlistData } from "./useWishlistData";
 import { BrowserToolbar, SORT_OPTIONS } from "./BrowserToolbar";
@@ -288,6 +289,17 @@ export const WishlistPage: React.FC = () => {
   const [visibleLimit, setVisibleLimit] = useState(() => uiStateCache.visibleLimit);
   const [hotDealsRefreshNonce, setHotDealsRefreshNonce] = useState(0);
 
+  const [libraryRefresh, setLibraryRefresh] = useState(0);
+  const heroic = useHeroic(account, settings, libraryRefresh);
+  useEffect(() => {
+    const reload = () => {
+      if (uiStateCache.settings) setSettings(uiStateCache.settings);
+      setLibraryRefresh(n => n + 1);
+    };
+    window.addEventListener?.(heroicChanged, reload);
+    return () => window.removeEventListener?.(heroicChanged, reload);
+  }, [setSettings]);
+
   const [organizer, setOrganizer] = useState<Organizer>({ groups: [], presets: [] });
   const revision = useRef(0);
   const [filters, setFilters] = useState<WishlistFilters>(() =>
@@ -325,6 +337,13 @@ export const WishlistPage: React.FC = () => {
   const [sharedFilters, setHotDealsFilters] = useState<WishlistFilters>(() => ({
     ...uiStateCache.hotDealsFilters,
   }));
+  useEffect(() => {
+    if (heroic.enabled) return;
+    const reset = (previous: WishlistFilters) => previous.externalFilter && previous.externalFilter !== "all"
+      ? clearSingleFilter(previous, "externalFilter") : previous;
+    setFilters(reset);
+    setHotDealsFilters(reset);
+  }, [heroic.enabled, filters.externalFilter, sharedFilters.externalFilter]);
   // Price history is unavailable on Steam-only charts. Keep those filters for ITAD feeds.
   const hotDealsFilters = useMemo(() => chart
     ? { ...sharedFilters, historicalLowOnly: false, nearLowOnly: false } : sharedFilters, [chart, sharedFilters]);
@@ -450,23 +469,10 @@ export const WishlistPage: React.FC = () => {
     return next;
   }, [games]);
 
-  const gamesWithFamily = useMemo(() => {
-    const copiesMap = familyLibrary.copiesByAppId;
-    let anyChanged = false;
-    for (let i = 0; i < games.length; i += 1) {
-      const g = games[i];
-      const copies = copiesMap[g.appId] ?? g.familyCopies ?? 0;
-      if (copies !== (g.familyCopies ?? 0)) {
-        anyChanged = true;
-        break;
-      }
-    }
-    if (!anyChanged) return games;
-    return games.map((g) => {
-      const copies = copiesMap[g.appId] ?? g.familyCopies ?? 0;
-      return copies === (g.familyCopies ?? 0) ? g : { ...g, familyCopies: copies };
-    });
-  }, [games, familyLibrary.copiesByAppId]);
+  const gamesWithFamily = useMemo(() => games.map(game => {
+    const copies = familyLibrary.copiesByAppId[game.appId] ?? game.familyCopies ?? 0;
+    return heroic.index.annotate(copies === (game.familyCopies ?? 0) ? game : { ...game, familyCopies: copies });
+  }), [games, familyLibrary.copiesByAppId, heroic.index]);
 
   const familyLibraryRef = useRef(familyLibrary);
   familyLibraryRef.current = familyLibrary;
@@ -528,9 +534,9 @@ export const WishlistPage: React.FC = () => {
   const calendarSections = useMemo(
     () =>
       activeTab === "calendar" && calendarSubTab === "upcoming"
-        ? groupWishlistCalendar(games, nowEpochSec)
+        ? groupWishlistCalendar(gamesWithFamily, nowEpochSec)
         : [],
-    [activeTab, calendarSubTab, games, nowEpochSec]
+    [activeTab, calendarSubTab, gamesWithFamily, nowEpochSec]
   );
 
   const group = organizer.groups.find(g => g.id === filters.collectionId);
@@ -782,6 +788,7 @@ export const WishlistPage: React.FC = () => {
           initialFilters={hotDealsFilters}
           country={country}
           itadConfigured={!chart}
+          showHeroic={heroic.enabled}
           showFamilyOption={familyLibrary.inFamily || hotDealsIncludeFamily}
           initialIncludeFamilyGames={hotDealsIncludeFamily}
           gamesForCount={hotDealsUnexcludedRef.current}
@@ -809,6 +816,7 @@ export const WishlistPage: React.FC = () => {
         initialFilters={filters}
         country={country}
         itadConfigured={itadConfigured}
+        showHeroic={heroic.enabled}
         showFamilyOption={summary.inFamilyCount > 0 || (filters.familyFilter ?? "all") !== "all"}
         gamesForCount={scopedGames}
         nowEpochSec={nowEpochSec}
@@ -1278,6 +1286,7 @@ export const WishlistPage: React.FC = () => {
           </DialogButton>
           <DialogButton
             onClick={() => {
+              setLibraryRefresh(n => n + 1);
               if (activeTab === "hot_deals") {
                 setHotDealsRefreshNonce((n) => n + 1);
               } else {
@@ -1321,6 +1330,7 @@ export const WishlistPage: React.FC = () => {
           hidden={organizer.hiddenRecommendations} onDismiss={dismissMatch}
           wishlist={games} similar={similar} onSimilar={findSimilar} clearSimilar={() => setSimilar(undefined)}
           wishlistAppIds={wishlistAppIds}
+          heroic={heroic.index}
           familyLibrary={familyLibrary}
           country={country}
           settings={settings}

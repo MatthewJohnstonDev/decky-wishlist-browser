@@ -46,6 +46,9 @@ export interface CardView {
 }
 
 export interface WishlistSettings {
+  heroicAccount?: string;
+  heroicHideRecommendations?: boolean;
+  heroicMuteAlerts?: boolean;
   cardView?: CardView;
   itadApiKey: string;
   country: string;
@@ -66,6 +69,7 @@ export const DEFAULT_SETTINGS: WishlistSettings = {
   hltbDisplay: "main",
   autoFetchHltb: true,
   cardsPerRow: 3,
+  heroicAccount: "", heroicHideRecommendations: false, heroicMuteAlerts: false,
   cardView: DEFAULT_VIEW,
   defaultSort: "discount",
   itadShops: [],
@@ -148,6 +152,8 @@ export interface WishlistGame {
   metacriticScore: number | null;
   metacriticUrl: string | null;
   metacriticLoaded?: boolean;
+  ownedOn?: string[];
+  otherEditions?: string[];
   familyCopies?: number;
 }
 
@@ -181,6 +187,7 @@ export interface WishlistFilters {
   minReviewPercent: number;
   lengthFilter: LengthFilter;
   releaseDateFilter?: ReleaseDateFilter;
+  externalFilter?: "all" | "hide" | "only";
   familyFilter?: FamilyLibraryFilter;
   searchQuery: string;
 }

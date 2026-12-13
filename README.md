@@ -67,6 +67,18 @@ Browse your Steam Wishlist, discover new PC game deals, and track upcoming relea
   - **Indexed SQLite and bounded memory caches** warm up on startup. Startup maintenance runs at most once a day and keeps ignored-game labels and recent expired HLTB results for offline use.
   - **Memoized game cards** reuse unchanged data as other games receive updates.
 
+## Connected Libraries (Heroic)
+
+1. Sign in to Epic, GOG or Amazon in Heroic Games Launcher and refresh the library there.
+2. Open **Wishlist Browser → Settings → Connected Libraries** in the Decky quick access menu. Enable **Read Heroic libraries** for the current Steam account.
+3. Check the title count and cache date for each store. **Rescan libraries** reads the local files again. Opening or refreshing the browser also reads them.
+
+Cards show store icons and Game Details lists the matching platforms alongside Steam Family availability. Use **Filters → Owned elsewhere** in Wishlist or Discover to hide matches or show only matches. **Hide owned games in For You** also applies to similar games. Selecting **Owned only** overrides this preference. **Mute alerts for owned games** skips price checks without removing saved rules. Both preferences start off.
+
+Matches use normalised titles. A recognised edition suffix can produce a separate **Other edition** label, which never hides a game or mutes its alerts. This is a hint, not proof of a licence. Identically named games, renamed releases and regional titles can match incorrectly. Missing libraries do not suppress alerts.
+
+The integration reads only Heroic’s local Epic, GOG and Amazon game lists (including uninstalled titles) from the native or Flatpak configuration. It does not log in to these services, read credentials or upload your Heroic library. Heroic’s local caches can be stale or belong to a different launcher user. Enabling the integration on a different Steam account replaces the previous link. Turn it off to stop reading the files.
+
 ## Installation
 1. Download the plugin archive (`decky-wishlist-browser.zip`) from the **[Releases](https://github.com/MatthewJohnstonDev/decky-wishlist-browser/releases)** page (under **Assets**, not "Source code (zip)").
 2. Copy the ZIP to your SteamOS device (e.g. via Decky File Server into `/home/deck/Downloads`).

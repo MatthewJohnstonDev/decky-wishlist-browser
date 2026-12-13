@@ -1,3 +1,4 @@
+import type { HeroicIndex } from "./heroic";
 import { collectAppStoreOverviews, getAppStoreObject } from "./steamFamily";
 import { type TasteGame, type Feedback, playtimeWeights, recommend, titleKey, uniqueEditions } from "./discovery";
 import { focusGamepadElement } from "./gamepadFocus";
@@ -97,6 +98,7 @@ interface HotDealsTabProps {
   onSimilar?: (game: WishlistGame) => void;
   clearSimilar?: () => void;
   wishlistAppIds: number[];
+  heroic?: HeroicIndex;
   familyLibrary: SteamFamilyLibrary;
   country: string;
   settings: WishlistSettings;
@@ -123,7 +125,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
   restoreCardFocus = true,
   wishlistAppIds,
   wishlist = EMPTY_WISHLIST, playtimeAccount, feedback, onRate, hidden, onDismiss, similar, onSimilar, clearSimilar,
-  familyLibrary,
+  heroic, familyLibrary,
   country,
   settings,
   hltbDisplay,
@@ -385,7 +387,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
     const copiesMap = familyLibrary.copiesByAppId;
     const out: WishlistGame[] = [];
     for (let i = 0; i < items.length; i += 1) {
-      const game = items[i];
+      const game = heroic?.annotate(items[i]) ?? items[i];
       const copies = copiesMap[game.appId] ?? 0;
       if (!includeFamilyGames && copies > 0) continue;
       if (isExcluded(game.appId)) continue;
@@ -395,7 +397,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
       );
     }
     return uniqueEditions(out, blockedTitles);
-  }, [items, wishlistIdSet, includeFamilyGames, familyLibrary.copiesByAppId, blockedTitles]);
+  }, [items, wishlistIdSet, includeFamilyGames, familyLibrary.copiesByAppId, blockedTitles, heroic]);
 
   const libraryAccount = personal && !similar && !needsItadKey ? playtimeAccount : undefined;
   const [played, setPlayed] = useState<(TasteGame & { played: number })[]>([]);
@@ -422,7 +424,8 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
     const reasons = new Map<number, string>();
     if (personal) {
       const dismissed = new Set(hidden);
-      const ranked = recommend(matches.filter(g => !dismissed.has(titleKey(g.name))), sources, similar ? undefined : feedback);
+      const ranked = recommend(matches.filter(g => !dismissed.has(titleKey(g.name)) &&
+        (!settings.heroicHideRecommendations || filters.externalFilter === "only" || !g.ownedOn?.length)), sources, similar ? undefined : feedback);
       for (const { game, source, shared } of ranked) {
         reasons.set(game.appId, shared.slice(0, 2).join(" · ") + (source.played ? " · Played " : source.direction ? " · Liked " : " · Like ") + source.name);
       }
@@ -436,7 +439,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
       if (g.playersNow != null) reasons.set(g.appId, g.playersNow.toLocaleString() + " playing now · #" + g.chartRank);
     }
     return { visibleDeals: sortGames(games, order, nowEpochSec), reasons };
-  }, [unexcludedItems, filters, sortMode, order, nowEpochSec, personal, sources, hidden, feedback, similar]);
+  }, [unexcludedItems, filters, sortMode, order, nowEpochSec, personal, sources, hidden, feedback, similar, settings.heroicHideRecommendations]);
 
   // Reset display pagination only when filters/sort/family toggle change after mount
   const prevViewKeyRef = useRef(JSON.stringify({ filters, sortMode, order, includeFamilyGames, seed: similar?.appId }));

@@ -3,7 +3,7 @@ import type { WishlistGame } from "./types";
 // Strip marketing suffixes only. Keep subtitles, years, numbers and Roman numerals.
 const edition = / (?:(?:game of the year|goty|remastered|remaster|director s cut|directors cut|digital deluxe|deluxe|ultimate|definitive|complete|enhanced|anniversary|gold|premium|standard|special|collector s|collectors|legendary|platinum|royal|extended|classic|original|digital premium|the definitive|the complete) (?:edition|version)|game of the year|goty|remastered|remaster|director s cut|directors cut|digital deluxe|deluxe|ultimate|enhanced|redux)$/u;
 
-function cleanTitle(title: string) {
+export function cleanTitle(title: string) {
   const clean = title.replace(/[™®©]/g, "").normalize("NFKD").toLowerCase()
     .replace(/\p{M}/gu, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
   return clean;

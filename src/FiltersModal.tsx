@@ -125,6 +125,7 @@ export interface FiltersModalProps {
   initialFilters: WishlistFilters;
   country: string;
   itadConfigured?: boolean;
+  showHeroic?: boolean;
   showFamilyOption?: boolean;
   initialIncludeFamilyGames?: boolean;
   /** Used to show a live matching game count in the footer. */
@@ -157,6 +158,7 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
   initialFilters,
   country,
   itadConfigured = true,
+  showHeroic = false,
   showFamilyOption = false,
   initialIncludeFamilyGames = false,
   gamesForCount,
@@ -540,6 +542,20 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
                 </div>
               )}
             </Focusable>
+
+            {(showHeroic || (draft.externalFilter ?? "all") !== "all") && <div>
+              <SectionLabel>Owned elsewhere · Heroic</SectionLabel>
+              <Focusable flow-children="row" style={{ display: "flex", gap: 6 }}>
+                {(["all", "hide", "only"] as const).map(value => {
+                  const select = () => setDraft(prev => ({ ...prev, externalFilter: value }));
+                  return <Focusable key={value} focusClassName="dwb-focused"
+                    className={"dwb-filter-pill" + ((draft.externalFilter ?? "all") === value ? " dwb-filter-pill-active" : "")}
+                    onActivate={select} onClick={select}>
+                    {{ all: "All", hide: "Hide owned", only: "Owned only" }[value]}
+                  </Focusable>;
+                })}
+              </Focusable>
+            </div>}
 
             {willReloadForFamily && (
               <div style={{ fontSize: "12px", color: "#9eb4c8" }}>

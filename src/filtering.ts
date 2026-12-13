@@ -89,6 +89,8 @@ function matchesCommonFilters(
   nowEpochSec: number,
   checkOnSale: boolean
 ): boolean {
+  if (filters.externalFilter === "hide" && game.ownedOn?.length) return false;
+  if (filters.externalFilter === "only" && !game.ownedOn?.length) return false;
   if ((filters.deckVerifiedOnly || filters.deckPlayableOnly) &&
       !(filters.deckVerifiedOnly && game.deckCategory === 3) &&
       !(filters.deckPlayableOnly && game.deckCategory === 2)) return false;
@@ -377,6 +379,7 @@ export type ActiveFilterKey =
   | "fullControllerOnly"
   | "reviewCountFilter"
   | "collectionId"
+  | "externalFilter"
   | "familyFilter"
   | "includeFamilyGames"
   | "maxPrice"
@@ -436,6 +439,8 @@ export function getActiveFilterTags(
   if (filters.reviewCountFilter && filters.reviewCountFilter !== "any") {
     tags.push({ key: "reviewCountFilter", label: REVIEW_COUNTS[filters.reviewCountFilter] + " reviews" });
   }
+  if (filters.externalFilter === "hide") tags.push({ key: "externalFilter", label: "Hide owned elsewhere" });
+  if (filters.externalFilter === "only") tags.push({ key: "externalFilter", label: "Owned elsewhere" });
   if (opts.mode === "wishlist") {
     if (filters.familyFilter === "hide_family") {
       tags.push({ key: "familyFilter", label: "Hide In Family" });
@@ -494,6 +499,8 @@ export function clearSingleFilter(
       return { ...filters, reviewCountFilter: "any" };
     case "collectionId":
       return { ...filters, collectionId: undefined };
+    case "externalFilter":
+      return { ...filters, externalFilter: "all" };
     case "familyFilter":
       return { ...filters, familyFilter: "all" };
     case "maxPrice":

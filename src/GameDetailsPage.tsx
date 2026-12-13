@@ -392,6 +392,8 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
                     {mcScore != null && <span style={{ color: getMetacriticColor(mcScore) }}>Metacritic {mcScore}</span>}
                     {game.isEarlyAccess && <span>Early Access</span>}
                   </div>
+                  {!!game.ownedOn?.length && <div className="dwb-in-family">Owned on {game.ownedOn.join(" · ")}</div>}
+                  {!!game.otherEditions?.length && <div className="dwb-in-family">Other edition on {game.otherEditions.join(" · ")}</div>}
                   {familyCopies > 0 && <div className="dwb-in-family"><FaUsers /> Available in {familyName || "Steam Family"} · {familyCopies} {familyCopies === 1 ? "copy" : "copies"}</div>}
                 </>} />
               <Focusable className="dwb-detail-tabs" flow-children="row">

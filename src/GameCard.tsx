@@ -1,7 +1,8 @@
+import { SiEpicgames, SiGogdotcom } from "react-icons/si";
 import { PriceAlertsModal } from "./PriceAlertsModal";
 import React, { useCallback, useLayoutEffect, useRef } from "react";
 import { DialogBody, DialogButton, DialogHeader, Focusable, ModalRoot, showModal } from "@decky/ui";
-import { FaClock, FaSteam, FaUsers } from "react-icons/fa";
+import { FaAmazon, FaClock, FaSteam, FaUsers } from "react-icons/fa";
 import { DeckCompatBadge } from "./DeckCompatIcon";
 import { DEFAULT_VIEW } from "./types";
 import type { CardView, HltbDisplayMode, WishlistGame } from "./types";
@@ -201,6 +202,17 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
           {remaining && deal.expiry !== null && <span className="dwb-expiry" style={{
             color: deal.expiry - now <= 86400 ? "#ffcc83" : "#e1effb",
           }}>{remaining}</span>}
+          {(!!game.ownedOn?.length || !!game.otherEditions?.length) &&
+            <span className="dwb-ownership" data-edition={!game.ownedOn?.length} title={[
+              game.ownedOn?.length && "Owned on " + game.ownedOn.join(", "),
+              game.otherEditions?.length && "Other edition on " + game.otherEditions.join(", "),
+            ].filter(Boolean).join(" · ")}>
+              {game.ownedOn?.length ? "Owned" : "Other edition"}
+              {(game.ownedOn?.length ? game.ownedOn : game.otherEditions ?? []).map(store => {
+                const Icon = store === "Epic" ? SiEpicgames : store === "GOG" ? SiGogdotcom : FaAmazon;
+                return <Icon key={store} aria-label={store} />;
+              })}
+            </span>}
           <DeckCompatBadge category={game.deckCategory}
             controllerSupport={fields.includes("controller") ? game.controllerSupport : undefined} />
         </div>
@@ -251,6 +263,12 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
 export const CARD_CSS = `
   .dwb-card .dwb-card-cover { position:relative; aspect-ratio:460/215; background:#101720; }
   .dwb-card-cover img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; display:block; }
+  .dwb-ownership { position:absolute; bottom:7px; left:6px; display:flex; align-items:center; gap:.35em;
+    color:#d2edff; font-size:12px; font-weight:600; background:#081725ed; padding:4px 6px; border-radius:4px; }
+  .dwb-ownership[data-edition=true] { color:#ffda94; }
+  .dwb-list .dwb-ownership[data-edition=true]::before { content:"≈"; font-size:13px; }
+  .dwb-ownership svg { width:15px; height:15px; }
+  .dwb-list .dwb-ownership { font-size:0; gap:3px; padding:3px; }
   .dwb-expiry { position:absolute; top:6px; left:6px; padding:3px 7px; font-size:12px;
     font-weight:700; background:rgba(10,17,24,.92); border-radius:4px; }
   .dwb-card .dwb-title { padding:10px 12px 0; min-width:0; flex:1; }

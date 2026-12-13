@@ -1,3 +1,4 @@
+import { indexHeroic, readHeroic } from "./heroic";
 import { readDocument, writeDocument } from "./userData";
 import { call, toaster } from "@decky/api";
 import { detectCountryCode, detectCurrentSteamId } from "./steamClient";
@@ -64,7 +65,15 @@ export function checkAlerts(account: string, id?: number | number[]) {
   const task = pending.then(async () => {
     if (!account || !current()) return;
     const requested = id == null ? null : new Set(Array.isArray(id) ? id : [id]);
-    const active = (await loadAlerts(account)).filter(a => !a.paused && (!requested || requested.has(a.appId)));
+    let active = (await loadAlerts(account)).filter(a => !a.paused && (!requested || requested.has(a.appId)));
+    if (active.length && /^\d{17}$/.test(account)) {
+      // The backend only reads caches for the opted-in account with muting enabled.
+      const libraries = await readHeroic(account, true).catch(() => null);
+      if (libraries) {
+        const index = indexHeroic(libraries);
+        active = active.filter(alert => !index.owns(alert.name));
+      }
+    }
     const rules = new Map(active.map(a => [a.appId, a]));
     if (!active.length) return;
     const country = await detectCountryCode();

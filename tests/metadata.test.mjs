@@ -101,6 +101,7 @@ async function mount(t, { tab = "wishlist", ready = false, length = "any", stale
   modules["@decky/ui"] = new Proxy({ GamepadButton: { BUMPER_LEFT: 5, BUMPER_RIGHT: 6, TRIGGER_LEFT: 7, TRIGGER_RIGHT: 8 }, showModal: element => lastModal = element }, {
     get: (target, key) => target[key] ?? "div",
   });
+  modules["./heroic"] = load("heroic.ts", modules);
   modules["./ViewModal"] = load("ViewModal.tsx", modules);
   modules["./metadata"] = load("metadata.ts", modules);
   modules["./HotDealsTab"] = load("HotDealsTab.tsx", modules);
@@ -335,6 +336,8 @@ test("shared cards render the selected fields, preserve calendar dates and keep 
   };
   const render = (extra) => renderToStaticMarkup(React.createElement(GameCard, { ...props, ...extra }));
   const standard = render({});
+  assert.match(render({ game: { ...game, ownedOn: ["Epic", "GOG"] } }), /Owned on Epic, GOG/);
+  assert.match(render({ game: { ...game, otherEditions: ["Epic"] } }), /Other edition on Epic/);
   assert.match(standard, /Fanatical/);
   assert.match(standard, /50%/);
   assert.doesNotMatch(standard, /70%|MC 81/);
@@ -1772,4 +1775,62 @@ test("Status buttons show Valve and ProtonDB ratings and still open checks and r
   await act(async () => buttons()[0].props.onClick());
   assert.equal(buttons()[0].props["aria-expanded"], false);
   assert.equal(React.Children.toArray(buttons()[0].props.children).at(-1), "Verified");
+});
+
+test("Heroic distinguishes editions, sequels and multiple stores in both filters", () => {
+  const { indexHeroic } = load("heroic.ts", { react: React, "./discovery": discovery });
+  const index = indexHeroic({ Epic: { titles: ["Control™", "Hades"] },
+    GOG: { titles: ["Control", "Hades: Deluxe Edition"] }, Amazon: { titles: ["Control Ultimate Edition"] } });
+  const games = ["Control", "Hades II", "Hades Ultimate Edition"].map((name, i) =>
+    index.annotate({ appId: i + 1, name, priceCents: 1000, discountPct: 0, developers: [] }));
+  assert.deepEqual(games[0].ownedOn, ["Epic", "GOG"]);
+  assert.deepEqual(games[0].otherEditions, ["Amazon"]);
+  assert.equal(games[1].otherEditions, undefined);
+  assert.deepEqual(games[2].otherEditions, ["Epic", "GOG"]);
+  assert.equal(index.owns(games[2].name), false);
+  const filters = { ...defaults.filters, externalFilter: "only" };
+  assert.deepEqual(utils.filterHotDeals(games, filters, 100), [games[0]]);
+  assert.deepEqual(utils.filterAndSortWishlist(games, filters, "priority", 100), [games[0]]);
+  assert.deepEqual(utils.filterHotDeals(games, { ...filters, externalFilter: "hide" }, 100), games.slice(1));
+  assert.equal(utils.clearSingleFilter(filters, "externalFilter").externalFilter, "all");
+});
+
+test("Heroic recommendation exclusion leaves other feeds and edition matches available", async t => {
+  const view = await mount(t, { ready: true, tab: "discover", count: 2 });
+  const tags = ["Automation", "Base Building", "Resource Management"];
+  const detailsRef = { current: null };
+  const { indexHeroic } = load("heroic.ts", { react: React, "./discovery": discovery });
+  for (const g of view.games) g.tags = tags;
+  Object.assign(view.props, { sortMode: "for_you", detailsRef, wishlist: [{ appId: 99, name: "Factory", tags }],
+    heroic: indexHeroic({ Epic: { titles: ["Game 1", "Game 2 Deluxe Edition"] } }),
+    settings: { ...view.props.settings, heroicHideRecommendations: true } });
+  await view.render();
+  assert.deepEqual(detailsRef.current.games.map(g => g.appId), [2]);
+  view.props.sortMode = "hot";
+  await view.render();
+  assert.equal(detailsRef.current.games.length, 2);
+});
+
+test("Heroic mutes only matching alerts and preserves saved rules", async () => {
+  const account = "76561198000000001";
+  let data = ["Control", "Control Ultimate Edition"].map((name,i) => ({
+    appId:i+1, name, mode:"price", target:500, currency:"GB", steamOnly:true
+  }));
+  const calls = [];
+  const modules = { react:React, "./discovery":discovery, "./alerts":alerts, "./utils":utils,
+    "./userData": { readDocument: async () => ({ data, revision:1 }),
+      writeDocument: async (_,kind,rev,next) => { data = next; } },
+    "./steamClient": { detectCurrentSteamId:()=>account, detectCountryCode:async()=>"GB" },
+    "@decky/api": { toaster: { toast() {} }, call:async (method,ids,scope) => {
+      if (method === "get_heroic_library") {
+        assert.equal(ids,account); assert.equal(scope,true);
+        return { Epic:{ titles:["Control"] } };
+      }
+      calls.push(ids);
+      return { items:[] };
+    } } };
+  modules["./heroic"] = load("heroic.ts", modules);
+  await load("alertService.ts", modules).checkAlerts(account);
+  assert.deepEqual(calls, [[2]]);
+  assert.equal(data.length, 2);
 });

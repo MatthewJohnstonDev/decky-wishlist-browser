@@ -51,6 +51,7 @@ from py_modules.cache import (  # noqa: E402
     WISHLIST_MEM_TTL_SECONDS,
 )
 from py_modules.discover import discover
+from py_modules.heroic import read_libraries
 from py_modules.user_data import document
 from py_modules.game_profile import parse_deck, parse_media, parse_proton, parse_tags  # noqa: E402
 from py_modules.hltb import (  # noqa: E402
@@ -278,6 +279,14 @@ class Plugin:
         if revision is None:
             raise ValueError("Missing revision")
         return await asyncio.to_thread(document, self.settings_path.parent, account, kind, revision, data)
+
+    async def get_heroic_library(self, account: str, alerts: bool = False) -> Dict[str, Any]:
+        settings = await self.get_settings()
+        home = getattr(decky, "DECKY_USER_HOME", "")
+        if (not account or account != settings.get("heroicAccount") or not home
+                or (alerts and not settings.get("heroicMuteAlerts"))):
+            return {}
+        return await asyncio.to_thread(read_libraries, home)
 
     async def get_settings(self) -> Dict[str, Any]:
         with self._settings_lock:

@@ -1,3 +1,4 @@
+import { heroicChanged, stores, useHeroic } from "./heroic";
 import { PriceAlertsModal } from "./PriceAlertsModal";
 import { DEFAULT_SETTINGS } from "./types";
 import React, { useEffect, useState } from "react";
@@ -122,6 +123,12 @@ export const QamPanel: React.FC = () => {
   const [busy, setBusy] = useState(false);
 
   const detectedSteamId = detectCurrentSteamId();
+  const [heroicRefresh, setHeroicRefresh] = useState(0);
+  const heroic = useHeroic(view === "settings" ? detectedSteamId : "", settings, heroicRefresh);
+  const refreshHeroic = () => {
+    setHeroicRefresh(n => n + 1);
+    window.dispatchEvent(new Event(heroicChanged));
+  };
 
   const refreshDiagnostics = async () => {
     try {
@@ -211,6 +218,7 @@ export const QamPanel: React.FC = () => {
       );
       uiStateCache.settings = saved;
       setSettings(saved);
+      if (Object.keys(partial).some(key => key.startsWith("heroic"))) window.dispatchEvent(new Event(heroicChanged));
       refreshDiagnostics();
     } catch (err) {
       toaster.toast({
@@ -490,6 +498,8 @@ export const QamPanel: React.FC = () => {
     try {
       const reset = await call<[], WishlistSettings>("reset_settings");
       setSettings(reset);
+      uiStateCache.settings = reset;
+      window.dispatchEvent(new Event(heroicChanged));
       uiStateCache.sortMode = reset.defaultSort;
       uiStateCache.sortCustomized = false;
       setItadDraft(reset.itadApiKey || "");
@@ -777,6 +787,45 @@ export const QamPanel: React.FC = () => {
               Save SteamID Override
             </ButtonItem>
           </PanelSectionRow>
+        </PanelSection>
+
+        <PanelSection title="Connected Libraries">
+          <PanelSectionRow>
+            <ToggleField label="Read Heroic libraries" checked={heroic.enabled}
+              disabled={!detectedSteamId}
+              description="Use this device’s Epic, GOG and Amazon game lists for the current Steam account. Only one Steam account can be linked at a time."
+              onChange={enabled => updateSettings({ heroicAccount: enabled ? detectedSteamId : "",
+                heroicHideRecommendations: false, heroicMuteAlerts: false })} />
+          </PanelSectionRow>
+          {heroic.enabled && <>
+            <PanelSectionRow>
+              <div style={{ fontSize: 13, width: "100%", lineHeight: 1.5 }}>
+                {stores.map(store => {
+                  const library = heroic.libraries?.[store];
+                  return <div key={store}><b>{store}</b> · {heroic.failed ? "Could not read library" :
+                    !heroic.libraries ? "Checking…" : library?.status === "ready" ?
+                      library.titles.length + " titles · " + new Date((library.updated ?? 0) * 1000).toLocaleString() :
+                      library?.status === "error" ? "Unreadable cache" : "No local library"}</div>;
+                })}
+              </div>
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <ButtonItem layout="below" onClick={refreshHeroic}
+                description="Refresh your games in Heroic first. Dates show when Heroic wrote each local list.">
+                Rescan libraries
+              </ButtonItem>
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <ToggleField label="Hide owned games in For You" checked={!!settings.heroicHideRecommendations}
+                description="Also applies to similar games. Other editions stay visible."
+                onChange={heroicHideRecommendations => updateSettings({ heroicHideRecommendations })} />
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <ToggleField label="Mute alerts for owned games" checked={!!settings.heroicMuteAlerts}
+                description="Skip checks for matching titles without deleting your alerts."
+                onChange={heroicMuteAlerts => updateSettings({ heroicMuteAlerts })} />
+            </PanelSectionRow>
+          </>}
         </PanelSection>
 
         {/* Section: Maintenance */}
