@@ -1,5 +1,5 @@
 import { SiEpicgames, SiGogdotcom } from "react-icons/si";
-import { PriceAlertsModal } from "./PriceAlertsModal";
+import { openWaitlistGame } from "./Waitlist";
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { DialogBody, DialogButton, DialogHeader, Focusable, ModalRoot, showModal } from "@decky/ui";
 import { FaAmazon, FaClock, FaSteam, FaUsers } from "react-icons/fa";
@@ -207,7 +207,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
       const actions: ActionMenuProps["actions"] = [];
       if (onAdd) actions.push(["Add to Wishlist", () => onAdd(game)]);
       actions.push(["Deals & Details", handleActivate], ["Open Steam Store", () => onOpenStore(game)]);
-      actions.push(["Price alert…", () => showModal(<PriceAlertsModal game={game} />)]);
+      if (onAdd || !discover && onRemoveOrIgnore) actions.push(["ITAD Waitlist…", () => openWaitlistGame(game, onAdd)]);
       if (onRate && game.tags?.length) {
         const choices: ActionMenuProps["actions"] = [];
         if (rating !== 1) choices.push(["More like this", () => onRate(game, 1)]);

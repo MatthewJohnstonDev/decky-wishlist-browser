@@ -48,7 +48,6 @@ export interface CardView {
 export interface WishlistSettings {
   heroicAccount?: string;
   heroicHideRecommendations?: boolean;
-  heroicMuteAlerts?: boolean;
   cardView?: CardView;
   itadApiKey: string;
   country: string;
@@ -69,7 +68,7 @@ export const DEFAULT_SETTINGS: WishlistSettings = {
   hltbDisplay: "main",
   autoFetchHltb: true,
   cardsPerRow: 3,
-  heroicAccount: "", heroicHideRecommendations: false, heroicMuteAlerts: false,
+  heroicAccount: "", heroicHideRecommendations: false,
   cardView: DEFAULT_VIEW,
   defaultSort: "discount",
   itadShops: [],
@@ -111,6 +110,7 @@ export interface ItadOverview {
   itadId: string | null;
   itadUrl: string | null;
   bundledCount: number;
+  bundles?: number[];
   current: ItadPriceSummary | null;
   lowest: ItadPriceSummary | null;
 }
@@ -142,6 +142,10 @@ export interface WishlistGame {
   releaseDate: number | null;
   isComingSoon: boolean;
   isEarlyAccess: boolean;
+  isDlc?: boolean;
+  hasDemo?: boolean;
+  categories?: number[];
+  steamOptions?: { id: number; bundle: boolean; set: boolean; name: string; price?: string }[];
   releaseText: string | null;
   reviewPercent: number | null;
   reviewCount: number;
@@ -177,6 +181,17 @@ export interface WishlistResponse {
 }
 
 export interface WishlistFilters {
+  releaseScope?: "released" | "all" | "upcoming";
+  includeTags?: string[];
+  excludeTags?: string[];
+  matchAll?: boolean;
+  features?: number[];
+  noEarlyAccess?: boolean;
+  noDlc?: boolean;
+  hasDemo?: boolean;
+  freeOnly?: boolean;
+  minPrice?: number;
+  minDiscount?: number;
   onSaleOnly: boolean;
   endingSoon?: boolean;
   historicalLowOnly: boolean;
@@ -266,12 +281,12 @@ export interface IgnoredAppEntry {
   ignoredAt: number;
 }
 
-export type BrowserTab = "wishlist" | "hot_deals" | "calendar";
+export type BrowserTab = "wishlist" | "hot_deals" | "calendar" | "changes";
 
 export type CalendarSubTab = "upcoming" | "recent";
 
 export type DiscoverOrder = "default" | "price_asc" | "price_desc" | "discount" | "reviews" | "release_date" | "metacritic" | "hltb_asc";
-export type HotDealsSortMode = "trending" | "for_you" | "hot" | "popular" | "waitlisted" | "ending_soon";
+export type HotDealsSortMode = "trending" | "for_you" | "hot" | "popular" | "waitlisted" | "ending_soon" | "bundles";
 
 export interface HotDealsResponse {
   status: "ok" | "no_itad_key" | "error";

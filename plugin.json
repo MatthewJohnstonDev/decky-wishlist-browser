@@ -5,7 +5,7 @@
   "api_version": 1,
   "publish": {
     "tags": ["wishlist", "deals", "hltb", "isthereanydeal", "store", "ui"],
-    "description": "Controller-friendly Steam Wishlist browser with filters, sorting, HowLongToBeat times, and IsThereAnyDeal historical lows & multi-store price comparisons.",
+    "description": "Browse your wishlist, track changes, search Steam, compare deals and bundles, and manage your IsThereAnyDeal Waitlist in Gaming Mode.",
     "image": ""
   }
 }

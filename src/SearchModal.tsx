@@ -13,12 +13,13 @@ import {
 interface SearchModalProps {
   initialQuery: string;
   title?: string;
+  store?: (query: string) => void;
   onApply: (query: string) => void;
   closeModal?: () => void;
 }
 
 export const SearchModal: React.FC<SearchModalProps> = ({
-  initialQuery,
+  initialQuery, store,
   title = "Search Wishlist",
   onApply,
   closeModal,
@@ -47,6 +48,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
           bShowClearAction
           onChange={(e) => setValue(e.target.value)}
         />
+        {store && <DialogButton onClick={() => { closeModal?.(); store(value.trim()); }}>Search Steam Store</DialogButton>}
       </DialogBody>
       <DialogFooter>
         <Focusable

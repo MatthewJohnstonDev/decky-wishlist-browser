@@ -7,8 +7,8 @@ export type Libraries = Record<string, { status: "ready" | "missing" | "error"; 
 export const stores = ["Epic", "GOG", "Amazon"];
 export const heroicChanged = "dwb-heroic-changed";
 
-export function readHeroic(account: string, alerts = false) {
-  return call<[string, boolean], Libraries>("get_heroic_library", account, alerts);
+export function readHeroic(account: string) {
+  return call<[string], Libraries>("get_heroic_library", account);
 }
 
 // Only the complete title can count as owned. The looser discovery key is informational.

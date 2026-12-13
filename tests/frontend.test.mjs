@@ -1,3 +1,4 @@
+import { emptyJournal, observe } from "../src/changes.ts";
 import { decodeSteamIgnoreListProtobuf, decodeSteamInterestStateProtobuf, encodeSteamAppIdProtobuf } from "../src/steamProtobuf.ts";
 import { smartPresets, toggleMembership, collectionGames, randomGame, removeItem, storageKey } from "../src/collections.ts";
 import { DAY, historyBoundary, historyStats, rangeStart, rateDeal } from "../src/priceHistory.ts";
@@ -1172,4 +1173,54 @@ test("regional Steam-only quotes resolve NZD currency consistently without false
     itad: null,
   });
   assert.equal(computeDealMetrics(explicit, 1800000000).currency, "CHF");
+});
+
+test("unseen changes survive repeat refreshes and include only observed differences", () => {
+  const now = 1800000000000;
+  const itad = { lowest: { priceCents: 999, currency: "USD" }, bundles: [] };
+  const initial = makeGame({ isComingSoon: true, deckCategory: 2, itad });
+  const run = (old, g, at = now, complete = true) => observe(old, [g], "US", "scope", complete, true, at);
+  const base = run(emptyJournal(), initial);
+  assert.deepEqual(base.events, []);
+  const sold = makeGame({ priceCents: 999, familyCopies: 1, itad: { ...itad, bundles: [1, 2] } });
+  const changes = run(base, sold, now + 10);
+  assert.deepEqual(changes.events.map(e => e.kind), ["Price drops", "Historical lows", "New bundles",
+    "Deck compatibility", "Steam Family", "Released"]);
+  assert.match(changes.events[0].description, /19\.99 → .*9\.99/);
+  assert.deepEqual(run(changes, sold, now + 20), changes);
+  assert.equal(run({ ...changes, seen: now + 10 }, sold, now + 20).events.filter(e => e.at > now + 10).length, 0);
+  assert.equal(run(changes, sold, now + 31 * DAY * 1000).events.length, 0);
+});
+
+test("journal avoids false price changes after failed lookups, currency or shop changes", () => {
+  const now = 1800000000000;
+  const base = observe(emptyJournal(), [makeGame()], "US", "a", true, true, now);
+  const next = (g, region = "US", prices = "a", complete = true) =>
+    observe(base, [makeGame({ priceCents: 49, ...g })], region, prices, complete, true, now + 1);
+  assert.equal(next({ currency: "EUR" }).events.length, 0);
+  assert.equal(next({}, "CA").events.length, 0);
+  assert.equal(next({}, "US", "b").events.length, 0);
+  assert.equal(next({}, "US", "a", false).previous[100].amount, 1999);
+  assert.equal(next({ name: "App 100", deckCategory: 1 }).events.length, 0);
+  assert.equal(next({ priceCents: 3999 }).events[0].kind, "Price increases");
+});
+
+test("advanced filters and counts agree for tags, player modes, release scope and custom prices", () => {
+  const game = makeGame({ categories: [2, 39], tags: ["RPG", "Co-op"], hasDemo: true,
+    priceCents: 999, discountPct: 50, originalPriceCents: 1998 });
+  const filters = { ...createResetFilters(), includeTags: ["RPG", "Strategy"], features: [39],
+    minDiscount: 45, minPrice: 9.99, maxPrice: 9.99, hasDemo: true };
+  const check = (f, n) => {
+    assert.equal(countMatchingWishlist([game], f), n);
+    assert.equal(filterAndSortWishlist([game], f, "discount").length, n);
+    assert.equal(countMatchingHotDeals([game], f), n);
+  };
+  check(filters, 1);
+  for (const opts of [{ matchAll: true }, { excludeTags: ["Co-op"] }, { features: [38] },
+    { minDiscount: 60 }, { minPrice: 10 }, { maxPrice: 9.98 }, { freeOnly: true }]) check({ ...filters, ...opts }, 0);
+  const upcoming = makeGame({ isComingSoon: true });
+  assert.equal(countMatchingWishlist([game, upcoming], { ...createResetFilters(), releaseScope: "all" }), 2);
+  assert.deepEqual(filterAndSortWishlist([game, upcoming], { ...createResetFilters(), releaseScope: "upcoming" }, "priority"), [upcoming]);
+  for (const { key } of getActiveFilterTags(filters, { mode: "wishlist" }))
+    assert.ok(!getActiveFilterTags(clearSingleFilter(filters, key), { mode: "wishlist" }).some(t => t.key === key));
 });

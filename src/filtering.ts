@@ -2,6 +2,12 @@ import type { DiscoverOrder, LengthFilter, ReleaseDateFilter, SortMode, Wishlist
 import { bestBuyScore, computeDealMetrics } from "./dealMetrics.ts";
 import { formatShortPriceLimit } from "./formatting.ts";
 
+export const FEATURES: Record<number, string> = {
+  2: "Single-player", 1: "Multiplayer", 9: "Co-op", 38: "Online co-op", 39: "Local co-op",
+  24: "Shared / split screen", 37: "Local PvP", 36: "Online PvP", 44: "Remote Play Together",
+  22: "Achievements", 23: "Steam Cloud", 30: "Workshop",
+};
+
 const searchHaystackCache = new WeakMap<WishlistGame, string>();
 
 function getSearchHaystack(game: WishlistGame): string {
@@ -94,6 +100,18 @@ function matchesCommonFilters(
   if ((filters.deckVerifiedOnly || filters.deckPlayableOnly) &&
       !(filters.deckVerifiedOnly && game.deckCategory === 3) &&
       !(filters.deckPlayableOnly && game.deckCategory === 2)) return false;
+  if (filters.noEarlyAccess && game.isEarlyAccess || filters.noDlc && game.isDlc ||
+      filters.hasDemo && !game.hasDemo || filters.freeOnly && !game.isFree) return false;
+  if (filters.features?.some(id => !game.categories?.includes(id))) return false;
+  if (filters.excludeTags?.some(tag => game.tags?.includes(tag))) return false;
+  if (filters.includeTags?.length && !(filters.matchAll
+    ? filters.includeTags.every(tag => game.tags?.includes(tag))
+    : filters.includeTags.some(tag => game.tags?.includes(tag)))) return false;
+  if (filters.minPrice || filters.minDiscount) {
+    const deal = computeDealMetrics(game, nowEpochSec);
+    if (deal.bestPriceCents == null || deal.bestPriceCents < Math.round((filters.minPrice || 0) * 100) ||
+        deal.bestDiscountPct < (filters.minDiscount || 0)) return false;
+  }
   if (filters.fullControllerOnly && game.controllerSupport !== "full") return false;
   const count = filters.reviewCountFilter;
   if (count && count !== "any") {
@@ -185,18 +203,22 @@ export function sortEndingSoon(games: WishlistGame[], now: number) {
   );
 }
 
+function inReleaseScope(game: WishlistGame, filters: WishlistFilters, now: number) {
+  return filters.releaseScope === "all" || (filters.releaseScope === "upcoming") === isUnreleasedGame(game, now);
+}
+
 export function countMatchingWishlist(
   games: WishlistGame[],
   filters: WishlistFilters,
   nowEpochSec = Date.now() / 1000
 ): number {
   const query = filters.searchQuery.trim().toLowerCase();
-  const maxCents = filters.maxPrice > 0 ? filters.maxPrice * 100 : 0;
+  const maxCents = filters.maxPrice > 0 ? Math.round(filters.maxPrice * 100) : 0;
   let count = 0;
   for (let i = 0; i < games.length; i += 1) {
     const game = games[i];
     if (
-      !isUnreleasedGame(game, nowEpochSec) &&
+      inReleaseScope(game, filters, nowEpochSec) &&
       matchesCommonFilters(game, filters, query, maxCents, nowEpochSec, true)
     ) {
       count += 1;
@@ -211,7 +233,7 @@ export function countMatchingHotDeals(
   nowEpochSec = Date.now() / 1000
 ): number {
   const query = filters.searchQuery.trim().toLowerCase();
-  const maxCents = filters.maxPrice > 0 ? filters.maxPrice * 100 : 0;
+  const maxCents = filters.maxPrice > 0 ? Math.round(filters.maxPrice * 100) : 0;
   let count = 0;
   for (let i = 0; i < games.length; i += 1) {
     if (matchesCommonFilters(games[i], filters, query, maxCents, nowEpochSec, false)) {
@@ -228,13 +250,13 @@ export function filterAndSortWishlist(
   nowEpochSec = Date.now() / 1000
 ): WishlistGame[] {
   const query = filters.searchQuery.trim().toLowerCase();
-  const maxCents = filters.maxPrice > 0 ? filters.maxPrice * 100 : 0;
+  const maxCents = filters.maxPrice > 0 ? Math.round(filters.maxPrice * 100) : 0;
 
   const sorted: WishlistGame[] = [];
   for (let i = 0; i < games.length; i += 1) {
     const game = games[i];
     if (
-      !isUnreleasedGame(game, nowEpochSec) &&
+      inReleaseScope(game, filters, nowEpochSec) &&
       matchesCommonFilters(game, filters, query, maxCents, nowEpochSec, true)
     ) {
       sorted.push(game);
@@ -335,7 +357,7 @@ export function filterHotDeals(
   nowEpochSec = Date.now() / 1000
 ): WishlistGame[] {
   const query = filters.searchQuery.trim().toLowerCase();
-  const maxCents = filters.maxPrice > 0 ? filters.maxPrice * 100 : 0;
+  const maxCents = filters.maxPrice > 0 ? Math.round(filters.maxPrice * 100) : 0;
 
   const out: WishlistGame[] = [];
   for (let i = 0; i < games.length; i += 1) {
@@ -354,6 +376,8 @@ export type ActiveFilterKey =
   | "deckVerifiedOnly"
   | "deckPlayableOnly"
   | "nearLowOnly"
+  | "releaseScope" | "includeTags" | "excludeTags" | "features" | "minPrice" | "minDiscount"
+  | "noEarlyAccess" | "noDlc" | "hasDemo" | "freeOnly"
   | "fullControllerOnly"
   | "reviewCountFilter"
   | "collectionId"
@@ -413,6 +437,17 @@ export function getActiveFilterTags(
   }
   if (filters.deckPlayableOnly) tags.push({ key: "deckPlayableOnly", label: "Deck Playable" });
   if (filters.nearLowOnly) tags.push({ key: "nearLowOnly", label: "Near Low" });
+  if (filters.releaseScope && filters.releaseScope !== "released")
+    tags.push({ key: "releaseScope", label: filters.releaseScope === "upcoming" ? "Upcoming only" : "Include upcoming" });
+  if (filters.includeTags?.length) tags.push({ key: "includeTags", label: filters.includeTags.join(filters.matchAll ? " + " : " / ") });
+  if (filters.excludeTags?.length) tags.push({ key: "excludeTags", label: "Exclude " + filters.excludeTags.join(", ") });
+  if (filters.features?.length) tags.push({ key: "features", label: filters.features.map(i => FEATURES[i]).join(" + ") });
+  if (filters.minPrice) tags.push({ key: "minPrice", label: "Min price " + filters.minPrice });
+  if (filters.minDiscount) tags.push({ key: "minDiscount", label: filters.minDiscount + "%+ off" });
+  if (filters.noDlc) tags.push({ key: "noDlc", label: "No DLC" });
+  if (filters.noEarlyAccess) tags.push({ key: "noEarlyAccess", label: "No Early Access" });
+  if (filters.hasDemo) tags.push({ key: "hasDemo", label: "Demo" });
+  if (filters.freeOnly) tags.push({ key: "freeOnly", label: "Free to play" });
   if (filters.fullControllerOnly) tags.push({ key: "fullControllerOnly", label: "Full controller" });
   if (filters.reviewCountFilter && filters.reviewCountFilter !== "any") {
     tags.push({ key: "reviewCountFilter", label: REVIEW_COUNTS[filters.reviewCountFilter] + " reviews" });
@@ -463,6 +498,9 @@ export function clearSingleFilter(
   key: ActiveFilterKey
 ): WishlistFilters {
   switch (key) {
+    case "releaseScope": case "includeTags": case "excludeTags": case "features": case "minPrice": case "minDiscount":
+    case "noDlc": case "noEarlyAccess": case "hasDemo": case "freeOnly":
+      return { ...filters, [key]: undefined };
     case "onSaleOnly":
       return { ...filters, onSaleOnly: false };
     case "historicalLowOnly":

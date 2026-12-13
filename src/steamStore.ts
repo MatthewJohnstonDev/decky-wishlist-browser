@@ -230,6 +230,18 @@ function resolveDynamicStore(): any {
 }
 
 // App IDs can differ between editions. Read names locally without uploading a library.
+export function ownedSteamIds() {
+  const ids = new Set<number>();
+  syncStoreAccount();
+  try {
+    const store = resolveDynamicStore();
+    collectPositiveSteamAppIds(store?.m_setOwnedApps, ids);
+    collectPositiveSteamAppIds(store?.rgOwnedApps, ids);
+    collectPositiveSteamAppIds(store?.ReadData?.()?.setOwnedApps, ids);
+  } catch { /* The client may still be loading library data. */ }
+  return ids;
+}
+
 export function libraryTitles(includeFamily: boolean): string[] {
   const account = steamId64ToAccountId(syncStoreAccount());
   const names: string[] = [];

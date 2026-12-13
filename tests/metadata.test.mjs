@@ -2,7 +2,6 @@ import * as discovery from "../src/discovery.ts";
 import { horizontalTarget, verticalTarget, revealControl } from "../src/detailNavigation.ts";
 import { browserDownOrRight } from "../src/browserNavigation.ts";
 import * as types from "../src/types.ts";
-import * as alerts from "../src/alerts.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -128,6 +127,7 @@ async function mount(t, {
   const { GameDetailsPage } = modules["./GameDetailsPage"];
   modules["./BrowserToolbar"] = load("BrowserToolbar.tsx", modules);
   modules["./useWishlistData"] = load("useWishlistData.ts", modules);
+  modules["./ChangeLog"] = { ChangeLog: "div", useJournal: () => ({ unseen: 0 }) };
   const { WishlistPage } = load("WishlistPage.tsx", modules);
   const props = {
     settings, filters: cache.filters, sortMode: "hot", order, wishlistAppIds: [], country: "US",
@@ -173,7 +173,7 @@ async function mount(t, {
   };
 }
 
-test("Y opens Settings from the browser and bumper hints flank the three tabs", async (t) => {
+test("Y opens Settings from the browser and bumper hints flank the four tabs", async (t) => {
   const { page } = await mount(t, { ready: true });
   const children = (node) => React.Children.toArray(node.props.children).filter(React.isValidElement);
   const browser = children(page).find(node => node.props.onOptionsButton);
@@ -183,7 +183,7 @@ test("Y opens Settings from the browser and bumper hints flank the three tabs", 
   const bar = children(toolbar.type(toolbar.props)).find(node => node.props.className === "dwb-tab-bar");
   const tabs = children(children(bar)[0]);
   assert.deepEqual(tabs.map(node => node.props.onActivate ? "tab" : node.props.children),
-    ["LB", "tab", "tab", "tab", "RB"]);
+    ["LB", "tab", "tab", "tab", "tab", "RB"]);
 });
 
 for (const first of ["hltb", "metacritic"]) {
@@ -424,7 +424,7 @@ test("shared cards render the selected fields, preserve calendar dates and keep 
   assert.equal(controls.onSecondaryActionDescription, undefined);
   assert.ok(React.isValidElement(controls.onMenuActionDescription));
   controls.onMenuButton();
-  assert.ok(modal.props.actions.some(([label]) => label.startsWith("Price alert")));
+  assert.ok(modal.props.actions.some(([label]) => label.startsWith("ITAD Waitlist")));
   modal.props.actions.find(([label]) => label === "Open Steam Store")[1]();
   assert.ok(modal.props.actions.some(([label]) => label.startsWith("Remove")));
   const reason = "Automation · Base Building · Like Factorio";
@@ -680,7 +680,7 @@ test("Details gallery, on-screen bumpers and independent trailer preferences", a
   assert.deepEqual(nodes(tree).filter(n => n.props.className?.startsWith("dwb-detail-tab "))
     .map(n => n.props.children), ["All Deals"]);
   assert.deepEqual(nodes(tree).filter(n => n.props.className?.split(" ").includes("dwb-detail-tab"))
-    .map(n => n.props.children), ["All Deals", "Price History"]);
+    .map(n => n.props.children), ["All Deals", "Price History", "Bundles"]);
   const selectTab = label => act(async () => nodes(tree).find(n => n.props.children === label && n.props.onActivate).props.onActivate());
   await selectTab("Price History");
   assert.equal(find("listing").tab, "Price History");
@@ -775,140 +775,6 @@ test("Details follows the supplied order, keeps the tab and returns the last gam
   assert.equal(returned, 2);
 });
 
-const watch = { appId: 42, name: "Game", mode: "price", target: 500, currency: "GBP", steamOnly: false };
-
-test("price alerts validate decimal prices and discounts, including free offers", () => {
-  assert.equal(alerts.parseTarget("price", " 4,99 "), 499);
-  assert.equal(alerts.parseTarget("price", "0"), 0);
-  for (const input of ["", "1.111", "-1", "1e3", "£10"]) assert.equal(alerts.parseTarget("price", input), null);
-  for (const input of ["0", "101", "50.5"]) assert.equal(alerts.parseTarget("discount", input), null);
-  assert.equal(alerts.parseTarget("discount", "75"), 75);
-  assert.throws(() => alerts.readAlerts('[{"appId":42}]'));
-});
-
-test("historical low and discount alerts reject expired, missing and cross-currency observations", () => {
-  const offer = { price: 500, currency: "GBP", expiry: 101, shop: "Steam", low: 500, discount: 65 };
-  const low = { ...watch, mode: "low" };
-  assert.equal(alerts.observe(low, offer, 100).notify, true);
-  assert.equal(alerts.observe({ ...watch, mode: "discount", target: 65 }, offer, 100).notify, true);
-  for (const patch of [{ price: null }, { expiry: 100 }, { low: null }, { currency: "USD" }, { price: 501 }]) {
-    assert.equal(alerts.observe(low, { ...offer, ...patch }, 100).notify, false);
-  }
-  assert.equal(alerts.observe({ ...watch, paused: true }, offer, 100).notify, false);
-  assert.equal(alerts.observe({ ...watch, matched: true }, { ...offer, incomplete: true, price: 700 }, 100).next.matched, true);
-});
-
-test("alert checks survive reloads, rearm after a sale, and isolate accounts and pending deletes", async t => {
-  const storage = new Map();
-  const previous = window.localStorage;
-  window.localStorage = { getItem: k => storage.get(k) ?? null, setItem: (k,v) => storage.set(k,v) };
-  t.after(() => { window.localStorage = previous; });
-  let account = "A", price = 500, delay;
-  const messages = [];
-  const modules = {
-    "./alerts": alerts, "./utils": utils,
-    "./steamClient": { detectCurrentSteamId: () => account, detectCountryCode: async () => "GB" },
-    "@decky/api": {
-      toaster: { toast: msg => messages.push(msg) },
-      call: async (method, ids, region, steamOnly) => {
-        assert.equal(method, "get_alert_prices");
-        assert.deepEqual(ids, [42]);
-        assert.equal(region, "GB");
-        assert.equal(steamOnly, false);
-        if (delay) await delay.promise;
-        return { items: [{ appId: 42, country: "GB", priceCents: price, discountPct: 50 }] };
-      },
-    },
-  };
-  const documents = new Map();
-  const prices = modules["@decky/api"].call;
-  modules["@decky/api"].call = async (method, owner, kind, revision, data) => {
-    if (method === "get_alert_prices") return prices(method, owner, kind, revision);
-    const key = owner + kind;
-    const doc = documents.get(key) ?? { revision: 0 };
-    if (method === "get_user_data") return structuredClone(doc);
-    assert.equal(method, "save_user_data");
-    assert.equal(doc.revision, revision);
-    documents.set(key, structuredClone({ revision: revision + 1, data }));
-    return { saved: true, revision: revision + 1 };
-  };
-  modules["./userData"] = load("userData.ts", modules);
-  const service = load("alertService.ts", modules);
-  storage.set("decky-wishlist-browser:alerts:v1:A", JSON.stringify([watch]));
-  assert.deepEqual(await service.loadAlerts(account), [watch]);
-  assert.equal(storage.size, 1);
-  storage.clear();
-  await service.checkAlerts(account);
-  assert.equal(messages.length, 1);
-  const restarted = load("alertService.ts", modules);
-  await restarted.checkAlerts(account);
-  assert.equal(messages.length, 1);
-  price = 800;
-  await restarted.checkAlerts(account);
-  price = 499;
-  await restarted.checkAlerts(account);
-  assert.equal(messages.length, 2);
-  account = "B";
-  assert.deepEqual(await restarted.loadAlerts(account), []);
-  await assert.rejects(restarted.loadAlerts("A"));
-  account = "A";
-  delay = Promise.withResolvers();
-  const pending = restarted.checkAlerts(account);
-  await new Promise(resolve => setImmediate(resolve));
-  await restarted.updateAlert(account, 42);
-  delay.resolve();
-  await pending;
-  storage.set("decky-wishlist-browser:alerts:v1:A", JSON.stringify([watch]));
-  assert.deepEqual(await restarted.loadAlerts(account), []);
-  const paused = { ...watch, paused: true };
-  await restarted.updateAlert(account, 42, paused);
-  const other = { ...watch, appId: 43 };
-  assert.deepEqual(await restarted.addAlerts(account, [watch, other, other]), [43]);
-  assert.deepEqual(await restarted.loadAlerts(account), [other, paused]);
-});
-
-test("price alert editor saves a controller preset, pauses and confirms removal from Quick Access", async t => {
-  const view = await mount(t, { ready: true, count: 1 });
-  const game = { ...view.games[0], country: "GB", priceCents: 2000 };
-  let tree, data = [], refresh;
-  const { PriceAlertsModal } = load("PriceAlertsModal.tsx", {
-    react: React, "./alerts": alerts, "./utils": utils,
-    "./steamClient": { detectCurrentSteamId: () => "A" },
-    "@decky/api": { toaster: { toast() {} } },
-    "./alertService": {
-      loadAlerts: () => data,
-      subscribeAlerts(fn) { refresh = fn; return () => {}; },
-      updateAlert(account, id, next) { data = next ? [next] : []; refresh(); },
-      checkAlerts: async () => {},
-    },
-  });
-  function Panel({ game }) {
-    tree = PriceAlertsModal({ game });
-    return null;
-  }
-  const nodes = n => React.isValidElement(n) ? [n, ...React.Children.toArray(n.props.children).flatMap(nodes)] : [];
-  const label = n => React.isValidElement(n) ? React.Children.toArray(n.props.children).map(label).join("") : String(n);
-  const click = prefix => act(async () => {
-    const button = nodes(tree).find(n => n.props.onClick && label(n).startsWith(prefix));
-    assert.ok(button && !button.props.disabled, prefix);
-    button.props.onClick();
-  });
-  await view.render(React.createElement(Panel, { game }));
-  await click("25% lower");
-  await click("Best price across");
-  await click("Save alert");
-  assert.equal(data[0].target, 1500);
-  assert.equal(data[0].steamOnly, true);
-  await view.render(React.createElement(Panel, { key: "manager" }));
-  await click(game.name);
-  await click("Pause alert");
-  assert.equal(data[0].paused, true);
-  await click(game.name);
-  await click("Remove alert…");
-  assert.equal(data.length, 1);
-  await click("Remove alert");
-  assert.equal(data.length, 0);
-});
 
 test("Details takes over the browser and reveals a paginated game on return", async t => {
   const view = await mount(t, { ready: true, count: 40 });
@@ -1407,74 +1273,6 @@ test("Scrolling to prices pauses the video without resetting it or undoing manua
   assert.equal(disconnected, true);
 });
 
-test("batch review keeps paused alerts, allows picking individual games and checks only saved IDs", async t => {
-  const view = await mount(t, { ready: true, count: 43 });
-  const games = view.games.map(g => ({ ...g, country: "GB", priceCents: 1200 }));
-  const saved = [], checked = [];
-  let tree;
-  const { PriceAlertsModal } = load("PriceAlertsModal.tsx", {
-    react: React, "./alerts": alerts, "./utils": utils,
-    "./steamClient": { detectCurrentSteamId: () => "A" },
-    "@decky/api": { toaster: { toast() {} } },
-    "./alertService": {
-      loadAlerts: async () => [{ ...watch, appId: 1, paused: true }],
-      subscribeAlerts: () => () => {},
-      addAlerts: async (_, values) => { saved.push(...values); return values.map(a => a.appId); },
-      checkAlerts: async (_, ids) => checked.push(...ids),
-    },
-  });
-  function Editor() {
-    tree = PriceAlertsModal({ batch: games, scope: "wishlist matches" });
-    return null;
-  }
-  const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
-  const label = el => React.isValidElement(el) ? React.Children.toArray(el.props.children).map(label).join("") : String(el);
-  const click = prefix => act(async () => {
-    const button = nodes(tree).find(el => el.props.onClick && label(el).startsWith(prefix));
-    assert.ok(button && !button.props.disabled, prefix);
-    await button.props.onClick();
-  });
-  await view.render(React.createElement(Editor));
-  assert.match(label(tree), /43 wishlist matches · 42 new alerts/);
-  await click("75%");
-  await click("Best price across");
-  await click("Review alerts");
-  assert.equal(saved.length, 0);
-  await click("Clear selection");
-  await click("+ Game 2");
-  await click("Load more");
-  await click("+ Game 43");
-  await click("Confirm alerts");
-  assert.deepEqual(checked, [2, 43]);
-  assert.equal(saved.length, 2);
-  assert.ok(saved.every(a => a.target === 75 && a.mode === "discount" && a.steamOnly && a.currency === "GBP"));
-});
-
-test("large alert sets use bounded requests and retain observations after a partial failure", async () => {
-  let data = Array.from({ length: 105 }, (_, n) => ({ ...watch, appId: n + 1 }));
-  const batches = [], messages = [];
-  const service = load("alertService.ts", {
-    "./userData": {
-      readDocument: async () => ({ data, revision: 1 }),
-      writeDocument: async (_, kind, rev, next) => { data = next; },
-    },
-    "./steamClient": { detectCurrentSteamId: () => "A", detectCountryCode: async () => "GB" },
-    "./alerts": alerts, "./utils": utils,
-    "@decky/api": {
-      toaster: { toast: item => messages.push(item) },
-      call: async (_, ids) => {
-        batches.push(ids.length);
-        if (batches.length === 2) throw new Error("offline");
-        return { items: ids.map(appId => ({ appId, country: "GB", priceCents: 300, discountPct: 60 })) };
-      },
-    },
-  });
-  await assert.rejects(service.checkAlerts("A"), /Some price batches/);
-  assert.deepEqual(batches, [50, 50, 5]);
-  assert.equal(data.filter(a => a.matched).length, 55);
-  assert.equal(messages.length, 1);
-});
-
 test("organizer migration imports only the current account once, including preset links", async t => {
   const original = window.localStorage;
   t.after(() => { window.localStorage = original; });
@@ -1740,7 +1538,7 @@ test("Discover triggers wrap feeds, preserve order and position, and leave bumpe
   const bar = toolbar().type(toolbar().props);
   const strip = nodes(bar).find(n => n.props.className?.includes("dwb-feed-bar"));
   assert.deepEqual(nodes(strip).filter(n => n.props.onActivate).map(n => n.props.children),
-    ["For You", "Trending", "Popular", "Hottest Deals", "Most Wishlisted", "Ending Soon"]);
+    ["For You", "Trending", "Popular", "Hottest Deals", "Most Wishlisted", "Ending Soon", "Bundles"]);
   const cache = ui.uiStateCache;
   assert.equal(cache.hotDealsSort, "for_you");
   await act(async () => nodes(bar).find(n => n.props.rgOptions).props.onChange({ data: "price_desc" }));
@@ -1748,11 +1546,15 @@ test("Discover triggers wrap feeds, preserve order and position, and leave bumpe
   cache.hotDealsLastAppId = 50;
   cache.hotDealsDisplayLimit = 60;
   await press(7);
+  assert.equal(cache.hotDealsSort, "bundles");
+  await press(7);
   assert.equal(cache.hotDealsSort, "ending_soon");
   assert.equal(cache.hotDealsScrollTop, 0);
   assert.equal(cache.discoverOrder, "default");
   await press(7, true);
   assert.equal(cache.hotDealsSort, "ending_soon");
+  await press(8);
+  assert.equal(cache.hotDealsSort, "bundles");
   await press(8);
   assert.equal(cache.hotDealsLastAppId, 50);
   assert.equal(cache.hotDealsScrollTop, 780);
@@ -2001,30 +1803,6 @@ test("Heroic recommendation exclusion leaves other feeds and edition matches ava
   assert.equal(detailsRef.current.games.length, 2);
 });
 
-test("Heroic mutes only matching alerts and preserves saved rules", async () => {
-  const account = "76561198000000001";
-  let data = ["Control", "Control Ultimate Edition"].map((name,i) => ({
-    appId:i+1, name, mode:"price", target:500, currency:"GB", steamOnly:true
-  }));
-  const calls = [];
-  const modules = { react:React, "./discovery":discovery, "./alerts":alerts, "./utils":utils,
-    "./userData": { readDocument: async () => ({ data, revision:1 }),
-      writeDocument: async (_,kind,rev,next) => { data = next; } },
-    "./steamClient": { detectCurrentSteamId:()=>account, detectCountryCode:async()=>"GB" },
-    "@decky/api": { toaster: { toast() {} }, call:async (method,ids,scope) => {
-      if (method === "get_heroic_library") {
-        assert.equal(ids,account); assert.equal(scope,true);
-        return { Epic:{ titles:["Control"] } };
-      }
-      calls.push(ids);
-      return { items:[] };
-    } } };
-  modules["./heroic"] = load("heroic.ts", modules);
-  await load("alertService.ts", modules).checkAlerts(account);
-  assert.deepEqual(calls, [[2]]);
-  assert.equal(data.length, 2);
-});
-
 test("Media focus previews full screenshots and respects trailer autoplay and pause", async t => {
   const view = await mount(t, { ready: true, count: 1 });
   const { GameOverview } = load("GameOverview.tsx", { react: React, "./utils": utils });
@@ -2094,6 +1872,8 @@ test("Calendar triggers switch sections and collection tabs keep All available",
   assert.equal(selected, "abc");
   items[0].props.onActivate();
   assert.equal(selected, undefined);
+  await press(5);
+  assert.equal(toolbar().props.activeTab, "changes");
   await press(5);
   assert.equal(toolbar().props.activeTab, "calendar");
   assert.deepEqual(nodes(bar()).filter(n => n.props.className === "dwb-bumper").map(n => n.props.children), ["LT","RT"]);
@@ -3025,84 +2805,6 @@ test("clearSteamClientCaches invalidates in-flight Steam reads without aborting 
   assert.equal(addRes.synced, true);
 });
 
-test("legacy two-letter regional alerts migrate to ISO currencies on load, notify, and remain editable", async (t) => {
-  // 1. Legacy localStorage parser migrates recognized 2-letter codes and clears stale mismatch issue
-  const legacyAlert = {
-    appId: 42, name: "Kiwi Game", mode: "price", target: 2500, currency: "NZ",
-    steamOnly: true, issue: "Currency changed · edit from Game actions",
-  };
-  const parsed = alerts.readAlerts(JSON.stringify([legacyAlert, { ...legacyAlert, appId: 43, currency: "XX" }]));
-  assert.equal(parsed[0].currency, "NZD");
-  assert.equal(parsed[0].issue, undefined);
-  assert.equal(parsed[1].currency, "XX");
-
-  // 2. Existing SQLite alert with "NZ" matches NZD quotes, fires notifications, and persists "NZD"
-  const messages = [];
-  const documents = new Map([
-    ["Aalerts", { revision: 2, data: [structuredClone(legacyAlert)] }],
-  ]);
-  const modules = {
-    "./alerts": alerts, "./utils": utils,
-    "./steamClient": { detectCurrentSteamId: () => "A", detectCountryCode: async () => "NZ" },
-    "@decky/api": {
-      toaster: { toast: (msg) => messages.push(msg) },
-      call: async (method, owner, kind, revision, data) => {
-        if (method === "get_alert_prices") {
-          return { items: [{ appId: 42, country: "NZ", currency: "NZD", priceCents: 1999, discountPct: 50 }] };
-        }
-        const key = owner + kind;
-        const doc = documents.get(key) ?? { revision: 0 };
-        if (method === "get_user_data") return structuredClone(doc);
-        assert.equal(method, "save_user_data");
-        documents.set(key, structuredClone({ revision: revision + 1, data }));
-        return { saved: true, revision: revision + 1 };
-      },
-    },
-  };
-  modules["./userData"] = load("userData.ts", modules);
-  const service = load("alertService.ts", modules);
-  const loaded = await service.loadAlerts("A");
-  assert.equal(loaded[0].currency, "NZD");
-  assert.equal(loaded[0].issue, undefined);
-  await service.checkAlerts("A");
-  assert.equal(messages.length, 1);
-  assert.equal(documents.get("Aalerts").data[0].currency, "NZD");
-  assert.equal(documents.get("Aalerts").data[0].matched, true);
-  assert.equal(documents.get("Aalerts").data[0].issue, undefined);
-
-  // 3. PriceAlertsModal lets users edit and save a legacy "NZ" alert directly from the alerts list
-  const view = await mount(t, { ready: true, count: 1 });
-  let tree, savedData = [structuredClone(legacyAlert)], refresh;
-  const { PriceAlertsModal } = load("PriceAlertsModal.tsx", {
-    react: React, "./alerts": alerts, "./utils": utils,
-    "./steamClient": { detectCurrentSteamId: () => "A" },
-    "@decky/api": { toaster: { toast() {} } },
-    "./alertService": {
-      loadAlerts: () => savedData,
-      subscribeAlerts(fn) { refresh = fn; return () => {}; },
-      updateAlert(_account, _id, next) { savedData = next ? [next] : []; refresh(); },
-      checkAlerts: async () => {},
-    },
-  });
-  function Panel() {
-    tree = PriceAlertsModal({});
-    return null;
-  }
-  const nodes = (n) => React.isValidElement(n) ? [n, ...React.Children.toArray(n.props.children).flatMap(nodes)] : [];
-  const label = (n) => React.isValidElement(n) ? React.Children.toArray(n.props.children).map(label).join("") : String(n);
-  const click = (prefix) => act(async () => {
-    const button = nodes(tree).find((n) => n.props.onClick && label(n).startsWith(prefix));
-    assert.ok(button && !button.props.disabled, prefix);
-    button.props.onClick();
-  });
-  await view.render(React.createElement(Panel));
-  await click("Kiwi Game");
-  await click("Save alert");
-  assert.equal(savedData.length, 1);
-  assert.equal(savedData[0].currency, "NZD");
-  assert.equal(savedData[0].target, 2500);
-});
-
 test("Bumper tab switches and Calendar triggers keep focused toolbar controls visible instead of scrolling off-screen", async (t) => {
   const view = await mount(t, { ready: true });
   const cache = ui.uiStateCache;
@@ -3144,9 +2846,77 @@ test("Bumper tab switches and Calendar triggers keep focused toolbar controls vi
   assert.equal(cache.calendarSubTab, "recent");
   assert.equal(container.scrollTop, 0);
 
-  // Calendar -> Wishlist via RB keeps toolbar visible even with saved scrollTop
+  // Calendar -> Changes -> Wishlist via RB keeps toolbar visible even with saved scrollTop
   container.scrollTop = 450;
+  await press(6);
+  assert.equal(cache.activeTab, "changes");
+  assert.equal(container.scrollTop, 0);
   await press(6);
   assert.equal(cache.activeTab, "wishlist");
   assert.equal(container.scrollTop, 0);
+});
+
+async function renderV2(t, file, component, props, api, client = {}) {
+  const modules = { react: React, "./utils": utils, "@decky/api": { call: api },
+    "./steamClient": { detectCurrentSteamId: () => "76561198000000001", ownedSteamIds: () => new Set([2]), ...client } };
+  const render = load(file, modules)[component];
+  const root = createRoot({ nodeType: 1, tagName: "DIV", addEventListener() {}, ownerDocument: { addEventListener() {} } });
+  t.after(() => act(async () => root.unmount()));
+  let tree;
+  function Page() { tree = render(props); return null; }
+  await act(async () => root.render(React.createElement(Page)));
+  const nodes = e => React.isValidElement(e) ? [e, ...React.Children.toArray(e.props.children).flatMap(nodes)] : [];
+  const text = e => React.isValidElement(e) ? React.Children.toArray(e.props.children).map(text).join("") : String(e);
+  return { content: () => text(tree), click: async label => {
+    const item = nodes(tree).find(n => n.props.onClick && text(n).includes(label));
+    assert.ok(item, "Missing " + label + " in " + text(tree));
+    await act(async () => { await item.props.onClick(); });
+  } };
+}
+
+test("Waitlist reviews only unique unowned additions, with explicit confirmation in each direction", async t => {
+  const writes = [];
+  const api = async (method, account, action, values) => {
+    assert.equal(method, "waitlist");
+    if (action !== "list") { writes.push([action, values]); return { saved: true }; }
+    return { matches: { 1: "a", 5: "e" }, items: [
+      { id: "a", title: "Both", apps: [1] }, { id: "b", title: "Owned", apps: [2] },
+      { id: "c", title: "Only ITAD", apps: [3] }, { id: "d", title: "Ambiguous", apps: [4, 6] },
+    ] };
+  };
+  const ui = await renderV2(t, "Waitlist.tsx", "Waitlist", {
+    games: [{ appId: 1, name: "Both" }, { appId: 5, name: "Export" }]
+  }, api, { addAppToSteamWishlist: async i => { writes.push(["Steam", i]); return { synced: true }; } });
+  await ui.click("Add to Steam · 1");
+  assert.deepEqual(writes, []);
+  await ui.click("Confirm add to steam");
+  assert.deepEqual(writes, [["Steam", 3]]);
+  await ui.click("Add to ITAD · 1");
+  await ui.click("Confirm add to itad");
+  assert.deepEqual(writes[1], ["add", [5]]);
+});
+
+test("bundle view separates set pricing and identifies matches within a tier", async t => {
+  const game = { appId: 5, steamOptions: [{ bundle: true, set: false, id: 50, name: "Set", price: "£99" }] };
+  const ui = await renderV2(t, "Bundles.tsx", "Bundles", { game, country: "GB", configured: true, games: [] },
+    async () => [{ id: 1, title: "Bundle", page: { name: "Shop" }, url: "https://example.org/",
+      tiers: [{ games: [{ id: "x", title: "Target", selected: true, appIds: [5] }],
+        price: { amountInt: 1200, currency: "GBP" } }] }]);
+  assert.match(ui.content(), /Check your price on Steam/);
+  assert.doesNotMatch(ui.content(), /£99/);
+  assert.match(ui.content(), /£12.00/);
+  assert.match(ui.content(), /♥ Target/);
+});
+
+test("Steam search marks owned and wishlisted games and opens details for DLC on request", async t => {
+  let opened;
+  const ui = await renderV2(t, "StoreSearch.tsx", "StoreSearch", {
+    initial: "game", country: "GB", games: [{ appId: 1 }], open: g => { opened = g.appId; }
+  }, async () => [{ appId: 1, name: "Game" }, { appId: 2, name: "Owned game" }, { appId: 3, name: "Extra", isDlc: true }]);
+  assert.match(ui.content(), /Wishlisted/);
+  assert.match(ui.content(), /Owned/);
+  assert.doesNotMatch(ui.content(), /Extra/);
+  await ui.click("DLC · Off");
+  await ui.click("Extra");
+  assert.equal(opened, 3);
 });

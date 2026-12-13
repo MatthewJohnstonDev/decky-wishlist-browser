@@ -1,13 +1,12 @@
-import type { Quote } from "./alerts";
 import type { DealMetrics, GameDealsResponse, ItadPriceSummary, WishlistGame } from "./types";
 import { COUNTRY_TO_CURRENCY, formatPrice } from "./formatting.ts";
 
-const dealMetricsCache = new WeakMap<Quote, { from: number; until: number; value: DealMetrics }>();
+const dealMetricsCache = new WeakMap<WishlistGame, { from: number; until: number; value: DealMetrics }>();
 function isSteam(offer: ItadPriceSummary) {
   return offer.shopId === 61 || offer.shopName.trim().toLowerCase() === "steam";
 }
 
-function regionalCurrency(game: Pick<Quote, "country" | "currency">): string | undefined {
+function regionalCurrency(game: Pick<WishlistGame, "country" | "currency">): string | undefined {
   const explicit = game.currency?.trim().toUpperCase();
   if (explicit && explicit.length === 3) return explicit;
   return COUNTRY_TO_CURRENCY[(game.country || "").trim().toUpperCase()];
@@ -120,7 +119,7 @@ export function compareHistoricalLow(price: number | null | undefined, low: numb
   };
 }
 
-export function computeDealMetrics(game: Quote, now = Date.now() / 1000): DealMetrics {
+export function computeDealMetrics(game: WishlistGame, now = Date.now() / 1000): DealMetrics {
   const cached = dealMetricsCache.get(game);
   if (cached && now >= cached.from && now < cached.until) return cached.value;
 

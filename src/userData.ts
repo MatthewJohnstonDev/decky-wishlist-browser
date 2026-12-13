@@ -1,7 +1,7 @@
 import { call } from "@decky/api";
 import { detectCurrentSteamId } from "./steamClient";
 
-type Kind = "organizer" | "alerts";
+type Kind = "organizer" | "changes";
 export interface Document<T> { revision: number; data: T }
 
 function ensureCurrent(account: string) {

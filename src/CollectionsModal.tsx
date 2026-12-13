@@ -16,8 +16,6 @@ interface Props {
   games: WishlistGame[];
   sortLabels: { data: string; label: string }[];
   onSave: (data: Organizer) => Promise<void>;
-  batchGames?: WishlistGame[];
-  onBatch: (games: WishlistGame[]) => void;
   onApply: (selection: Selection) => void;
   closeModal?: () => void;
 }
@@ -28,7 +26,7 @@ const section = { color: "#b8c9d6", fontSize: 14, marginTop: 8 };
 const caption = { display: "block", fontSize: 12, lineHeight: 1.4, opacity: 0.85, whiteSpace: "normal" } as const;
 
 export function CollectionsModal({ initial, current, country, itad, game, games, sortLabels,
-  onSave, onApply, batchGames, onBatch, closeModal }: Props) {
+  onSave, onApply, closeModal }: Props) {
   const [data, setData] = useState(initial);
   const [edit, setEdit] = useState<{ kind: "group" | "preset"; item?: Named }>();
   const [name, setName] = useState("");
@@ -159,10 +157,6 @@ export function CollectionsModal({ initial, current, country, itad, game, games,
                 <DialogButton style={button} onClick={() => save({ ...data, hiddenRecommendations: [] })}>
                   Restore hidden recommendations ({data.hiddenRecommendations.length})
                 </DialogButton>}
-              {!!batchGames?.length && <DialogButton style={button} onClick={() => {
-                closeModal?.();
-                onBatch(batchGames);
-              }}>Batch price alerts… · {batchGames.length} {wishlist ? "wishlist matches" : "loaded Discover matches"}</DialogButton>}
               <Focusable flow-children="row" style={row}>
                 {wishlist && <DialogButton style={{ ...button, flex: 1 }} onClick={() => start("group")}><FaPlus /> New collection</DialogButton>}
                 {!game && <DialogButton style={{ ...button, flex: 1 }} onClick={() => start("preset")}><FaPlus /> Save current preset</DialogButton>}

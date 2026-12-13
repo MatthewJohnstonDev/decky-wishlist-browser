@@ -23,6 +23,8 @@ export const SORT_OPTIONS: { data: SortMode; label: string }[] = [
 ];
 
 interface Props {
+  unseen: number;
+  waitlist: () => void;
   activeTab: BrowserTab;
   setActiveTab: (tab: BrowserTab) => void;
   collections: { id: string; name: string }[];
@@ -56,7 +58,7 @@ interface Props {
 }
 
 export function BrowserToolbar({
-  activeTab, setActiveTab, collections, activeCollection, chooseCollection, calendarSubTab, setCalendarSubTab, releasedCount, recentCount, unreleasedCount,
+  unseen, waitlist, activeTab, setActiveTab, collections, activeCollection, chooseCollection, calendarSubTab, setCalendarSubTab, releasedCount, recentCount, unreleasedCount,
   filteredCount, scopedCount, hotDealsSummary, currentSearchQuery, currentModalFilterCount,
   currentHasAnyFilters, currentActiveTags, handleOpenSearch, handleOpenFilters, openCollections,
   pickRandom, handleRemoveFilterTag, reset, clearSearch, sortMode, setSortMode, order, setOrder, hotDealsSort, setHotDealsSort,
@@ -114,12 +116,16 @@ export function BrowserToolbar({
             onActivate={() => setActiveTab("calendar")}
             onClick={() => setActiveTab("calendar")}
           >
-            <FaCalendarAlt size={11} /> Release Calendar
+            <FaCalendarAlt size={11} /> Calendar
+          </Focusable>
+          <Focusable className={"dwb-chip" + (activeTab === "changes" ? " dwb-chip-active" : "")}
+            focusClassName="dwb-focused" onActivate={() => setActiveTab("changes")} onClick={() => setActiveTab("changes")}>
+            What’s Changed{unseen ? " (" + unseen + ")" : ""}
           </Focusable>
           <span className="dwb-bumper" aria-label="Next tab">RB</span>
         </div>
 
-        {(activeTab === "wishlist" || activeTab === "hot_deals") && (
+        {(activeTab === "wishlist" || activeTab === "hot_deals" && hotDealsSort !== "bundles") && (
           <div className="dwb-tab-group">
             <Focusable
               className={`dwb-chip ${currentSearchQuery ? "dwb-chip-active" : ""}`}
@@ -162,6 +168,8 @@ export function BrowserToolbar({
               <FaDice size={14} /> Random
             </Focusable>
 
+            {activeTab === "wishlist" && <Focusable className="dwb-chip" focusClassName="dwb-focused"
+              onActivate={waitlist} onClick={waitlist}>ITAD Waitlist</Focusable>}
             <div className="dwb-sort-dropdown">
               {activeTab === "hot_deals" ? (
                 <Dropdown
@@ -194,7 +202,7 @@ export function BrowserToolbar({
         )}
       </Focusable>
 
-      {subtabs.length > 1 && (
+      {activeTab !== "changes" && subtabs.length > 1 && (
         <Focusable className="dwb-subtab-bar dwb-feed-bar" flow-children="row"
           navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
           <span className="dwb-bumper" aria-label="Previous section">LT</span>
@@ -211,7 +219,7 @@ export function BrowserToolbar({
       )}
 
       {/* Slim Active Filters Strip (only visible when at least one filter or search is active) */}
-      {(activeTab === "wishlist" || activeTab === "hot_deals") && currentHasAnyFilters && (
+      {(activeTab === "wishlist" || activeTab === "hot_deals" && hotDealsSort !== "bundles") && currentHasAnyFilters && (
         <Focusable
           flow-children="row"
           navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}

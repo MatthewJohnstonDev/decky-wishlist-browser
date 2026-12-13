@@ -5,10 +5,12 @@ import {
   DialogButtonPrimary,
   DialogFooter,
   Focusable,
+  TextField,
   ModalRoot,
   NavEntryPositionPreferences,
 } from "@decky/ui";
 import { FaCalendarAlt, FaCheck, FaClock, FaFilter, FaTag, FaUndo, FaUsers } from "react-icons/fa";
+import { FEATURES } from "./filtering";
 import { createResetFilters } from "./uiStateCache";
 import { DeckCompatIcon } from "./DeckCompatIcon";
 import type {
@@ -26,6 +28,8 @@ import {
   REVIEW_COUNTS,
 } from "./utils";
 
+const genres = new Set(["Action", "Adventure", "Casual", "Indie", "Massively Multiplayer", "Racing", "RPG",
+  "Simulation", "Sports", "Strategy", "Puzzle", "Platformer", "Shooter", "Horror", "Survival", "Fighting"]);
 const PRICE_OPTIONS = [0, 5, 10, 15, 20, 30, 50];
 const MC_OPTIONS = [0, 70, 80, 85, 90];
 const REVIEW_OPTIONS = [0, 70, 80, 85, 90, 95];
@@ -215,6 +219,32 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
     draftIncludeFamily,
   ]);
 
+  const [inputs, values] = useState<Partial<Record<"minPrice" | "maxPrice" | "minDiscount", string>>>({});
+  const [expanded, expand] = useState(false);
+  const [tagQuery, searchTags] = useState("");
+  const [limit, setLimit] = useState(24);
+  const tags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const game of gamesForCount ?? []) for (const tag of new Set(game.tags))
+      counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  }, [gamesForCount]);
+  const matching = tags.filter(([t]) => !genres.has(t) && t.toLowerCase().includes(tagQuery.toLowerCase()));
+  const chip = (text: string, active: boolean, action: () => void, key = text) =>
+    <Focusable key={key} className={"dwb-filter-pill" + (active ? " dwb-filter-pill-active" : "")}
+      focusClassName="dwb-focused" onClick={action} onActivate={action}>{text}</Focusable>;
+  function tagChip([tag, n]: [string, number]) {
+    const inc = draft.includeTags?.includes(tag);
+    const exc = draft.excludeTags?.includes(tag);
+    return chip((inc ? "＋ " : exc ? "− " : "") + tag + " (" + n + ")", !!(inc || exc), () => {
+      const includeTags = (draft.includeTags ?? []).filter(x => x !== tag);
+      const excludeTags = (draft.excludeTags ?? []).filter(x => x !== tag);
+      if (inc) excludeTags.push(tag);
+      else if (!exc) includeTags.push(tag);
+      setDraft({ ...draft, includeTags, excludeTags });
+    }, tag);
+  }
+  const wrap = { display: "flex", gap: 6, flexWrap: "wrap" } as const;
   const handleReset = () => {
     setDraft((prev) => ({
       ...createResetFilters(),
@@ -222,6 +252,7 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
       collectionId: prev.collectionId,
     }));
     setDraftIncludeFamily(false);
+    values({});
   };
 
   const handleApply = () => {
@@ -237,7 +268,7 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
     mode === "hot_deals" && (showFamilyOption || draftIncludeFamily);
   const showHistoricalLowToggle =
     itadConfigured || draft.historicalLowOnly || draft.nearLowOnly;
-  const toggle = (key: "endingSoon" | "historicalLowOnly" | "nearLowOnly" | "deckVerifiedOnly" | "deckPlayableOnly" | "fullControllerOnly",
+  const toggle = (key: "freeOnly" | "noDlc" | "noEarlyAccess" | "hasDemo" | "endingSoon" | "historicalLowOnly" | "nearLowOnly" | "deckVerifiedOnly" | "deckPlayableOnly" | "fullControllerOnly",
                   label: string, icon?: React.ReactNode) => {
     const flip = () => setDraft(p => ({ ...p, [key]: !p[key] }));
     return (
@@ -315,6 +346,45 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
             navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
             style={{ display: "flex", flexDirection: "column", gap: "9px" }}
           >
+            <Focusable flow-children="row" style={wrap}>
+              {chip("Genres, tags & features " + (expanded ? "▴" : "▾"), expanded, () => expand(!expanded), "expand")}
+              {toggle("noDlc", "Hide DLC")}{toggle("noEarlyAccess", "Hide Early Access")}
+              {toggle("hasDemo", "Has demo")}{toggle("freeOnly", "Free to play")}
+            </Focusable>
+            {expanded && <>
+              <SectionLabel>Features · require all selected</SectionLabel>
+              <Focusable flow-children="row" style={wrap}>
+                {Object.entries(FEATURES).map(([k, label]) => {
+                  const values = draft.features ?? [];
+                  return chip(label, values.includes(+k), () => setDraft({ ...draft, features:
+                    values.includes(+k) ? values.filter(x => x !== +k) : [...values, +k] }));
+                })}
+              </Focusable>
+              <SectionLabel>Steam genres & tags · select to include (+), exclude (−), then clear</SectionLabel>
+              <Focusable flow-children="row" style={wrap}>
+                {chip(draft.matchAll ? "Match all" : "Match any", true, () => setDraft({ ...draft, matchAll: !draft.matchAll }), "matchAll")}
+                {tags.filter(([t]) => genres.has(t)).map(tagChip)}
+              </Focusable>
+              <TextField value={tagQuery} placeholder="Find a tag" onChange={e => { searchTags(e.target.value); setLimit(24); }} />
+              <Focusable flow-children="row" style={wrap}>
+                {matching.slice(0, limit).map(tagChip)}
+                {matching.length > limit && chip("More tags…", false, () => setLimit(limit + 24))}
+              </Focusable>
+            </>}
+            <Focusable flow-children="row" style={{ display: "flex", gap: 12 }}>
+              {(["minPrice","maxPrice","minDiscount"] as const).map((key, i) =>
+                <div key={key} style={{ flex: 1 }}>
+                  <TextField label={["Minimum price","Maximum price","Minimum % off"][i]}
+                    value={inputs[key] ?? String(draft[key] || "")} placeholder="Any" onChange={e => {
+                      const raw = e.target.value.replace(",", ".");
+                      if (!/^\d{0,7}(\.\d{0,2})?$/.test(raw) || key === "minDiscount" && Number(raw) > 100) return;
+                      const n = Number(raw) || 0;
+                      if (n > 1000000) return;
+                      values({ ...inputs, [key]: raw });
+                      setDraft({ ...draft, [key]: n });
+                    }} />
+                </div>)}
+            </Focusable>
             {/* Quick Toggles */}
             <div>
               <SectionLabel>Quick filters{showHistoricalLowToggle && " · Select either or both price ratings"}</SectionLabel>
@@ -379,8 +449,8 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
                       key={price}
                       className={`dwb-filter-pill ${selected ? "dwb-filter-pill-active" : ""}`}
                       focusClassName="dwb-focused"
-                      onActivate={() => setDraft((p) => ({ ...p, maxPrice: price }))}
-                      onClick={() => setDraft((p) => ({ ...p, maxPrice: price }))}
+                      onActivate={() => { values({ ...inputs, maxPrice: undefined }); setDraft(p => ({ ...p, maxPrice: price })); }}
+                      onClick={() => { values({ ...inputs, maxPrice: undefined }); setDraft(p => ({ ...p, maxPrice: price })); }}
                     >
                       {formatShortPriceLimit(price, country)}
                     </Focusable>
@@ -389,6 +459,11 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
               </Focusable>
             </div>
 
+            {mode === "wishlist" && <Focusable flow-children="row" style={wrap}>
+              {(["released", "all", "upcoming"] as const).map((scope, i) =>
+                chip(["Released", "All releases", "Upcoming only"][i], (draft.releaseScope ?? "released") === scope,
+                  () => setDraft({ ...draft, releaseScope: scope })))}
+            </Focusable>}
             {/* Release Date */}
             <div>
               <SectionLabel>

@@ -1,5 +1,6 @@
+import { Bundles } from "./Bundles";
 import { focusGamepadElement } from "./gamepadFocus";
-import { PriceAlertsModal } from "./PriceAlertsModal";
+import { openWaitlistGame } from "./Waitlist";
 import { useDetailArt } from "./detailArt";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { call, toaster } from "@decky/api";
@@ -18,7 +19,7 @@ import { countdown, detailOffers, formatCalendarDate, formatPrice,
 import { horizontalTarget, revealControl, verticalTarget } from "./detailNavigation";
 import { DETAIL_CSS } from "./detailStyles";
 
-const tabs = ["All Deals", "Price History"] as const;
+const tabs = ["All Deals", "Price History", "Bundles"] as const;
 const sorts = ["Cheapest first", "Biggest discount", "Ending soon"] as const;
 const CAPSULE_RATIO = 231 / 87;
 
@@ -87,6 +88,7 @@ function useDetailPreference(key: string) {
 }
 
 interface GameDetailsPageProps {
+  readOnly?: boolean;
   game: WishlistGame;
   games?: WishlistGame[];
   returnSection: string;
@@ -105,7 +107,7 @@ interface GameDetailsPageProps {
 }
 
 export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
-  game: initial, games, returnSection, returnTab, onReturn, onAdd, onIgnore, onCollections, onSimilar,
+  game: initial, readOnly, games, returnSection, returnTab, onReturn, onAdd, onIgnore, onCollections, onSimilar,
   country,
   familyName,
   onHltbLoaded,
@@ -232,7 +234,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     const list: [string, () => void][] = [];
     const leave = (run: () => void) => () => { onLeave(); run(); };
     if (onAdd) list.push(["Add to Wishlist", leave(() => onAdd(game))]);
-    list.push(["Price alert…", () => showModal(<PriceAlertsModal game={snapshot} />)]);
+    if (!readOnly) list.push(["ITAD Waitlist…", () => openWaitlistGame(game, onAdd ? leave(() => onAdd(game)) : undefined)]);
     list.push([autoplay ? "Turn off trailer autoplay" : "Turn on trailer autoplay", toggleAutoplay]);
     list.push([sound ? "Turn off trailer sound" : "Turn on trailer sound", toggleSound]);
     if (onSimilar) list.push(["Find similar games", leave(() => onSimilar(game))]);
@@ -407,7 +409,8 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
                 ))}
               </Focusable>
               <div className="dwb-price-panel">
-                <PriceInsights key={game.appId} {...prices} history={history} />
+                {tab === "Bundles" ? <Bundles key={appId} country={country} game={game} games={[]} configured={!!dealsResp?.itadConfigured} />
+                  : <PriceInsights key={game.appId} {...prices} history={history} />}
 
                 {tab === "All Deals" && <>
                   <div className="dwb-deal-sort">

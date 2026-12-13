@@ -9,13 +9,16 @@ from pathlib import Path
 def document(directory: Path, account: str, kind: str, revision=None, data=None):
     if not isinstance(account, str) or not re.fullmatch(r"[0-9]{17}", account):
         raise ValueError("Invalid Steam ID")
-    if kind not in ("organizer", "alerts"):
+    if kind not in ("organizer", "alerts", "changes"):
         raise ValueError("Unknown document")
     writing = revision is not None
     if writing:
         if type(revision) is not int or revision < 0:
             raise ValueError("Invalid revision")
-        if kind == "alerts":
+        if kind == "changes":
+            if not isinstance(data, dict) or not isinstance(data.get("previous"), dict) or not isinstance(data.get("events"), list):
+                raise ValueError("Invalid change history")
+        elif kind == "alerts":
             if not isinstance(data, list) or any(not isinstance(a, dict) or
                     type(a.get("appId")) is not int or a["appId"] <= 0 for a in data):
                 raise ValueError("Invalid alerts")

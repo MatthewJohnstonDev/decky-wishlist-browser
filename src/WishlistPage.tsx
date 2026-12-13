@@ -1,3 +1,8 @@
+import { StoreSearch } from "./StoreSearch";
+import { addAppToSteamWishlist, ownedSteamIds } from "./steamClient";
+import { ChangeLog, useJournal } from "./ChangeLog";
+import { Bundles } from "./Bundles";
+import { Waitlist, autoPush } from "./Waitlist";
 import { heroicChanged, useHeroic } from "./heroic";
 import { titleKey, updateFeedback } from "./discovery";
 import { useWishlistData } from "./useWishlistData";
@@ -22,7 +27,6 @@ import {
   FaSlidersH,
 } from "react-icons/fa";
 import { readDocument, writeDocument } from "./userData";
-import { PriceAlertsModal } from "./PriceAlertsModal";
 import { CollectionsModal } from "./CollectionsModal";
 import { collectionGames, randomGame, readOrganizer, storageKey, type Organizer, type Selection } from "./collections";
 import { FiltersModal } from "./FiltersModal";
@@ -185,7 +189,7 @@ const PAGE_CSS = `
     display: flex;
     justify-content: space-between;
     align-items: center;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     gap: 8px;
   }
   .dwb-tab-group {
@@ -320,6 +324,7 @@ export const WishlistPage: React.FC = () => {
     void readDocument(account, "organizer", () => readOrganizer(storageKey(account), true)).then(doc => {
       if (!active) return;
       revision.current = doc.revision;
+      void call<[string, string], unknown>("backups", account, "weekly").catch(() => {});
       setOrganizer(doc.data);
       setFilters(prev => prev.collectionId && !doc.data.groups.some(g => g.id === prev.collectionId)
         ? clearSingleFilter(prev, "collectionId") : prev);
@@ -343,6 +348,12 @@ export const WishlistPage: React.FC = () => {
     setHotDealsSort(next);
     restoreFeed.current = uiStateCache.hotDealsLastAppId != null;
   }, []);
+  const pickedDefault = useRef(false);
+  useEffect(() => {
+    if (!metadataReady || pickedDefault.current) return;
+    pickedDefault.current = true;
+    if (!settings.itadApiKey && hotDealsSort === "for_you" && !similar) chooseFeed("trending");
+  }, [metadataReady, settings.itadApiKey, hotDealsSort, similar, chooseFeed]);
   const chart = hotDealsSort === "popular" || hotDealsSort === "trending";
   const [sharedFilters, setHotDealsFilters] = useState<WishlistFilters>(() => ({
     ...uiStateCache.hotDealsFilters,
@@ -491,7 +502,7 @@ export const WishlistPage: React.FC = () => {
     }
     if (loading || !shouldRestoreScrollRef.current) return;
     shouldRestoreScrollRef.current = false;
-    const savedTop =
+    const savedTop = activeTab === "changes" ? 0 :
       activeTab === "calendar"
         ? calendarSubTab === "recent"
           ? uiStateCache.recentScrollTop
@@ -539,6 +550,9 @@ export const WishlistPage: React.FC = () => {
     return copies === (annotated.familyCopies ?? 0) ? annotated : { ...annotated, familyCopies: copies };
   }), [games, familyLibrary.copiesByAppId, heroic.index]);
 
+  const journal = useJournal(readOnly ? "" : account, metadataReady && !loading && !refreshing,
+    gamesWithFamily, country, JSON.stringify([itadConfigured, settings.itadDrmFilter, settings.itadShops]),
+    !itadError, !!uiStateCache.familyLibrary);
   const familyLibraryRef = useRef(familyLibrary);
   familyLibraryRef.current = familyLibrary;
 
@@ -586,8 +600,8 @@ export const WishlistPage: React.FC = () => {
   );
 
   // Background metadata patches replace game objects. Keep the card action stable.
-  const releasedGamesRef = useRef(releasedGames);
-  releasedGamesRef.current = releasedGames;
+  const collectionGamesRef = useRef(gamesWithFamily);
+  collectionGamesRef.current = gamesWithFamily;
 
   const unreleasedCount = gamesWithFamily.length - releasedGames.length;
 
@@ -605,7 +619,11 @@ export const WishlistPage: React.FC = () => {
   );
 
   const group = organizer.groups.find(g => g.id === filters.collectionId);
-  const scopedGames = useMemo(() => filters.collectionId && !group ? [] : collectionGames(releasedGames, group), [releasedGames, group, filters.collectionId]);
+  const allScoped = useMemo(() => filters.collectionId && !group ? [] : collectionGames(gamesWithFamily, group),
+    [gamesWithFamily, group, filters.collectionId]);
+  const scopedGames = useMemo(() => filters.releaseScope === "all" ? allScoped :
+    allScoped.filter(g => isUnreleasedGame(g, nowEpochSec) === (filters.releaseScope === "upcoming")),
+    [allScoped, filters.releaseScope, nowEpochSec]);
 
   const filteredGames = useMemo(
     () => activeTab === "wishlist"
@@ -836,10 +854,36 @@ export const WishlistPage: React.FC = () => {
     if (closest) focusGamepadElement(null, closest);
   };
 
+  const openStoreSearch = (initial: string) => {
+    const add = async (game: WishlistGame) => {
+      if (readOnly || !account || account !== detectCurrentSteamId()) return false;
+      const ok = await addAppToSteamWishlist(game.appId).then(r => r.synced).catch(() => false);
+      if (account !== detectCurrentSteamId()) return false;
+      if (ok) handleGameWishlistedFromHotDeals(game);
+      toaster.toast({ title: "Steam Wishlist", body: ok ? "Added " + game.name : "Couldn’t confirm " + game.name });
+      return ok;
+    };
+    showModal(<StoreSearch initial={initial} country={country} games={uiStateCache.games}
+      add={readOnly ? undefined : add}
+      open={(item, query) => {
+        const game = { ...heroic.index.annotate(item), familyCopies: familyLibrary.copiesByAppId[item.appId] };
+        const back = () => { setDetailsPage(null); openStoreSearch(query); };
+        const existing = uiStateCache.games.some(g => g.appId === item.appId);
+        setDetailsPage(<GameDetailsPage game={game} games={[game]} country={country}
+          familyName={familyLibrary.familyName} returnSection="Steam Store" returnTab={query}
+          readOnly={readOnly} onAdd={readOnly || existing || ownedSteamIds().has(item.appId) ? undefined : g => { void add(g).then(back); }}
+          onReturn={back} onLeave={() => setDetailsPage(null)} onSimilar={findSimilar}
+          onHltbLoaded={() => {}} onMetacriticLoaded={() => {}} />);
+      }} />);
+  };
   const handleOpenSearch = () => {
+    if (activeTab === "calendar" || activeTab === "changes" || activeTab === "hot_deals" && hotDealsSort === "bundles") {
+      openStoreSearch("");
+      return;
+    }
     if (activeTab === "hot_deals") {
       showModal(
-        <SearchModal
+        <SearchModal store={openStoreSearch}
           initialQuery={hotDealsFilters.searchQuery}
           title="Search Discover"
           onApply={(q) => setHotDealsFilters((prev) => ({ ...prev, searchQuery: q }))}
@@ -848,7 +892,7 @@ export const WishlistPage: React.FC = () => {
       return;
     }
     showModal(
-      <SearchModal
+      <SearchModal store={openStoreSearch}
         initialQuery={filters.searchQuery}
         onApply={(q) => setFilters((prev) => ({ ...prev, searchQuery: q }))}
       />
@@ -894,7 +938,7 @@ export const WishlistPage: React.FC = () => {
         itadConfigured={itadConfigured}
         showHeroic={heroic.enabled}
         showFamilyOption={summary.inFamilyCount > 0 || (filters.familyFilter ?? "all") !== "all"}
-        gamesForCount={scopedGames}
+        gamesForCount={allScoped}
         nowEpochSec={nowEpochSec}
         onApply={(nextFilters) => setFilters(nextFilters)}
       />
@@ -956,6 +1000,8 @@ export const WishlistPage: React.FC = () => {
   const handleRequestRemoveFromWishlist = readOnly ? undefined : requestRemove;
 
   const handleGameWishlistedFromHotDeals = useCallback((game: WishlistGame) => {
+    if (account !== detectCurrentSteamId()) return;
+    autoPush(account, game.appId);
     setGames((prev) => {
       if (prev.some((g) => g.appId === game.appId)) return prev;
       const next = [
@@ -969,7 +1015,7 @@ export const WishlistPage: React.FC = () => {
       uiStateCache.games = next;
       return next;
     });
-  }, []);
+  }, [account]);
 
   const wishlistActiveModalCount = useMemo(
     () => countActiveModalFilters(filters, { mode: "wishlist" }),
@@ -1090,13 +1136,9 @@ export const WishlistPage: React.FC = () => {
       ? { mode: "hot_deals", filters: hotDealsFilters, sort: hotDealsSort, order, includeFamily: hotDealsIncludeFamily }
       : { mode: "wishlist", filters, sort: sortMode };
     showModal(
-      <CollectionsModal batchGames={game ? undefined : discover ? discoverDetails.current?.games : detailGames.current}
-        onBatch={batch => {
-          if (account !== detectCurrentSteamId()) return;
-          showModal(<PriceAlertsModal batch={batch} scope={discover ? "loaded Discover matches" : "wishlist matches"} />);
-        }}
+      <CollectionsModal
         initial={organizer} game={game} current={current}
-        country={country} itad={discover ? !chart : itadConfigured} games={releasedGamesRef.current}
+        country={country} itad={discover ? !chart : itadConfigured} games={collectionGamesRef.current}
         sortLabels={discover ? [...DISCOVER_FEEDS, ...DISCOVER_ORDERS] : SORT_OPTIONS}
         onSave={saveOrganizer} onApply={applySelection} />
     );
@@ -1110,7 +1152,7 @@ export const WishlistPage: React.FC = () => {
   const handleOpenCollections = useCallback((game?: WishlistGame) => {
     collectionsAction.current(game);
   }, []);
-  detailGames.current = activeTab === "calendar"
+  detailGames.current = activeTab === "changes" ? [] : activeTab === "calendar"
     ? calendarSubTab === "recent" ? recentGames : calendarSections.flatMap(section => section.items)
     : filteredGames;
 
@@ -1124,11 +1166,11 @@ export const WishlistPage: React.FC = () => {
     setActiveTab("hot_deals");
     if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = 0;
   }, []);
-  const returnSection = activeTab === "calendar" ? "Release Calendar" : activeTab === "hot_deals" ? "Discover" : "Wishlist";
+  const returnSection = activeTab === "changes" ? "What’s Changed" : activeTab === "calendar" ? "Release Calendar" : activeTab === "hot_deals" ? "Discover" : "Wishlist";
   const returnTab = activeTab === "calendar" ? (calendarSubTab === "recent" ? "Recent" : "Upcoming")
     : activeTab === "hot_deals"
       ? (hotDealsSort === "for_you" && similar ? "Similar to " + similar.name : DISCOVER_FEEDS.find(feed => feed.data === hotDealsSort)?.label)
-      : group?.name ?? "All";
+      : activeTab === "changes" ? undefined : group?.name ?? "All";
   const handleOpenDetails = useCallback((game: WishlistGame) => {
     const discover = activeTab === "hot_deals" ? discoverDetails.current : null;
     const results = discover?.games ?? detailGames.current;
@@ -1157,7 +1199,7 @@ export const WishlistPage: React.FC = () => {
       <GameDetailsPage
         returnSection={returnSection} returnTab={returnTab}
         game={game} games={results} country={country} familyName={familyLibrary.familyName}
-        onReturn={returnToCard} onLeave={() => setDetailsPage(null)}
+        readOnly={readOnly} onReturn={returnToCard} onLeave={() => setDetailsPage(null)}
         onSimilar={findSimilar} onAdd={discover?.add} onIgnore={discover?.ignore}
         onCollections={activeTab === "wishlist" ? item => collectionsAction.current(item) : undefined}
         onRequestRemoveFromWishlist={activeTab === "hot_deals" ? undefined : handleRequestRemoveFromWishlist}
@@ -1171,7 +1213,7 @@ export const WishlistPage: React.FC = () => {
         }}
       />
     );
-  }, [activeTab, calendarSubTab, returnSection, returnTab, country, familyLibrary.familyName, handleRequestRemoveFromWishlist,
+  }, [activeTab, readOnly, calendarSubTab, returnSection, returnTab, country, familyLibrary.familyName, handleRequestRemoveFromWishlist,
     findSimilar, mergeHltbUpdates, mergeMetacriticUpdates]);
 
   const pickRandom = () => {
@@ -1232,7 +1274,7 @@ export const WishlistPage: React.FC = () => {
         onOptionsButton={openView}
         onButtonDown={(event) => {
           const { button, is_repeat } = event.detail;
-          const tabs: BrowserTab[] = ["wishlist", "hot_deals", "calendar"];
+          const tabs: BrowserTab[] = ["wishlist", "hot_deals", "calendar", "changes"];
           if (button === GamepadButton.DIR_DOWN || button === GamepadButton.DIR_RIGHT) {
             const browser = scrollContainerRef.current;
             if (!browser) return;
@@ -1254,6 +1296,7 @@ export const WishlistPage: React.FC = () => {
             }
           } else if (button === GamepadButton.TRIGGER_LEFT || button === GamepadButton.TRIGGER_RIGHT) {
             const step = button === GamepadButton.TRIGGER_LEFT ? -1 : 1;
+            if (activeTab === "changes") return;
             if (activeTab === "wishlist" && !organizer.groups.length) pageCards(step);
             else if (!is_repeat) {
               let next: number;
@@ -1280,9 +1323,9 @@ export const WishlistPage: React.FC = () => {
                 if (target) focusGamepadElement(null, target);
               }
             }
-          } else if (activeTab !== "calendar" && button === GamepadButton.LSTICK_CLICK) {
+          } else if (button === GamepadButton.LSTICK_CLICK) {
             if (!is_repeat) handleOpenSearch();
-          } else if (activeTab !== "calendar" && button === GamepadButton.RSTICK_CLICK) {
+          } else if ((activeTab === "wishlist" || activeTab === "hot_deals" && hotDealsSort !== "bundles") && button === GamepadButton.RSTICK_CLICK) {
             if (!is_repeat) handleOpenFilters();
           } else return;
           event.stopPropagation();
@@ -1300,7 +1343,7 @@ export const WishlistPage: React.FC = () => {
             } else {
               uiStateCache.calendarScrollTop = top;
             }
-          } else {
+          } else if (activeTab === "wishlist") {
             uiStateCache.scrollTop = top;
           }
         }}
@@ -1357,7 +1400,7 @@ export const WishlistPage: React.FC = () => {
           </span>
 
           {activeTab === "hot_deals" ? (
-            !hotDealsSummary.loading &&
+            hotDealsSort !== "bundles" && !hotDealsSummary.loading &&
             !hotDealsSummary.needsItadKey && (
               <span className="dwb-summary">
                 {hotDealsSummary.visibleCount !== hotDealsSummary.loadedCount
@@ -1417,10 +1460,11 @@ export const WishlistPage: React.FC = () => {
         </Focusable>
       </Focusable>
 
-      <BrowserToolbar
+      <BrowserToolbar unseen={journal.unseen} waitlist={() => showModal(<Waitlist games={gamesWithFamily}
+          readOnly={readOnly} refresh={() => void loadWishlist(true)} />)}
         collections={organizer.groups} activeCollection={group?.id} chooseCollection={chooseCollection}
         activeTab={activeTab} setActiveTab={handleSelectTab} calendarSubTab={calendarSubTab} setCalendarSubTab={handleSelectCalendarSubTab}
-        releasedCount={releasedGames.length} recentCount={recentGames.length} unreleasedCount={unreleasedCount}
+        releasedCount={filters.releaseScope === "all" ? games.length : filters.releaseScope === "upcoming" ? unreleasedCount : releasedGames.length} recentCount={recentGames.length} unreleasedCount={unreleasedCount}
         filteredCount={filteredGames.length} scopedCount={scopedGames.length} hotDealsSummary={hotDealsSummary}
         currentSearchQuery={currentSearchQuery} currentModalFilterCount={currentModalFilterCount}
         currentHasAnyFilters={currentHasAnyFilters} currentActiveTags={currentActiveTags}
@@ -1432,7 +1476,11 @@ export const WishlistPage: React.FC = () => {
       />
 
       {readOnly && <div style={{ color: "#becedb" }}>Viewing another account’s wishlist · Read only</div>}
-      {activeTab === "hot_deals" ? (
+      {activeTab === "changes" ? readOnly ? <p>Changes are available for your own account.</p> :
+        <ChangeLog journal={journal} games={gamesWithFamily} open={handleOpenDetails} />
+        : activeTab === "hot_deals" && hotDealsSort === "bundles" ?
+          <Bundles key={hotDealsRefreshNonce} country={country} configured={!!settings.itadApiKey} games={gamesWithFamily} />
+        : activeTab === "hot_deals" ? (
         <HotDealsTab key={hotDealsSort} order={order}
           readOnly={readOnly}
           detailsOpen={!!detailsPage}
@@ -1559,7 +1607,7 @@ export const WishlistPage: React.FC = () => {
           <Spinner style={{ width: "36px", height: "36px" }} />
           <div style={{ fontSize: "15px" }}>Loading your Steam Wishlist & deals...</div>
         </div>
-      ) : statusMessage ? (
+      ) : statusMessage && !games.length ? (
         <div
           style={{
             backgroundColor: "rgba(255,255,255,0.04)",
@@ -1579,6 +1627,7 @@ export const WishlistPage: React.FC = () => {
           </div>
           <Focusable style={{ display: "inline-flex", gap: "10px" }} flow-children="horizontal">
             <DialogButton onClick={() => loadWishlist(true)}>Retry</DialogButton>
+            <DialogButton onClick={() => openStoreSearch("")}>Search Steam Store</DialogButton>
           </Focusable>
         </div>
       ) : filteredGames.length === 0 ? (
@@ -1624,6 +1673,7 @@ export const WishlistPage: React.FC = () => {
                 {releasedGames.length} released games are on your wishlist
                 {unreleasedCount > 0 ? ` (${unreleasedCount} upcoming in Release Calendar)` : ""}.
               </div>
+              <DialogButton onClick={() => openStoreSearch(filters.searchQuery)}>Search Steam Store</DialogButton>
               <DialogButton onClick={resetFilters}>Reset Filters</DialogButton>
             </>
           )}
@@ -1649,6 +1699,7 @@ export const WishlistPage: React.FC = () => {
                 <GameCard
                   key={game.appId}
                   game={game}
+                  calendar={isUnreleasedGame(game, nowEpochSec) ? "upcoming" : undefined}
                   country={country}
                   hltbDisplay={settings.hltbDisplay}
                   view={view}

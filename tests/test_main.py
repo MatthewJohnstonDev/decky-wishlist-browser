@@ -66,9 +66,8 @@ class HeroicTest(unittest.TestCase):
             amazon.unlink()
             self.assertEqual(main.read_libraries(home)["Amazon"]["status"], "missing")
 
-    def test_opt_in_and_alert_scope(self):
+    def test_opt_in_and_account_scope(self):
         user = "76561198000000001"
-        self.assertFalse(main.validate_settings({"heroicMuteAlerts": "false"})["heroicMuteAlerts"])
         self.assertFalse(main.validate_settings({"heroicAccount": "invalid"})["heroicAccount"])
         plugin = main.Plugin()
         self.addCleanup(lambda: asyncio.run(plugin._unload()))
@@ -77,11 +76,8 @@ class HeroicTest(unittest.TestCase):
             self.assertEqual(asyncio.run(plugin.get_heroic_library(user)), {})
             plugin._settings["heroicAccount"] = user
             self.assertEqual(asyncio.run(plugin.get_heroic_library("76561198000000002")), {})
-            self.assertEqual(asyncio.run(plugin.get_heroic_library(user, True)), {})
             read.assert_not_called()
             self.assertIn("Epic", asyncio.run(plugin.get_heroic_library(user)))
-            plugin._settings["heroicMuteAlerts"] = True
-            self.assertIn("Epic", asyncio.run(plugin.get_heroic_library(user, True)))
 
 
 class PureHelpersTest(unittest.TestCase):
@@ -359,6 +355,116 @@ class PluginEndToEndTest(unittest.TestCase):
         asyncio.run(self.plugin._unload())
         self.tmpdir.cleanup()
 
+    def test_backups_are_portable_account_bound_and_credential_free(self):
+        account = "76561198000000001"
+        def run(op, name="", digest=""):
+            return main.backup(self.plugin, self.tmpdir.name, account, op, name, digest)
+        self.plugin._settings.update(itadApiKey="private-key", cardsPerRow=4)
+        self.plugin._waitlist.save(account, {"access": "private-token"})
+        saved = {"groups": [{"name": "A", "id": "x", "appIds": [42]}], "presets": []}
+        db = self.plugin.settings_path.parent
+        main.document(db, account, "organizer", 0, saved)
+        name = run("create")["created"]
+        path = Path(run("list")["directory"]) / name
+        self.assertNotIn("private", path.read_text())
+        digest = run("preview", name)["digest"]
+        with self.assertRaises(ValueError):
+            run("replace", name, "stale")
+        self.plugin._settings["cardsPerRow"] = 2
+        main.document(db, account, "organizer", 1,
+                      {"groups": [{"name": "A", "id": "x", "appIds": [45]}], "presets": []})
+        run("merge", name, digest)
+        self.assertEqual(main.document(db, account, "organizer")["data"]["groups"][0]["appIds"], [45, 42])
+        self.assertEqual(self.plugin._settings["cardsPerRow"], 2)
+        run("replace", name, digest)
+        self.assertEqual(main.document(db, account, "organizer")["data"], saved)
+        self.assertEqual(self.plugin._settings["cardsPerRow"], 4)
+        self.assertEqual(self.plugin._settings["itadApiKey"], "private-key")
+        path.write_text(path.read_text().replace(account, "76561198000000002"))
+        with self.assertRaises(ValueError):
+            run("preview", name)
+        self.assertFalse(run("weekly"))
+        self.assertTrue(run("toggle")["weekly"])
+        self.assertTrue(run("weekly")["created"])
+        self.assertFalse(run("weekly"))
+
+    def test_store_search_and_steam_options(self):
+        def get(url):
+            if "storesearch" in url:
+                self.assertIn("term=A+%26+B", url)
+                return {"items": [{"type": "app", "id": 42, "name": "Game"}, {"type": "bundle", "id": 45}]}
+            return {"response": {"store_items": [{"appid": 42, "name": "Game",
+                "categories": {"supported_player_categoryids": [9, 38]},
+                "related_items": {"demo_appid": [123]}, "purchase_options": [
+                    {"bundleid": 12, "purchase_option_name": "Complete", "formatted_final_price": "$4.99"}]}]}}
+        with mock.patch.object(self.plugin, "_http_get_json", side_effect=get):
+            self.assertEqual(asyncio.run(self.plugin.search_store("A & B", "GB", True)), ["Game"])
+            game, = asyncio.run(self.plugin.search_store("A & B", "GB"))
+            self.assertTrue(game["hasDemo"])
+            self.assertEqual(game["categories"], [9, 38])
+            self.assertFalse(game["steamOptions"][0]["set"])
+            self.assertEqual(game["steamOptions"][0]["id"], 12)
+
+    def test_bundles_match_itad_ids_and_preserve_tiers(self):
+        self.plugin._settings["itadApiKey"] = "test"
+        items = [{"id": 123, "tiers": [{"games": [{"id": "g"}]}, {"games": [{"id": "h"}]}]}]
+        with mock.patch.object(self.plugin, "_itad_ids", return_value={42: "g"}), \
+                mock.patch.object(self.plugin, "_lookup_steam_ids_from_itad_sync", return_value={"g": [42]}), \
+                mock.patch.object(self.plugin, "_http_get_json", return_value=items) as get:
+            bundle, = asyncio.run(self.plugin.get_bundles("GB", 42))
+            self.assertIn("games/bundles/v2?id=g&country=GB", get.call_args.args[0])
+            self.assertTrue(bundle["tiers"][0]["games"][0]["selected"])
+            self.assertFalse(bundle["tiers"][1]["games"][0]["selected"])
+        data = {"prices": [{"id": "g"}, {"id": "h"}], "bundles": items}
+        with mock.patch.object(self.plugin, "_http_post_json", return_value=data):
+            from py_modules.itad import fetch_itad_overview_sync
+            result, error = fetch_itad_overview_sync({42: "g", 43: "h"}, "GB", "test", True,
+                cache=self.plugin._cache, io_pool=self.plugin._itad_pool, http_post_json=self.plugin._http_post_json)
+            self.assertIsNone(error)
+            self.assertEqual(result[42]["bundles"], [123])
+
+    def test_oauth_callback_accepts_only_the_pending_link(self):
+        from py_modules import waitlist
+        from urllib.parse import parse_qs, urlsplit
+        from urllib.request import urlopen
+        account = "76561198000000001"
+        auth = asyncio.run(self.plugin.waitlist(account, "link", ["example", ""]))
+        fields = parse_qs(urlsplit(auth["url"]).query)
+        self.assertEqual(fields["code_challenge_method"], ["S256"])
+        self.assertEqual(fields["scope"], ["wait_read wait_write"])
+        with mock.patch.object(waitlist, "fetch", return_value={"access_token": "local-mock"}) as send:
+            with self.assertRaises(urllib.error.HTTPError) as rejected:
+                urlopen(waitlist.REDIRECT + "?state=wrong&code=demo", timeout=3)
+            rejected.exception.close()
+            send.assert_not_called()
+            with urlopen(waitlist.REDIRECT + "?code=demo&state=" + fields["state"][0], timeout=3) as resp:
+                self.assertIn(b"connected", resp.read())
+            form = parse_qs(send.call_args.args[0].data.decode())
+            self.assertEqual(form["redirect_uri"], fields["redirect_uri"])
+            self.assertIn("code_verifier", form)
+        status = asyncio.run(self.plugin.waitlist(account, "status", []))
+        self.assertTrue(status["linked"])
+        self.assertNotIn("local-mock", str(status))
+
+    def test_waitlist_scopes_refresh_and_explicit_writes(self):
+        from py_modules import waitlist
+        link = self.plugin._waitlist
+        account = "76561198000000001"
+        link.save(account, {"client": "client", "access": "old", "expires": 0, "refresh": "refresh"})
+        self.assertFalse(link.request("76561198000000002", "status", [])["linked"])
+        with mock.patch.object(waitlist, "fetch", side_effect=[{"access_token": "new"}, [], None, None]) as send:
+            self.assertTrue(link.request(account, "auto", ["id"])["skipped"])
+            send.assert_not_called()
+            self.assertEqual(link.request(account, "list", []), {"items": []})
+            self.assertEqual(send.call_args.args[0].get_header("Authorization"), "Bearer new")
+            link.request(account, "add", ["id"])
+            self.assertEqual(send.call_args.args[0].get_method(), "PUT")
+            self.assertEqual(json.loads(send.call_args.args[0].data), ["id"])
+            link.request(account, "remove", ["id"])
+            self.assertEqual(send.call_args.args[0].get_method(), "DELETE")
+        link.request(account, "unlink", [])
+        self.assertFalse(link.request(account, "status", [])["linked"])
+
     def test_discover_resolves_ranked_steam_tag_ids_once_across_batches(self):
         def fetch(url):
             if "GetTagList" in url:
@@ -521,27 +627,6 @@ class PluginEndToEndTest(unittest.TestCase):
             self.assertEqual(get("tags"), {"tags": ["Indie"]})
         with self.assertRaises(ValueError):
             asyncio.run(self.plugin.get_game_profile(-1, "GB", "media"))
-
-    def test_alerts_only_query_watched_games_and_respect_filters(self):
-        asyncio.run(self.plugin.save_settings({
-            "country": "GB", "itadApiKey": "test-only", "itadShops": [35],
-        }))
-        with mock.patch.object(self.plugin, "_resolve_store_for_ids_sync",
-                               return_value={1: {"priceCents": 999}}) as store, \
-                mock.patch.object(self.plugin, "_resolve_itad_for_ids_sync",
-                                  return_value=({}, {2: {"current": {"priceCents": 500}}}, None)) as itad:
-            result = asyncio.run(self.plugin.get_alert_prices([1, 2, 1, -3, True], "US"))
-            store.assert_called_once_with([1, 2], "GB", False, include_tags=False)
-            itad.assert_called_once_with([1, 2], "GB", "test-only", False, [35],
-                                         self.plugin._settings["itadDrmFilter"])
-            self.assertEqual(result["items"][0]["priceCents"], 999)
-            self.assertIsNone(result["items"][1]["priceCents"])
-            self.assertEqual(result["items"][1]["itad"]["current"]["priceCents"], 500)
-            self.assertNotIn("test-only", str(result))
-            asyncio.run(self.plugin.get_alert_prices([1], "US", True))
-            self.assertEqual(itad.call_count, 1)
-            with self.assertRaises(ValueError):
-                asyncio.run(self.plugin.get_alert_prices(list(range(1, 52))))
 
     def test_history_rate_limit_and_error_recovery(self):
         gid = "95f24493-7f9e-4398-a173-d15f7866dac5"

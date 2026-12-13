@@ -53,6 +53,8 @@ from py_modules.cache import (  # noqa: E402
 from py_modules.discover import discover
 from py_modules.heroic import read_libraries
 from py_modules.user_data import document
+from py_modules.waitlist import Waitlist
+from py_modules.backups import backup
 from py_modules.game_profile import parse_deck, parse_media, parse_proton, parse_tags  # noqa: E402
 from py_modules.hltb import (  # noqa: E402
     HLTB_BATCH_WORKERS,
@@ -159,6 +161,7 @@ class Plugin:
 
         settings_dir = Path(getattr(decky, "DECKY_PLUGIN_SETTINGS_DIR", "."))
         runtime_dir = Path(getattr(decky, "DECKY_PLUGIN_RUNTIME_DIR", "."))
+        self._waitlist = Waitlist(settings_dir)
         self.settings_path = settings_dir / "settings.json"
         self.db_path = runtime_dir / "wishlist_cache.db"
 
@@ -261,6 +264,7 @@ class Plugin:
         decky.logger.info("Wishlist Browser backend initialized.")
 
     async def _unload(self) -> None:
+        self._waitlist.stop()
         await self.stop_key_setup_server()
         self._http_pool.close_all()
         try:
@@ -282,11 +286,10 @@ class Plugin:
             raise ValueError("Missing revision")
         return await asyncio.to_thread(document, self.settings_path.parent, account, kind, revision, data)
 
-    async def get_heroic_library(self, account: str, alerts: bool = False) -> Dict[str, Any]:
+    async def get_heroic_library(self, account: str) -> Dict[str, Any]:
         settings = await self.get_settings()
         home = getattr(decky, "DECKY_USER_HOME", "")
-        if (not account or account != settings.get("heroicAccount") or not home
-                or (alerts and not settings.get("heroicMuteAlerts"))):
+        if not account or account != settings.get("heroicAccount") or not home:
             return {}
         return await asyncio.to_thread(read_libraries, home)
 
@@ -407,6 +410,98 @@ class Plugin:
     # Public RPCs
     # ------------------------------------------------------------------
 
+    async def backups(self, account: str, action: str, name: str = "", digest: str = ""):
+        home = getattr(decky, "DECKY_USER_HOME", None)
+        if not home:
+            raise ValueError("Steam user home directory unavailable")
+        return await asyncio.to_thread(backup, self, home, account, action, name, digest)
+
+    async def waitlist(self, account: str, action: str, values: list):
+        try:
+            run = self._waitlist.request
+            if action in ("add", "remove", "auto"):
+                if action == "auto" and not (await asyncio.to_thread(run, account, "status", []))["auto"]:
+                    return {"skipped": True}
+                if not values or any(type(i) is not int or i <= 0 for i in values):
+                    raise ValueError("Invalid app IDs")
+                ids = await asyncio.to_thread(self._itad_ids, values)
+                if any(not ids.get(i) for i in values):
+                    return {"error": "Some Steam games could not be matched. Refresh and review the selection."}
+                values = list(dict.fromkeys(ids[i] for i in values))
+            result = await asyncio.to_thread(run, account, action, values)
+            if action == "list" and "items" in result:
+                rows = result["items"]
+                reverse = await asyncio.to_thread(self._lookup_steam_ids_from_itad_sync, [g["id"] for g in rows])
+                forward = await asyncio.to_thread(self._itad_ids, values)
+                result["matches"] = forward
+                result["items"] = [{"id": g["id"], "title": g["title"], "slug": g["slug"],
+                                    "apps": reverse.get(g["id"], [])} for g in rows]
+            return result
+        except Exception:
+            return {"error": "ITAD request failed. Check your connection or reconnect the Waitlist."}
+
+    async def search_store(self, query: str, country: str, suggest: bool = False):
+        query = query.strip()[:100]
+        region = normalize_country(country)
+        if not query:
+            return []
+        url = "https://store.steampowered.com/api/storesearch/?" + urllib.parse.urlencode(
+            {"term": query, "l": "english", "cc": region})
+        data = await asyncio.to_thread(self._http_get_json, url)
+        found = {row["id"]: row["name"] for row in data["items"]
+                 if row.get("type") == "app" and type(row.get("id")) is int and row.get("name")}
+        if suggest:
+            return list(found.values())[:5]
+        ids = list(found)[:50]
+        if not ids:
+            return []
+        settings = await self.get_settings()
+        stores, (mapping, offers, _) = await asyncio.gather(
+            asyncio.to_thread(self._resolve_store_for_ids_sync, ids, region, False),
+            asyncio.to_thread(self._resolve_itad_for_ids_sync, ids, region, settings["itadApiKey"],
+                              False, settings["itadShops"], settings["itadDrmFilter"]))
+        return [{**stores[aid], "wishlistOrder": i, "priority": 0, "dateAdded": 0,
+                 "itadId": mapping.get(aid), "itad": offers.get(aid), "hltb": None,
+                 "metacriticScore": None, "metacriticUrl": None, "metacriticLoaded": False}
+                for i, aid in enumerate(ids) if stores.get(aid, {}).get("isVisible")]
+
+    async def get_bundles(self, country: str, app_id: int = 0, offset: int = 0):
+        settings = await self.get_settings()
+        key = settings["itadApiKey"]
+        if not key:
+            return []
+        region = normalize_country(country)
+        if app_id:
+            ids = await asyncio.to_thread(self._itad_ids, [app_id])
+            if not ids.get(app_id):
+                return []
+            endpoint = "games/bundles/v2?id=" + urllib.parse.quote(ids[app_id])
+        else:
+            endpoint = "bundles/v1?limit=50&offset=" + str(max(0, int(offset)))
+        url = "https://api.isthereanydeal.com/" + endpoint + "&country=" + region + "&expired=false"
+        items = await asyncio.to_thread(self._http_get_json, url, itad_headers(key))
+        if not isinstance(items, list):
+            raise ValueError("No bundle data")
+        games = [game for item in items for tier in item["tiers"] for game in tier["games"]]
+        if games:
+            gids = list(dict.fromkeys(g["id"] for g in games))
+            mapping = await asyncio.to_thread(self._lookup_steam_ids_from_itad_sync, gids)
+            for game in games:
+                game["appIds"] = mapping.get(game["id"], [])
+                game["selected"] = bool(app_id and game["id"] == ids[app_id])
+            if not app_id:
+                # Resolve public compatibility in batches without sending any library data.
+                apps = list(dict.fromkeys(a for g in games for a in g["appIds"][:1]))
+                stores = await asyncio.to_thread(self._resolve_store_for_ids_sync, apps, region, False,
+                                                 include_tags=False)
+                for game in games:
+                    game["verified"] = any(stores.get(a, {}).get("deckCategory") == 3 for a in game["appIds"])
+        return items
+
+    def _itad_ids(self, apps):
+        return lookup_itad_ids_sync(apps, cache=self._cache, io_pool=self._itad_pool,
+                                    http_post_json=self._http_post_json)
+
     async def get_discovery_sources(self, app_ids: List[int], country: str = "US") -> List[Dict[str, Any]]:
         """Resolve public game metadata only. Playtime and ranking stay in the client."""
         if not isinstance(app_ids, list) or len(app_ids) > 40 or any(
@@ -423,42 +518,6 @@ class Plugin:
             {"appId": i, "name": stores[i]["name"], "tags": stores[i]["tags"]}
             for i in ids if stores.get(i, {}).get("tags") and stores[i].get("name")
         ]
-
-    async def get_alert_prices(
-        self, app_ids: List[int], country: str = "US", steam_only: bool = False,
-        itad_app_ids: Optional[List[int]] = None,
-    ) -> Dict[str, Any]:
-        """Check only watched games, sharing the browser's caches and store filters."""
-        ids = list(dict.fromkeys(i for i in app_ids if type(i) is int and 0 < i <= 4294967295))
-        if not ids or len(ids) > 50:
-            raise ValueError("Expected 1 to 50 app IDs")
-        settings = await self.get_settings()
-        region = normalize_country(settings["country"], fallback=country or "US")
-        key = settings["itadApiKey"]
-        store = asyncio.to_thread(
-            lambda: self._resolve_store_for_ids_sync(ids, region, False, include_tags=False)
-        )
-        offers, error = {}, None
-        requested = set(ids) if itad_app_ids is None else {i for i in itad_app_ids if type(i) is int}
-        itad_ids = [aid for aid in ids if aid in requested]
-        if key and not steam_only and itad_ids:
-            stores, (_, offers, error) = await asyncio.gather(
-                store, asyncio.to_thread(
-                    self._resolve_itad_for_ids_sync, itad_ids, region, key, False,
-                    settings["itadShops"], settings["itadDrmFilter"],
-                ),
-            )
-        else:
-            stores = await store
-        fields = ("priceCents", "originalPriceCents", "discountPct", "discountEndDate", "isFree", "currency")
-        items = []
-        for aid in ids:
-            listing = stores.get(aid) or build_fallback_store_item(aid, region)
-            items.append({
-                **{field: listing.get(field) for field in fields},
-                "appId": aid, "country": region, "itad": offers.get(aid),
-            })
-        return {"items": items, "itadError": bool(error), "itadConfigured": bool(key)}
 
     async def get_wishlist(
         self,

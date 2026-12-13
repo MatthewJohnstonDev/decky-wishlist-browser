@@ -44,7 +44,6 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "cardsPerRow": 3,
     "heroicAccount": "",
     "heroicHideRecommendations": False,
-    "heroicMuteAlerts": False,
     "cardView": {"layout": "grid", "fields": ["reviews", "playtime", "family", "low"]},
     "defaultSort": "discount",
     "itadShops": [],
@@ -196,7 +195,6 @@ def validate_settings(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "cardsPerRow": cards_per_row,
         "heroicAccount": str(merged["heroicAccount"]) if STEAMID64_RE.fullmatch(str(merged["heroicAccount"])) else "",
         "heroicHideRecommendations": merged["heroicHideRecommendations"] is True,
-        "heroicMuteAlerts": merged["heroicMuteAlerts"] is True,
         "cardView": card_view,
         "defaultSort": default_sort,
         "itadShops": clean_shops,
@@ -388,6 +386,18 @@ def parse_store_browse_item(item: Dict[str, Any], country: str) -> Dict[str, Any
         "isVisible": is_visible,
         "appType": app_type,
         "isDlc": is_dlc,
+        "categories": [n for ids in (categories if isinstance(categories, dict) else {}).values()
+                       if isinstance(ids, list) for n in ids if isinstance(n, int)],
+        "hasDemo": bool(related_items.get("demo_appid") or
+                        related_items.get("demos")),
+        "steamOptions": [
+            {"id": option.get("bundleid") or option.get("packageid"),
+             "name": option["purchase_option_name"], "bundle": bool(option.get("bundleid")),
+             "set": bool(option.get("must_purchase_as_set")),
+             "price": option.get("formatted_final_price")}
+            for option in item.get("purchase_options") or []
+            if option.get("purchase_option_name") and (option.get("bundleid") or option.get("packageid"))
+        ],
         "shortDescription": short_desc,
         "headerImage": build_steam_asset_url(item.get("assets"), app_id),
         "heroImage": build_steam_asset_url(item.get("assets"), app_id, "library_hero"),
@@ -580,6 +590,9 @@ def fetch_store_browse_chunk_sync(
         },
         "data_request": {
             "include_assets": True,
+            "include_categories": True,
+            "include_related_items": True,
+            "include_all_purchase_options": True,
             "include_release": True,
             "include_platforms": True,
             "include_reviews": True,
