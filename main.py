@@ -117,6 +117,7 @@ from py_modules.steam import (  # noqa: E402
     fetch_metacritic_sync,
     fetch_steam_wishlist_sync,
     fetch_store_browse_batch_sync,
+    fetch_store_browse_chunk_sync,
     normalize_country,
     parse_metacritic_response,
     parse_store_browse_item,
@@ -744,11 +745,19 @@ class Plugin:
                 asyncio.to_thread(self._cache.read_metacritic_batch, app_ids),
             )
 
+        missing_store = [aid for aid in app_ids if aid not in store_map]
+        cached_names = (
+            await asyncio.to_thread(self._cache.read_any_cached_store_names, missing_store)
+            if missing_store
+            else {}
+        )
         hltb_cached_count = 0
         combined: List[Dict[str, Any]] = []
         for idx, aid in enumerate(app_ids):
             wish_meta = merged_map[aid]
-            store = store_map.get(aid) or build_fallback_store_item(aid, effective_country)
+            store = store_map.get(aid) or build_fallback_store_item(
+                aid, effective_country, name=cached_names.get(aid)
+            )
 
             hltb_entry: Optional[Dict[str, Any]] = None
             if aid in hltb_cached:
@@ -774,7 +783,12 @@ class Plugin:
                 }
             )
 
-        self._last_error = itad_error
+        store_err = (
+            f"Steam store metadata unavailable for {len(missing_store)} of {len(app_ids)} games."
+            if missing_store
+            else None
+        )
+        self._last_error = itad_error or store_err
         return {
             "status": "ok",
             "items": combined,
@@ -818,7 +832,7 @@ class Plugin:
     async def get_game_profile(self, app_id: int, country: str, source: str) -> Dict[str, Any]:
         if type(app_id) is not int or not 0 < app_id <= 4294967295:
             raise ValueError("Invalid app ID")
-        if source not in ("media", "tags", "deck", "proton"):
+        if source not in ("media", "tags", "deck", "proton", "options"):
             raise ValueError("Unknown profile source")
         region = normalize_country(country)
         key = (app_id, region, source)
@@ -828,6 +842,14 @@ class Plugin:
 
         def fetch():
             steam = "https://store.steampowered.com"
+            if source == "options":
+                items = fetch_store_browse_chunk_sync(
+                    [app_id],
+                    region,
+                    http_get_json=self._http_get_json,
+                    include_purchase_options=True,
+                )
+                return {"steamOptions": items[0]["steamOptions"]} if items else {}
             if source == "media":
                 url = (f"{steam}/api/appdetails?appids={app_id}&cc={region}&l=english"
                        "&filters=movies,screenshots,categories,genres,basic")

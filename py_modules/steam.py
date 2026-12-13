@@ -15,6 +15,7 @@ from py_modules.workers import ServicePool
 
 RATE_LIMIT_COOLDOWN_SECONDS = 120
 STORE_BROWSE_WORKERS = 6
+STORE_BROWSE_CHUNK_SIZE = 25
 MC_BATCH_WORKERS = 5
 
 ALLOWED_HLTB_MODES = ("off", "main", "main_extra", "completionist", "all")
@@ -388,15 +389,19 @@ def parse_store_browse_item(item: Dict[str, Any], country: str) -> Dict[str, Any
         "isDlc": is_dlc,
         "categories": [n for ids in (categories if isinstance(categories, dict) else {}).values()
                        if isinstance(ids, list) for n in ids if isinstance(n, int)],
-        "hasDemo": bool(related_items.get("demo_appid") or
-                        related_items.get("demos")),
+        "hasDemo": bool(
+            related_items.get("demo_appid")
+            or related_items.get("demos")
+            or related_items.get("standalone_demo_appid")
+            or related_items.get("standalone_demos")
+        ),
         "steamOptions": [
             {"id": option.get("bundleid") or option.get("packageid"),
              "name": option["purchase_option_name"], "bundle": bool(option.get("bundleid")),
              "set": bool(option.get("must_purchase_as_set")),
              "price": option.get("formatted_final_price")}
-            for option in item.get("purchase_options") or []
-            if option.get("purchase_option_name") and (option.get("bundleid") or option.get("packageid"))
+            for option in (item.get("purchase_options") if isinstance(item.get("purchase_options"), list) else [])
+            if isinstance(option, dict) and option.get("purchase_option_name") and (option.get("bundleid") or option.get("packageid"))
         ],
         "shortDescription": short_desc,
         "headerImage": build_steam_asset_url(item.get("assets"), app_id),
@@ -581,41 +586,78 @@ def fetch_store_browse_chunk_sync(
     country: str,
     *,
     http_get_json: Callable[[str], Any],
+    include_purchase_options: bool = False,
+    _split_depth: int = 0,
 ) -> List[Dict[str, Any]]:
+    data_request: Dict[str, Any] = {
+        "include_assets": True,
+        "include_release": True,
+        "include_platforms": True,
+        "include_reviews": True,
+        "include_basic_info": True,
+        "include_tag_count": 20,
+    }
+    if include_purchase_options:
+        data_request["include_all_purchase_options"] = True
     input_payload = {
         "ids": [{"appid": int(aid)} for aid in chunk],
         "context": {
             "language": "english",
             "country_code": country,
         },
-        "data_request": {
-            "include_assets": True,
-            "include_categories": True,
-            "include_related_items": True,
-            "include_all_purchase_options": True,
-            "include_release": True,
-            "include_platforms": True,
-            "include_reviews": True,
-            "include_basic_info": True,
-            "include_tag_count": 20,
-        },
+        "data_request": data_request,
     }
     encoded = urllib.parse.quote(json.dumps(input_payload, separators=(",", ":")))
     url = f"https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json={encoded}"
-    try:
-        resp = http_get_json(url)
-        raw_items = (resp.get("response") or {}).get("store_items") or []
-        parsed_chunk: List[Dict[str, Any]] = []
-        for raw_item in raw_items:
-            if not isinstance(raw_item, dict):
+    last_exc: Optional[Exception] = None
+    for attempt in range(2):
+        try:
+            resp = http_get_json(url)
+            raw_items = (resp.get("response") or {}).get("store_items") or []
+            parsed_chunk: List[Dict[str, Any]] = []
+            for raw_item in raw_items:
+                if not isinstance(raw_item, dict):
+                    continue
+                try:
+                    parsed = parse_store_browse_item(raw_item, country)
+                except Exception as item_exc:
+                    decky.logger.warning(f"IStoreBrowseService item parse failed: {item_exc}")
+                    continue
+                if parsed["appId"] > 0:
+                    parsed_chunk.append(parsed)
+            return parsed_chunk
+        except urllib.error.HTTPError as exc:
+            last_exc = exc
+            if exc.code in (400, 414, 500, 502, 503, 504) and len(chunk) > 1 and _split_depth < 2:
+                mid = len(chunk) // 2
+                return (
+                    fetch_store_browse_chunk_sync(
+                        chunk[:mid],
+                        country,
+                        http_get_json=http_get_json,
+                        include_purchase_options=include_purchase_options,
+                        _split_depth=_split_depth + 1,
+                    )
+                    + fetch_store_browse_chunk_sync(
+                        chunk[mid:],
+                        country,
+                        http_get_json=http_get_json,
+                        include_purchase_options=include_purchase_options,
+                        _split_depth=_split_depth + 1,
+                    )
+                )
+            if attempt == 0 and exc.code in (429, 500, 502, 503, 504):
+                time.sleep(0.25)
                 continue
-            parsed = parse_store_browse_item(raw_item, country)
-            if parsed["appId"] > 0:
-                parsed_chunk.append(parsed)
-        return parsed_chunk
-    except Exception as exc:
-        decky.logger.warning(f"IStoreBrowseService batch failed: {exc}")
-        return []
+            break
+        except Exception as exc:
+            last_exc = exc
+            if attempt == 0 and not isinstance(exc, TimeoutError):
+                time.sleep(0.15)
+                continue
+            break
+    decky.logger.warning(f"IStoreBrowseService batch failed: {last_exc}")
+    return []
 
 
 def fetch_store_browse_batch_sync(
@@ -625,14 +667,24 @@ def fetch_store_browse_batch_sync(
     cache: CacheStore,
     io_pool: ServicePool,
     http_get_json: Callable[[str], Any],
+    include_purchase_options: bool = False,
 ) -> Dict[int, Dict[str, Any]]:
     if not app_ids:
         return {}
-    chunks = [app_ids[idx : idx + 50] for idx in range(0, len(app_ids), 50)]
+    chunks = [
+        app_ids[idx : idx + STORE_BROWSE_CHUNK_SIZE]
+        for idx in range(0, len(app_ids), STORE_BROWSE_CHUNK_SIZE)
+    ]
     all_parsed: List[Dict[str, Any]] = []
 
     futures = [
-        io_pool.submit(fetch_store_browse_chunk_sync, chunk, country, http_get_json=http_get_json)
+        io_pool.submit(
+            fetch_store_browse_chunk_sync,
+            chunk,
+            country,
+            http_get_json=http_get_json,
+            include_purchase_options=include_purchase_options,
+        )
         for chunk in chunks
     ]
     for fut in futures:
@@ -700,7 +752,8 @@ def resolve_store_for_ids_sync(
 ) -> Dict[int, Dict[str, Any]]:
     if not app_ids:
         return {}
-    store_map = {} if force_refresh else cache.read_store(app_ids, country)
+    cached_store = cache.read_store(app_ids, country)
+    store_map = {} if force_refresh else dict(cached_store)
     missing_store_ids = [aid for aid in app_ids if aid not in store_map or
                          (include_tags and "tags" in store_map[aid] and "tagIds" not in store_map[aid])]
     if missing_store_ids:
@@ -712,6 +765,10 @@ def resolve_store_for_ids_sync(
             http_get_json=http_get_json,
         )
         store_map.update(fetched_store)
+        if force_refresh:
+            for aid in missing_store_ids:
+                if aid not in store_map and aid in cached_store:
+                    store_map[aid] = cached_store[aid]
     if include_tags and any(item.get("tagIds") for item in store_map.values()):
         names = resolve_tag_names(cache, http_get_json)
         for aid, item in store_map.items():

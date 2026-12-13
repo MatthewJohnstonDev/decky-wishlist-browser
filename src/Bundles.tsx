@@ -71,7 +71,19 @@ export function Bundles({ country, configured, games, game }: {
     }).filter(r => r.expiry > Date.now() && r.matches >= min && (!hide || !r.count) &&
       (!steam || r.all.some(g => g.appIds.length))).sort((a, b) => a.ranks[sort] - b.ranks[sort]);
   }, [data, games, sort, min, hide, steam, game, owned]);
-  const options = game?.steamOptions ?? [];
+  const [fetchedOptions, setFetchedOptions] = useState<NonNullable<WishlistGame["steamOptions"]>>([]);
+  useEffect(() => {
+    setFetchedOptions([]);
+    if (!game?.appId || game.steamOptions?.length) return;
+    let active = true;
+    void call<[number, string, string], { steamOptions?: WishlistGame["steamOptions"] }>(
+      "get_game_profile", game.appId, country, "options"
+    ).then(res => {
+      if (active && Array.isArray(res?.steamOptions)) setFetchedOptions(res.steamOptions);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [game?.appId, game?.steamOptions?.length, country]);
+  const options = game?.steamOptions?.length ? game.steamOptions : fetchedOptions;
   return <Focusable flow-children="column" style={{ display: "grid", gap: 8, paddingBlock: 8 }}>
     {options.length > 0 && <strong>Steam purchase options</strong>}
     {options.map(o => <DialogButton key={String(o.bundle) + o.id} style={style}

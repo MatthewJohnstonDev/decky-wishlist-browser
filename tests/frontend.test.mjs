@@ -1,4 +1,4 @@
-import { emptyJournal, observe } from "../src/changes.ts";
+import { emptyJournal, isNotableDeal, normalizeNotifyMode, observe } from "../src/changes.ts";
 import { decodeSteamIgnoreListProtobuf, decodeSteamInterestStateProtobuf, encodeSteamAppIdProtobuf } from "../src/steamProtobuf.ts";
 import { smartPresets, toggleMembership, collectionGames, randomGame, removeItem, storageKey } from "../src/collections.ts";
 import { DAY, historyBoundary, historyStats, rangeStart, rateDeal } from "../src/priceHistory.ts";
@@ -1223,4 +1223,70 @@ test("advanced filters and counts agree for tags, player modes, release scope an
   assert.deepEqual(filterAndSortWishlist([game, upcoming], { ...createResetFilters(), releaseScope: "upcoming" }, "priority"), [upcoming]);
   for (const { key } of getActiveFilterTags(filters, { mode: "wishlist" }))
     assert.ok(!getActiveFilterTags(clearSingleFilter(filters, key), { mode: "wishlist" }).some(t => t.key === key));
+});
+
+test("applyWishlistResponseToCache does not pin all-fallback App ID responses for 5 minutes", () => {
+  clearWishlistUiCache();
+  applyWishlistResponseToCache(
+    {
+      status: "ok",
+      items: [makeGame({ appId: 101, name: "App 101" }), makeGame({ appId: 202, name: "App 202" })],
+      country: "US",
+      itadConfigured: false,
+      itadError: null,
+    },
+    "req-fallback",
+    "US"
+  );
+  assert.equal(uiStateCache.games.length, 2);
+  assert.equal(uiStateCache.fetchedAt, 0);
+  assert.equal(uiStateCache.requestKey, null);
+  clearWishlistUiCache();
+});
+
+test("notable deal classification filters tiny wiggles and increases while keeping good deals", () => {
+  const now = 1_800_000_000_000;
+  assert.equal(normalizeNotifyMode(undefined), "off");
+  assert.equal(normalizeNotifyMode(false), "off");
+  assert.equal(normalizeNotifyMode(true), "deals");
+  assert.equal(normalizeNotifyMode("deals"), "deals");
+  assert.equal(normalizeNotifyMode("all"), "all");
+
+  const base = observe(emptyJournal(), [makeGame({
+    priceCents: 2000, originalPriceCents: 4000, discountPct: 50,
+    itad: { lowest: { priceCents: 1800, currency: "USD" } },
+  })], "US", "a", true, true, now);
+
+  // Tiny 2.5% keyshop wiggle (even at 50%+ off) is recorded in history but NOT notable
+  const wiggle = observe(base, [makeGame({
+    priceCents: 1950, originalPriceCents: 4000, discountPct: 51,
+    itad: { lowest: { priceCents: 1800, currency: "USD" } },
+  })], "US", "a", true, true, now + 10);
+  assert.equal(wiggle.events[0].kind, "Price drops");
+  assert.equal(isNotableDeal(wiggle.events[0]), false);
+
+  // 7.5% drop on a near-low / 50%+ off game IS notable
+  const goodDrop = observe(base, [makeGame({
+    priceCents: 1850, originalPriceCents: 4000, discountPct: 54,
+    itad: { lowest: { priceCents: 1800, currency: "USD" } },
+  })], "US", "a", true, true, now + 20);
+  assert.equal(isNotableDeal(goodDrop.events[0]), true);
+
+  // 20% drop from full price IS notable even without ITAD low or 50%+ discount
+  const fullBase = observe(emptyJournal(), [makeGame({ priceCents: 5000, originalPriceCents: 5000, discountPct: 0 })], "US", "a", true, true, now);
+  const noticeable = observe(fullBase, [makeGame({ priceCents: 4000, originalPriceCents: 5000, discountPct: 20 })], "US", "a", true, true, now + 30);
+  assert.equal(isNotableDeal(noticeable.events[0]), true);
+
+  // 10% drop from full price (not near low, < 50% off) is NOT notable
+  const smallSale = observe(fullBase, [makeGame({ priceCents: 4500, originalPriceCents: 5000, discountPct: 10 })], "US", "a", true, true, now + 40);
+  assert.equal(isNotableDeal(smallSale.events[0]), false);
+
+  // Price increase is never notable
+  const increase = observe(base, [makeGame({ priceCents: 4000, originalPriceCents: 4000, discountPct: 0 })], "US", "a", true, true, now + 50);
+  assert.equal(increase.events[0].kind, "Price increases");
+  assert.equal(isNotableDeal(increase.events[0]), false);
+
+  // Historical lows and new bundles are always notable
+  assert.equal(isNotableDeal({ at: now, appId: 1, name: "X", kind: "Historical lows", description: "$5" }), true);
+  assert.equal(isNotableDeal({ at: now, appId: 1, name: "X", kind: "New bundles", description: "Bundle" }), true);
 });

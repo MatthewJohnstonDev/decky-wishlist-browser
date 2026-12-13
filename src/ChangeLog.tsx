@@ -3,7 +3,7 @@ import { DialogButton, Focusable } from "@decky/ui";
 import { toaster } from "@decky/api";
 import type { WishlistGame } from "./types";
 import { readDocument, writeDocument } from "./userData";
-import { emptyJournal, observe, type Journal } from "./changes";
+import { emptyJournal, isNotableDeal, normalizeNotifyMode, observe, type Journal, type NotifyMode } from "./changes";
 
 export function useJournal(account: string, ready: boolean, games: WishlistGame[], region: string,
                            prices: string, complete: boolean, familyReady: boolean) {
@@ -21,9 +21,20 @@ export function useJournal(account: string, ready: boolean, games: WishlistGame[
         await writeDocument(account, "changes", revision, next);
       setError(false);
       setLog(next);
-      if (!notified.current && data.notify && next.events.some(e => e.at > next.seen)) {
-        notified.current = true;
-        toaster.toast({ title: "Wishlist Browser", body: next.events.filter(e => e.at > next.seen).length + " unseen changes" });
+      const mode = normalizeNotifyMode(data.notify);
+      if (!notified.current && mode !== "off") {
+        const unseen = next.events.filter(e => e.at > next.seen);
+        const matches = mode === "deals" ? unseen.filter(isNotableDeal) : unseen;
+        if (matches.length) {
+          notified.current = true;
+          const uniqueGames = new Set(matches.map(e => e.appId)).size;
+          const body = mode === "deals"
+            ? (uniqueGames === 1
+                ? `${matches[0].name}: ${matches[0].kind === "Historical lows" ? "New all-time low · " + matches[0].description : matches[0].description}`
+                : `${uniqueGames} notable deals in What’s Changed`)
+            : `${matches.length} unseen ${matches.length === 1 ? "change" : "changes"}`;
+          toaster.toast({ title: "Wishlist Browser", body });
+        }
       }
     }).catch(() => { baseline.current = ""; setError(true); });
   };
@@ -52,7 +63,11 @@ export function ChangeLog({ journal, games, open }: { journal: ReturnType<typeof
   const [limit, more] = useState(40);
   const events = log.events.filter(e => e.at > (days ? Date.now() - days * 86400000 : log.seen));
   const byId = new Map(games.map(g => [g.appId, g]));
-  const filtered = events.filter(e => !category || e.kind === category);
+  const notableCount = events.filter(isNotableDeal).length;
+  const filtered = events.filter(e => !category || (category === "__deals__" ? isNotableDeal(e) : e.kind === category));
+  const notifyMode = normalizeNotifyMode(log.notify);
+  const notifyLabel = notifyMode === "deals" ? "Good deals" : notifyMode === "all" ? "All" : "Off";
+  const nextNotify: Record<NotifyMode, Journal["notify"]> = { off: "deals", deals: "all", all: false };
   const row = { display: "flex", flexWrap: "wrap", gap: 8 } as const;
   const chip = (s: string, on: boolean, click: () => void) => <Focusable key={s} focusClassName="dwb-focused"
     className={"dwb-chip" + (on ? " dwb-chip-active" : "")} onClick={click} onActivate={click}>{s}</Focusable>;
@@ -60,12 +75,14 @@ export function ChangeLog({ journal, games, open }: { journal: ReturnType<typeof
     <Focusable flow-children="row" style={row}>
       {[0, 7, 30].map(n => chip(n ? n + " days" : "Unseen", days === n, () => { range(n); choose(""); more(40); }))}
       {chip("Mark all as seen", false, () => { choose(""); update(old => ({ ...old, seen: log.events[0]?.at ?? old.seen })); })}
-      {chip("Notify on open · " + (log.notify ? "On" : "Off"), !!log.notify, () => update(old => ({ ...old, notify: !old.notify })))}
+      {chip("Notify on open · " + notifyLabel, notifyMode !== "off", () => update(old => ({ ...old, notify: nextNotify[notifyMode] })))}
     </Focusable>
     {error && <span>Couldn’t save change history. Refresh to retry.</span>}
     <Focusable flow-children="row" style={row}>
-      {["", ...new Set(events.map(e => e.kind))].map(k => chip((k || "All") + " · " +
-        events.filter(e => !k || e.kind === k).length, k === category, () => { choose(k); more(40); }))}
+      {chip("All · " + events.length, category === "", () => { choose(""); more(40); })}
+      {notableCount > 0 && chip("Good deals · " + notableCount, category === "__deals__", () => { choose("__deals__"); more(40); })}
+      {[...new Set(events.map(e => e.kind))].map(k => chip(k + " · " +
+        events.filter(e => e.kind === k).length, k === category, () => { choose(k); more(40); }))}
     </Focusable>
     {!filtered.length && <p>No changes in this view. Open or refresh your wishlist later to compare with the last successful check.</p>}
     {filtered.slice(0, limit).map((e, i) => {

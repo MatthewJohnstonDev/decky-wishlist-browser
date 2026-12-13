@@ -182,9 +182,17 @@ export function applyWishlistResponseToCache(
   uiStateCache.itadError = resp.itadError || null;
 
   if (resp.status === "ok") {
-    uiStateCache.games = resp.items || [];
-    uiStateCache.fetchedAt = Date.now();
-    uiStateCache.requestKey = requestKey;
+    const items = resp.items || [];
+    uiStateCache.games = items;
+    const allFallback =
+      items.length > 0 &&
+      items.every(
+        (g) =>
+          (g as WishlistGame & { hasRealName?: boolean }).hasRealName === false ||
+          g.name === `App ${g.appId}`
+      );
+    uiStateCache.fetchedAt = allFallback ? 0 : Date.now();
+    uiStateCache.requestKey = allFallback ? null : requestKey;
   } else {
     uiStateCache.games = [];
     uiStateCache.fetchedAt = 0;

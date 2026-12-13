@@ -11,12 +11,15 @@ interface Observation {
   upcoming?: boolean;
   date?: string;
 }
+export type NotifyMode = "off" | "deals" | "all";
+
 export interface Change {
   at: number;
   appId: number;
   name: string;
   kind: string;
   description: string;
+  notable?: boolean;
 }
 
 export interface Journal {
@@ -25,7 +28,18 @@ export interface Journal {
   previous: Record<string, Observation>;
   events: Change[];
   seen: number;
-  notify?: boolean;
+  notify?: boolean | NotifyMode;
+}
+
+export function normalizeNotifyMode(value: Journal["notify"]): NotifyMode {
+  if (value === "all") return "all";
+  if (value === true || value === "deals") return "deals";
+  return "off";
+}
+
+export function isNotableDeal(change: Change): boolean {
+  if (change.kind === "Historical lows" || change.kind === "New bundles") return true;
+  return change.kind === "Price drops" && change.notable === true;
 }
 
 export const emptyJournal = (): Journal => ({ previous: {}, events: [], seen: 0 });
@@ -38,7 +52,8 @@ export function observe(old: Journal, games: WishlistGame[], region: string, pri
     const before = old.region === region ? old.previous[appId] : undefined;
     const row: Observation = { ...before };
     previous[appId] = row;
-    const add = (kind: string, description: string) => events.push({ kind, description, at: now, appId, name });
+    const add = (kind: string, description: string, notable?: boolean) =>
+      events.push(notable ? { kind, description, at: now, appId, name, notable } : { kind, description, at: now, appId, name });
     if (old.prices !== prices) {
       delete row.amount;
       delete row.low;
@@ -49,8 +64,18 @@ export function observe(old: Journal, games: WishlistGame[], region: string, pri
     if (complete && deal.bestPriceCents != null && deal.currency) {
       const amount = deal.bestPriceCents;
       if (row.amount != null && row.currency === deal.currency && row.amount !== amount) {
-        add(amount < row.amount ? "Price drops" : "Price increases",
-          formatPrice(row.amount, deal.currency) + " → " + formatPrice(amount, deal.currency) + " · " + deal.bestShopName);
+        const dropPct = row.amount > 0 && amount < row.amount
+          ? ((row.amount - amount) * 100) / row.amount
+          : 0;
+        const goodDeal = deal.isHistoricalLow || deal.isNearHistoricalLow || deal.bestDiscountPct >= 50;
+        const notable = amount < row.amount && (
+          amount === 0 || dropPct >= 15 || (dropPct >= 5 && goodDeal)
+        );
+        add(
+          amount < row.amount ? "Price drops" : "Price increases",
+          formatPrice(row.amount, deal.currency) + " → " + formatPrice(amount, deal.currency) + " · " + deal.bestShopName,
+          notable
+        );
       }
       if (game.itad?.lowest?.priceCents != null && (!game.itad.lowest.currency || deal.currency === game.itad.lowest.currency)) {
         if (deal.isHistoricalLow && (row.low === false ||

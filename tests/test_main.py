@@ -2347,6 +2347,70 @@ class PluginEndToEndTest(unittest.TestCase):
         self.assertGreaterEqual(entry.get("retryAfter", 0), 1)
         self.assertEqual(self.plugin._cache.read_hltb_batch([777002]), {})
 
+    def test_store_browse_omits_invalid_flags_splits_errors_and_keeps_cached_names(self):
+        seen_urls = []
+
+        def fake_split_get(url):
+            seen_urls.append(url)
+            if "IStoreBrowseService/GetItems" in url:
+                payload = json.loads(urllib.parse.unquote(url.split("input_json=", 1)[1]))
+                dr = payload["data_request"]
+                self.assertNotIn("include_categories", dr)
+                self.assertNotIn("include_related_items", dr)
+                self.assertNotIn("include_all_purchase_options", dr)
+                ids = [entry["appid"] for entry in payload["ids"]]
+                if len(ids) > 1:
+                    raise urllib.error.HTTPError(url, 500, "Server Error", {}, None)
+                return {
+                    "response": {
+                        "store_items": [
+                            {"appid": ids[0], "name": f"Game {ids[0]}", "visible": True}
+                        ]
+                    }
+                }
+            return {"response": {"tags": []}}
+
+        with mock.patch.object(self.plugin, "_http_get_json", side_effect=fake_split_get):
+            resolved = self.plugin._resolve_store_for_ids_sync([101, 102], "US", True)
+        self.assertEqual(resolved[101]["name"], "Game 101")
+        self.assertEqual(resolved[102]["name"], "Game 102")
+
+        # On a subsequent failed force_refresh, preserve cached store entries instead of App <id>
+        with mock.patch.object(self.plugin, "_http_get_json", side_effect=OSError("offline")):
+            fallback = self.plugin._resolve_store_for_ids_sync([101, 102], "US", True)
+        self.assertEqual(fallback[101]["name"], "Game 101")
+        self.assertEqual(fallback[102]["name"], "Game 102")
+
+        # Single-app profile "options" requests include_all_purchase_options
+        options_urls = []
+
+        def fake_options_get(url):
+            options_urls.append(url)
+            payload = json.loads(urllib.parse.unquote(url.split("input_json=", 1)[1]))
+            self.assertTrue(payload["data_request"].get("include_all_purchase_options"))
+            return {
+                "response": {
+                    "store_items": [
+                        {
+                            "appid": 101,
+                            "name": "Game 101",
+                            "purchase_options": [
+                                {
+                                    "bundleid": 99,
+                                    "purchase_option_name": "Complete Pack",
+                                    "formatted_final_price": "$19.99",
+                                }
+                            ],
+                        }
+                    ]
+                }
+            }
+
+        with mock.patch.object(self.plugin, "_http_get_json", side_effect=fake_options_get):
+            opts = asyncio.run(self.plugin.get_game_profile(101, "US", "options"))
+        self.assertEqual(len(options_urls), 1)
+        self.assertEqual(opts["steamOptions"][0]["id"], 99)
+
 
 if __name__ == "__main__":
     unittest.main()
