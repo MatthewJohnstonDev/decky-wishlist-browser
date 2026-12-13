@@ -41,7 +41,10 @@ export const DETAIL_CSS = `
   scrollbar-width:thin; scrollbar-gutter:stable;
 }
 .dwb-detail-info {
-  display:grid !important; grid-template-columns:minmax(9em,1fr) minmax(0,auto) auto; flex:none; align-items:center;
+  /* Keep the same slots while the selected game's offers and artwork load. */
+  --prices:26em; --stores:18em;
+  display:grid !important; grid-template-columns:minmax(0,1fr) var(--prices) var(--stores);
+  flex:none; align-items:center;
   gap:.7em; min-width:0; padding:.45em .65em; border-radius:.55em;
   border:1px solid rgba(var(--dwb-accent),.24);
   background:linear-gradient(120deg,rgba(var(--dwb-accent),.11),transparent),#101e2ce6;
@@ -69,16 +72,14 @@ export const DETAIL_CSS = `
   display:flex !important; flex-direction:row; align-items:center; gap:.65em; min-width:0;
 }
 .dwb-detail-nav {
-  container:game-title / inline-size; position:relative; height:2.15em;
-  transition:height .18s ease-out; color:#bfd2e2;
+  container:game-title / inline-size; position:relative; height:2.7em; color:#bfd2e2;
 }
-.dwb-detail-nav:has(.dwb-strip[data-open=true]) { height:4.5em; }
 .dwb-strip {
   display:flex; align-items:center; gap:.45em; width:100%; height:100%;
   min-width:0; font-size:.93em;
 }
 .dwb-strip[data-open=false] { display:none; }
-.dwb-strip > span { font-variant-numeric:tabular-nums; white-space:nowrap; font-size:.9em; }
+.dwb-strip > span { flex:none; text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; font-size:.9em; }
 .dwb-details .dwb-strip > button { flex:none; white-space:nowrap; padding:.35em .5em !important; }
 @container game-title (max-width:38em) {
   .dwb-strip > span,.dwb-details .dwb-strip > button:first-child { display:none !important; }
@@ -214,7 +215,7 @@ export const DETAIL_CSS = `
 .dwb-features svg,.dwb-hltb svg { color:rgb(var(--dwb-accent)); vertical-align:-.08em; font-size:.86em; }
 @media (prefers-reduced-motion:reduce) {
   .dwb-backdrop img:last-child { animation:none; }
-  .dwb-detail-nav,.dwb-strip[data-open=true] :is(.dwb-strip-tile,.dwb-strip-selection),.dwb-details .dwb-detail-nav button.dwb-hero { transition:none; }
+  .dwb-strip[data-open=true] :is(.dwb-strip-tile,.dwb-strip-selection),.dwb-details .dwb-detail-nav button.dwb-hero { transition:none; }
 }
 .dwb-details .dwb-game-info button { flex:none; align-self:center; font-size:.92em !important; }
 .dwb-overview .dwb-hltb {
@@ -239,16 +240,21 @@ export const DETAIL_CSS = `
 .dwb-details .dwb-deck-links button[aria-expanded=true] { outline:2px solid currentColor; }
 .dwb-checks { padding:.7em; line-height:1.6; font-size:.9em; background:#172b3c; }
 .dwb-header-price {
-  display:flex; flex-wrap:nowrap; gap:.48em; align-items:center; font-variant-numeric:tabular-nums;
+  display:grid; grid-template-columns:minmax(0,1fr) 4.5em 3.65em 5.1em; gap:.35em; align-items:center; font-variant-numeric:tabular-nums;
   white-space:nowrap; min-width:0; border-left:1px solid #ffffff24; padding-left:.8em;
 }
-.dwb-header-price strong { color:#c5fa76; font-size:1.16em; }
-.dwb-header-price s { color:#a9bbc9; font-size:.88em; }
-.dwb-header-low { font-size:.86em; color:#afc6db; margin-right:.4em; }
+.dwb-detail-info .dwb-header-price[data-long-price=true] {
+  grid-template-columns:minmax(0,1fr) 0 3.65em minmax(5.1em,max-content);
+}
+.dwb-header-price[data-long-price=true] s { display:none; }
+.dwb-header-price[data-long-price=true] strong { font-size:1em; }
+.dwb-header-price strong { grid-column:4; text-align:right; color:#c5fa76; font-size:1.16em; }
+.dwb-header-price s { grid-column:2; text-align:right; color:#a9bbc9; font-size:.88em; }
+.dwb-header-low { grid-column:1; font-size:.86em; color:#afc6db; margin-right:.4em; }
 .dwb-header-low,.dwb-header-price s { overflow:hidden; text-overflow:ellipsis; }
 .dwb-header-low b { color:#e4eff9; margin-left:.2em; }
 .dwb-header-saving {
-  padding:.13em .36em; border-radius:.2em; background:#4c6b22; color:#beee11;
+  grid-column:3; justify-self:end; padding:.13em .36em; border-radius:.2em; background:#4c6b22; color:#beee11;
   font-size:.95em; font-weight:800;
 }
 .dwb-history .dwb-comparison { margin-top:1em; }
@@ -282,33 +288,40 @@ export const DETAIL_CSS = `
   margin:0.71em 0; align-items:center; font-size:0.93em; border-radius:0.43em; }
 .dwb-hltb > div:not(:first-child) { text-align:center; border-left:1px solid #ffffff21; }
 .dwb-hltb strong { display:block; font-size:1.29em; color:white; margin-top:2px; }
-.dwb-details .dwb-detail-actions { min-width:0; gap:.45em; font-size:.91em; }
+.dwb-details .dwb-detail-actions {
+  display:grid !important; grid-template-columns:minmax(0,1fr) 8.8em;
+  min-width:0; gap:.45em; font-size:.91em;
+}
 .dwb-details .dwb-detail-actions button {
-  display:flex; align-items:center; justify-content:center; gap:.4em; max-width:12em; margin:0 !important; padding:.35em .7em !important; box-sizing:border-box;
+  display:flex; align-items:center; justify-content:center; gap:.4em; width:100% !important; margin:0 !important; padding:.35em .7em !important; box-sizing:border-box;
   white-space:nowrap; transform:none !important;
 }
 .dwb-detail-actions button svg { flex:none; }
 .dwb-detail-actions button > span { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.dwb-detail-actions button:last-child { flex:none; }
+.dwb-detail-actions button:last-child { grid-column:2; }
 @media(max-width:1100px) {
-  .dwb-details .dwb-detail-actions button { max-width:9em; }
+  .dwb-detail-info { --stores:16em; }
 }
 @media(max-width:980px) {
-  .dwb-detail-info { gap:.45em; padding:.35em .45em; }
+  .dwb-detail-info { --prices:23em; --stores:10em; gap:.45em; padding:.35em .45em; }
   .dwb-strip-hint { gap:.35em; }
   .dwb-detail-info .dwb-header-price { gap:.35em; font-size:.94em; padding-left:.45em; }
-  .dwb-details .dwb-detail-actions button { max-width:8em; padding-inline:.5em !important; }
+  .dwb-details .dwb-detail-actions { grid-template-columns:minmax(0,1fr) 2.55em; }
+  .dwb-details .dwb-detail-actions button { padding-inline:.5em !important; }
   .dwb-details .dwb-detail-actions button:last-child span { display:none; }
   .dwb-detail-actions button:last-child svg { font-size:1.3em; }
 }
-@media(max-width:760px) {
+@media(max-width:800px) {
+  .dwb-detail-info { --prices:20em; --stores:5.1em; }
   .dwb-details .dwb-detail-actions button > span { display:none; }
   .dwb-header-low > span { display:none; }
   .dwb-header-low b::before { content:"Low "; color:#afc6db; font-weight:400; }
 }
 @media(max-width:580px) {
-  .dwb-detail-info { grid-template-columns:minmax(7em,1fr) minmax(0,auto) auto; }
+  .dwb-detail-info { --prices:15em; }
+  .dwb-header-price { grid-template-columns:minmax(0,1fr) 0 3.45em 4.5em; }
   .dwb-header-price s { display:none; }
+  .dwb-header-price[data-long-price=true] .dwb-header-low { visibility:hidden; }
   .dwb-detail-info .dwb-header-price { padding-left:0; border:none; }
   .dwb-detail-info .dwb-detail-name { font-size:1em; }
   .dwb-detail-info .dwb-strip-hint kbd { font-size:.7em; }
@@ -317,7 +330,7 @@ export const DETAIL_CSS = `
   .dwb-detail-info .dwb-strip-hint kbd { display:none; }
   .dwb-detail-info .dwb-header-price { font-size:.84em; }
   .dwb-detail-info .dwb-header-price strong { overflow:hidden; text-overflow:ellipsis; }
-  .dwb-detail-info { grid-template-columns:minmax(4em,1fr) minmax(0,auto) auto; }
+  .dwb-detail-info { --prices:min(13em,50vw); }
 }
 .dwb-deal-sort { justify-content:space-between; color:#acc5d9; font-size:0.93em; }
 .dwb-deal-sort button { flex:none; }

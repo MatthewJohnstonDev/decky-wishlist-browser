@@ -50,7 +50,7 @@ function useGameStrip(index: number, total: number) {
       if (!width) return;
       // Leave a half tile at either edge and an odd number of whole tiles.
       const em = parseFloat(window.getComputedStyle(row).fontSize);
-      setCapacity(Math.max(1, 2 * Math.round(width / (18 * em)) - 1));
+      setCapacity(Math.max(1, 2 * Math.round(width / (13 * em)) - 1));
     };
     measure();
     const observer = new window.ResizeObserver(measure);
@@ -68,7 +68,7 @@ function useGameStrip(index: number, total: number) {
     "--tiles": count + edges / 2,
     "--gaps": count + edges - 1,
     "--peek": left ? .5 : 0,
-    "--tile-limit": edges ? "100%" : "10em",
+    "--tile-limit": edges ? "100%" : "6.5em",
   } as React.CSSProperties;
   const slot = (pos: number) => ({ "--slot": pos - start } as React.CSSProperties);
   // Keep one non-interactive tile beyond each edge to slide into view.
@@ -365,7 +365,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
                     <div className="dwb-strip-selection" aria-hidden="true" style={strip.slot(index)} />
                   </div>
                   <DialogButton aria-label="Next game" disabled={index === sequence.length - 1} onClick={() => move(1)}>RT <FaChevronRight /></DialogButton>
-                  <span>{index + 1} / {sequence.length}</span>
+                  <span style={{ minWidth: (2 * String(sequence.length).length + 3) + "ch" }}>{index + 1} / {sequence.length}</span>
                 </div>
               </Focusable>
               <HeaderPrice key={game.appId} {...prices} history={history} />

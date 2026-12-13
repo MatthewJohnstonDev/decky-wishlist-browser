@@ -921,6 +921,7 @@ test("Details header shows only meaningful Steam discounts and leaves settled ra
   assert.match(overview, /All-time low.*£10.00.*<s[^>]*>£25.00.*-58%.*£10.50/);
   assert.match(render("Overview", { best: { shop: "Other", price: 500, cut: 50 } }), /-80%.*£5.00/);
   assert.match(render("Overview", { best: { price: 0 } }), /-100%/);
+  assert.match(render("Overview", { best: { price: 125000000 } }), /data-long-price="true"/);
   assert.doesNotMatch(render("Overview", { best: { price: 2500 } }), /dwb-header-saving/);
   assert.doesNotMatch(render("Overview", { best: undefined }), /dwb-header-saving/);
   assert.equal(render("Overview", { loading: true }), overview, "retain known prices during refresh");
