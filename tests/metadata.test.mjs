@@ -541,12 +541,13 @@ test("Details gallery, on-screen bumpers and independent trailer preferences", a
   await view.render(React.createElement(Details));
   const header = nodes(tree).find(n => n.props.className === "dwb-detail-info");
   for (const [label, price] of [["Steam Store", "£15.99"], ["Open Fanatical", "£10.50"]]) {
-    const button = nodes(header).find(n => n.props["aria-label"] === label + " · " + price);
+    const button = nodes(header).find(n => n.props["aria-label"] === label + " · " + price + (label === "Steam Store" ? "" : " · Cheapest"));
     assert.equal(nodes(button).find(n => n.type === "strong").props.children, price);
   }
+  assert.equal(nodes(header).find(n => n.props.className === "dwb-best-store").props.onOKActionDescription, "Open Fanatical");
   const titleArea = nodes(header).find(n => n.props.className === "dwb-detail-nav");
   assert.equal(React.Children.only(titleArea.props.children).props.className, "dwb-strip");
-  assert.deepEqual(nodes(tree).filter(n => n.props.className === "dwb-bumper").map(n => n.props.children), ["LT", "RT", "LB", "RB"]);
+  assert.deepEqual(nodes(tree).filter(n => n.props.className === "dwb-bumper").map(n => n.props.children), ["LT", "RT"]);
   assert.ok(!nodes(tree).some(n => n.props.children === "Game actions"));
   assert.equal(find("onMenuButton").onMenuActionDescription, "Game actions");
   assert.ok(!nodes(header).some(n => n.props.className === "dwb-return"));
@@ -583,15 +584,36 @@ test("Details gallery, on-screen bumpers and independent trailer preferences", a
     .map(n => n.props.children), ["All Deals"]);
   assert.deepEqual(nodes(tree).filter(n => n.props.className?.split(" ").includes("dwb-detail-tab"))
     .map(n => n.props.children), ["All Deals", "Price History"]);
-  await click("Next tab");
+  const selectTab = label => act(async () => nodes(tree).find(n => n.props.children === label && n.props.onActivate).props.onActivate());
+  await selectTab("Price History");
   assert.equal(find("listing").tab, "Price History");
   assert.equal(nodes(tree).find(n => n.props.autoplay !== undefined).key, overviewKey);
   assert.equal(find("sound").sound, false);
-  await click("Previous tab");
+  await selectTab("All Deals");
   assert.equal(find("listing").tab, "All Deals");
   await view.render(React.createElement(Details, { key: "reopen" }));
   assert.equal(find("autoplay").autoplay, false);
   assert.equal(find("sound").sound, false);
+});
+
+test("Details highlights Steam when cheaper and neither store for a tie or a missing price", async t => {
+  const view = await mount(t, { ready: true, count: 1 });
+  let tree;
+  function Details({ price }) {
+    const game = { ...view.games[0], priceCents: price, country: "GB", itad: {
+      current: { shopId: 6, shopName: "Fanatical", priceCents: 1200, currency: "GBP", url: "https://example.org/" },
+    } };
+    tree = view.GameDetailsPage({ game, country: "GB", returnSection: "Wishlist" });
+    return null;
+  }
+  const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  for (const price of [1000, 1200, null]) {
+    await view.render(React.createElement(Details, { price, key: String(price) }));
+    const buttons = nodes(nodes(tree).find(n => n.props.className === "dwb-detail-actions")).filter(n => n.props.onClick);
+    assert.equal(buttons.length, 2);
+    assert.deepEqual(buttons.filter(n => n.props.className === "dwb-best-store").map(n => n.props.onOKActionDescription),
+      price === 1000 ? ["Open Steam Store"] : []);
+  }
 });
 
 test("Details follows the supplied order, keeps the tab and returns the last game", async t => {
@@ -611,7 +633,21 @@ test("Details follows the supplied order, keeps the tab and returns the last gam
     panel().props.onButtonDown({ detail: { button, is_repeat }, preventDefault() {}, stopPropagation() {} });
   });
   const requests = () => view.pending.filter(p => p.method === "get_game_deals");
+  const contentOf = node => React.isValidElement(node) ? [node, ...React.Children.toArray(node.props.children).flatMap(contentOf)] : [];
+  const details = () => contentOf(tree).find(n => n.props.mediaRef).props;
+  const steps = [];
+  details().mediaRef.current = { step: direction => steps.push(direction), togglePlayback: () => steps.push("toggle") };
   await press(6);
+  await press(6, true);
+  await press(5);
+  await act(async () => details().onPlayAction("Pause trailer"));
+  assert.equal(panel().props.onOptionsActionDescription, "Pause trailer");
+  for (const is_repeat of [false, true]) {
+    panel().props.onOptionsButton({ detail: { is_repeat }, preventDefault() {}, stopPropagation() {} });
+  }
+  assert.deepEqual(steps, [1, -1, "toggle"]);
+  assert.equal(contentOf(tree).find(n => n.props.listing).props.tab, "All Deals");
+  await act(async () => contentOf(tree).find(n => n.props.children === "Price History" && n.props.onActivate).props.onActivate());
   await press(8, true);
   await press(7);
   await press(7);
@@ -1717,15 +1753,20 @@ test("Details gallery stays visible while navigating games and moving down", asy
   assert.equal(open(), true);
   await next();
   assert.equal(open(), true);
-  const slot = label => nodes(tree).find(n => n.props.className === "dwb-strip-tile" &&
-    n.props.children.props["aria-label"] === label)?.props.style["--slot"];
-  assert.equal(slot("Game 3"), 2);
+  const slot = label => parseFloat(nodes(tree).find(n => n.props.className === "dwb-strip-tile" &&
+    n.props.children.props["aria-label"] === label)?.props.style["--x"]);
+  const width = () => nodes(tree).find(n => n.props.className === "dwb-strip-track").props.style["--tile"];
+  const initialWidth = width();
+  const initialX = slot("Game 3");
   await next();
-  assert.equal(slot("Game 3"), 1);
+  assert.equal(width(), initialWidth);
+  const midX = slot("Game 3");
+  assert.ok(midX < initialX);
   await next();
-  assert.equal(slot("Game 3"), 0);
+  assert.equal(width(), initialWidth);
+  assert.ok(slot("Game 3") < midX);
   await act(async () => panel().onButtonDown({ detail: { button: 7 }, stopPropagation() {}, preventDefault() {} }));
-  assert.equal(slot("Game 3"), 1);
+  assert.equal(slot("Game 3"), midX);
   assert.equal(nodes(tree).filter(n => n.props.className === "dwb-hero").length, 5);
   await act(async () => panel().onKeyDown({ key: "ArrowDown" }));
   assert.equal(open(), true);
@@ -1831,9 +1872,11 @@ test("Media focus previews full screenshots and respects trailer autoplay and pa
     screenshots: ["full1", "full2"], thumbnails: ["small1", "small2"], description: "Explore",
   }));
   const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
-  let overview, player;
+  const mediaRef = { current: null };
+  let overview, player, action;
+  const onPlayAction = label => { action = label; };
   function Preview({ autoplay = false }) {
-    overview = nodes(GameOverview.type({ game: view.games[0], profiles, country: "GB", autoplay }));
+    overview = nodes(GameOverview.type({ game: view.games[0], profiles, country: "GB", autoplay, mediaRef, onPlayAction }));
     const gallery = overview.find(n => n.type.name === "Gallery");
     player = nodes(gallery.type(gallery.props));
     return null;
@@ -1862,6 +1905,17 @@ test("Media focus previews full screenshots and respects trailer autoplay and pa
   await act(async () => trailer().props.onPlaying(false));
   await act(async () => thumbs()[0].props.onGamepadFocus());
   assert.equal(trailer().props.playing, false);
+  assert.deepEqual(player.filter(n => n.props.className === "dwb-bumper").map(n => n.props.children), ["LB", "RB"]);
+  assert.equal(action, "Play trailer");
+  await act(async () => mediaRef.current.togglePlayback());
+  assert.equal(action, "Pause trailer");
+  await act(async () => mediaRef.current.togglePlayback());
+  assert.equal(trailer().props.playing, false);
+  await act(async () => mediaRef.current.step(-1));
+  assert.equal(action, undefined);
+  assert.ok(player.some(n => n.props.src === "full2"));
+  await act(async () => mediaRef.current.step(1));
+  assert.equal(trailer().props.playing, true);
 });
 
 test("Calendar triggers switch sections and collection tabs keep All available", async t => {

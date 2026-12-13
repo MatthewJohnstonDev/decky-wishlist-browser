@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { call } from "@decky/api";
 import { DialogButton, Focusable } from "@decky/ui";
 import { MediaPlayer, type MediaPlayerClass } from "dashjs";
-import { FaCloud, FaTrophy, FaGamepad, FaUsers, FaUser, FaGlobe, FaTools, FaRegClock, FaCheckCircle, FaTv, FaChevronLeft, FaChevronRight, FaExpand, FaCompress, FaPlay, FaPause, FaVolumeMute, FaVolumeUp } from "react-icons/fa";
+import { FaCloud, FaTrophy, FaGamepad, FaUsers, FaUser, FaGlobe, FaTools, FaRegClock, FaCheckCircle, FaTv, FaExpand, FaCompress, FaPlay, FaPause, FaVolumeMute, FaVolumeUp } from "react-icons/fa";
 import { SiProtondb } from "react-icons/si";
 import { DeckCompatIcon } from "./DeckCompatIcon";
 import type { WishlistGame, HltbData } from "./types";
@@ -25,7 +25,14 @@ export interface Profile {
   tier?: string;
   total?: number;
 }
+export interface MediaControls {
+  step: (direction: -1 | 1) => void;
+  togglePlayback: () => void;
+}
+
 interface Props {
+  mediaRef: React.Ref<MediaControls>;
+  onPlayAction: (action?: string) => void;
   facts: React.ReactNode;
   release: string;
   game: WishlistGame;
@@ -177,7 +184,7 @@ function TrailerVideo({ movie, muted, playing, onPlaying, onFailure }: {
   </>;
 }
 
-function Gallery({ data, game, cinema, toggleCinema, autoplay, sound, toggleSound }: Props & {data: Profile}) {
+function Gallery({ data, game, mediaRef, onPlayAction, cinema, toggleCinema, autoplay, sound, toggleSound }: Props & {data: Profile}) {
   const movies = data.trailers ?? [];
   const shots = data.screenshots ?? [];
   const total = movies.length + shots.length;
@@ -216,6 +223,25 @@ function Gallery({ data, game, cinema, toggleCinema, autoplay, sound, toggleSoun
     setPlaying(autoplay);
     if (autoplay) setStarted(true);
   }, [autoplay]);
+  const action = active ? (playing ? "Pause trailer" : "Play trailer") : undefined;
+  useLayoutEffect(() => {
+    onPlayAction?.(action);
+    return () => onPlayAction?.(undefined);
+  }, [action, onPlayAction]);
+  React.useImperativeHandle(mediaRef, () => ({
+    step(direction) {
+      if (total < 2) return;
+      const next = (index + direction + total) % total;
+      const row = rail.current;
+      const focused = row?.parentElement?.querySelector(".gpfocus, .dwb-highlight, :focus");
+      move(next);
+      // Keep the focus ring on the new thumbnail without pulling focus from the rest of Details.
+      if (row && focused && (row.contains(focused) || (!movies[next] && focused.matches(".dwb-trailer-control")))) {
+        focusGamepadElement(null, row.children[next] as HTMLElement);
+      }
+    },
+    togglePlayback() { if (active) play(); },
+  }));
   const caption = active ? active.name : "Screenshot " + (index - movies.length + 1) + " of " + shots.length;
   return <div className="dwb-gallery">
     <div className="dwb-screen" onClick={play}>
@@ -226,8 +252,8 @@ function Gallery({ data, game, cinema, toggleCinema, autoplay, sound, toggleSoun
       {active && !playing && <span className="dwb-play">{error ? "Trailer unavailable · Retry" : <FaPlay />}</span>}
     </div>
     <Focusable flow-children="row" className="dwb-media-controls">
-      {total > 1 && <DialogButton onClick={() => move(index - 1)} aria-label="Previous media"><FaChevronLeft /></DialogButton>}
-      {active && <DialogButton onClick={play} aria-label={playing ? "Pause" : "Play trailer"}>
+      {total > 1 && <DialogButton onClick={() => move(index - 1)} aria-label="Previous media"><span className="dwb-bumper">LB</span></DialogButton>}
+      {active && <DialogButton className="dwb-trailer-control" onClick={play} aria-label={playing ? "Pause" : "Play trailer"}>
         {playing ? <FaPause /> : <FaPlay />}
       </DialogButton>}
       <div className="dwb-media-strip" ref={rail}>
@@ -249,13 +275,13 @@ function Gallery({ data, game, cinema, toggleCinema, autoplay, sound, toggleSoun
           </DialogButton>;
         })}
       </div>
-      {active && <DialogButton aria-label={muted ? "Unmute" : "Mute"} onClick={toggleSound}>
+      {active && <DialogButton className="dwb-trailer-control" aria-label={muted ? "Unmute" : "Mute"} onClick={toggleSound}>
         {muted ? <FaVolumeMute /> : <FaVolumeUp />}
       </DialogButton>}
       <DialogButton className="dwb-expand" aria-label={cinema ? "Exit fullscreen" : "Fullscreen"} onClick={toggleCinema}>
         {cinema ? <FaCompress /> : <FaExpand />}
       </DialogButton>
-      {total > 1 && <DialogButton onClick={() => move(index + 1)} aria-label="Next media"><FaChevronRight /></DialogButton>}
+      {total > 1 && <DialogButton onClick={() => move(index + 1)} aria-label="Next media"><span className="dwb-bumper">RB</span></DialogButton>}
     </Focusable>
   </div>;
 }

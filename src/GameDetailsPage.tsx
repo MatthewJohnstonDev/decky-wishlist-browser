@@ -3,11 +3,11 @@ import { PriceAlertsModal } from "./PriceAlertsModal";
 import { useDetailArt } from "./detailArt";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { call, toaster } from "@decky/api";
-import { DialogButton, DialogButtonPrimary, Focusable, GamepadButton, showModal } from "@decky/ui";
+import { DialogButton, Focusable, GamepadButton, showModal } from "@decky/ui";
 import { FaSteam, FaStore, FaUsers } from "react-icons/fa";
 import { SiEa, SiEpicgames, SiGogdotcom, SiHumblebundle, SiItchdotio, SiUbisoft } from "react-icons/si";
 import { ActionMenu } from "./GameCard";
-import { GameOverview, type Profile } from "./GameOverview";
+import { GameOverview, type MediaControls, type Profile } from "./GameOverview";
 import { DetailCache, useDetailData } from "./detailCache";
 import { HeaderPrice, PriceInsights, usePriceHistory } from "./PriceInsights";
 import { fetchHltb, fetchMetacritic, type Metacritic } from "./metadata";
@@ -23,16 +23,15 @@ const sorts = ["Cheapest first", "Biggest discount", "Ending soon"] as const;
 
 function useGameStrip(index: number, total: number) {
   const track = useRef<HTMLDivElement>(null);
-  const [capacity, setCapacity] = useState(3);
+  const [size, setSize] = useState({ width: 420, tile: 100, gap: 8 });
   useLayoutEffect(() => {
     const row = track.current;
     if (!row) return;
     const measure = () => {
-      const width = row.clientWidth;
-      if (!width) return;
-      // Leave a half tile at either edge and an odd number of whole tiles.
-      const em = parseFloat(window.getComputedStyle(row).fontSize);
-      setCapacity(Math.max(1, 2 * Math.round(width / (13 * em)) - 1));
+      const { clientWidth: width, clientHeight: height } = row;
+      if (!width || !height) return;
+      const gap = parseFloat(window.getComputedStyle(row).fontSize) * .5;
+      setSize({ width, tile: Math.min(width, height * 231 / 87), gap });
     };
     measure();
     const observer = new window.ResizeObserver(measure);
@@ -40,21 +39,19 @@ function useGameStrip(index: number, total: number) {
     return () => observer.disconnect();
   }, []);
 
-  const count = total <= capacity + 1 ? total : capacity;
-  const start = Math.max(0, Math.min(index - Math.floor(count / 2), total - count));
-  const end = start + count;
-  const left = start > 0;
-  const right = end < total;
-  const edges = Number(left) + Number(right);
-  const geometry = {
-    "--tiles": count + edges / 2,
-    "--gaps": count + edges - 1,
-    "--peek": left ? .5 : 0,
-    "--tile-limit": edges ? "100%" : "6.5em",
-  } as React.CSSProperties;
-  const slot = (pos: number) => ({ "--slot": pos - start } as React.CSSProperties);
-  // Keep one non-interactive tile beyond each edge to slide into view.
-  return { track, geometry, slot, start, end, first: Math.max(0, start - 2) };
+  // Keep the capsule size fixed. Only the strip offset changes at either end.
+  const { width, tile, gap } = size;
+  const pitch = tile + gap;
+  const span = total * pitch - gap;
+  const offset = span <= width ? (span - width) / 2 :
+    Math.min(span - width, Math.max(0, index * pitch - (width - tile) / 2));
+  const start = Math.max(0, Math.ceil(offset / pitch - 1e-6));
+  const end = Math.min(total, Math.floor((offset + width + gap) / pitch + 1e-6));
+  const geometry = { "--tile": tile + "px" } as React.CSSProperties;
+  const slot = (pos: number) => ({ "--x": (pos * pitch - offset) + "px" } as React.CSSProperties);
+  // Only let a partial neighbour take focus when some artwork is visible.
+  const buffer = (pos: number) => pos * pitch + tile <= offset + 1 || pos * pitch >= offset + width - 1;
+  return { track, geometry, slot, start, end, buffer, first: Math.max(0, start - 2) };
 }
 
 function ShopIcon({ shop }: { shop: string }) {
@@ -126,6 +123,8 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   const [sound, toggleSound] = useDetailPreference("dwb-trailer-sound");
   const backLabel = "Back to " + returnSection + (returnTab ? " · " + returnTab : "");
   const strip = useGameStrip(index, sequence.length);
+  const media = useRef<MediaControls>(null);
+  const [playAction, setPlayAction] = useState<string>();
   const panel = useRef<HTMLDivElement>(null);
   const [profiles] = useState(() => new DetailCache<Profile>(96, 120_000));
   const [deals] = useState(() => new DetailCache<GameDealsResponse>(24, 60_000, r => !r.itadError));
@@ -182,7 +181,9 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   const money = (price: number) => formatPrice(price, metrics.currency);
   const steamPrice = metrics.steamCents != null ? money(metrics.steamCents)
     : game.isComingSoon ? "Price TBA" : loading ? "…" : "";
-  const retailer = best && !best.steam ? best : null;
+  const retailer = rows.find(offer => !offer.steam);
+  const steamWins = !!retailer && metrics.steamCents != null && metrics.steamCents < retailer.price;
+  const retailerWins = !!retailer && metrics.steamCents != null && retailer.price < metrics.steamCents;
   const release = formatCalendarDate(game.releaseDate, game.releaseText);
   const prices = { game: snapshot, listing: game, tab, best, now, id, country, configured: dealsResp?.itadConfigured, loading };
   const history = usePriceHistory(prices);
@@ -251,7 +252,6 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     setTabIndex(i);
     setTabRequest(n => n + 1);
   };
-  const switchTab = (step: number) => selectTab((tabIndex + step + tabs.length) % tabs.length);
   const move = (step: number) => {
     const next = sequence[index + step];
     if (!next || !step) return;
@@ -284,6 +284,12 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
             back();
           }
         }}
+        onOptionsActionDescription={playAction}
+        onOptionsButton={playAction ? event => {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.detail.is_repeat) media.current?.togglePlayback();
+        } : undefined}
         onMenuActionDescription="Game actions" onMenuButton={actions}
         onButtonDown={event => {
           const { button, is_repeat } = event.detail;
@@ -301,9 +307,8 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
           event.stopPropagation();
           event.preventDefault();
           if (is_repeat) return;
-          setCinema(false);
           if (button === TRIGGER_LEFT || button === TRIGGER_RIGHT) move(button === TRIGGER_LEFT ? -1 : 1);
-          else switchTab(button === BUMPER_LEFT ? -1 : 1);
+          else media.current?.step(button === BUMPER_LEFT ? -1 : 1);
         }}>
         <div className="dwb-detail-layout">
           <div className="dwb-header-frame">
@@ -314,7 +319,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
                   <div ref={strip.track} className="dwb-strip-track" style={strip.geometry}>
                     {sequence.slice(strip.first, strip.end + 2).map((item, offset) => {
                       const pos = strip.first + offset;
-                      const buffer = pos < strip.start - 1 || pos > strip.end;
+                      const buffer = strip.buffer(pos);
                       // Cached and third-party games may not have StoreBrowse artwork yet.
                       const capsule = item.capsuleImage ||
                         "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/" + item.appId + "/capsule_231x87.jpg";
@@ -340,13 +345,15 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
               <HeaderPrice key={game.appId} {...prices} history={history} />
               <Focusable flow-children="row" className="dwb-detail-actions">
                 {retailer && (retailer.url ?
-                  <DialogButtonPrimary aria-label={"Open " + retailer.shop + " · " + money(retailer.price)}
+                  <DialogButton className={retailerWins ? "dwb-best-store" : undefined}
+                    aria-label={"Open " + retailer.shop + " · " + money(retailer.price) + (retailerWins ? " · Cheapest" : "")}
                     onOKActionDescription={"Open " + retailer.shop} onClick={() => visit(retailer)}>
                     <ShopIcon shop={retailer.shop} />
                     <span title={retailer.shop}><small>{retailer.shop}</small><strong>{money(retailer.price)}</strong></span>
-                  </DialogButtonPrimary> :
-                  <span className="dwb-unlinked-offer" title={retailer.shop}><small>{retailer.shop}</small><strong>{money(retailer.price)}</strong></span>)}
-                <DialogButton aria-label={steamPrice ? "Steam Store · " + steamPrice : "Steam Store"}
+                  </DialogButton> :
+                  <span className={retailerWins ? "dwb-unlinked-offer dwb-best-store" : "dwb-unlinked-offer"} title={retailer.shop}><small>{retailer.shop}</small><strong>{money(retailer.price)}</strong></span>)}
+                <DialogButton className={steamWins ? "dwb-best-store" : undefined}
+                  aria-label={steamPrice ? "Steam Store · " + steamPrice + (steamWins ? " · Cheapest" : "") : "Steam Store"}
                   onOKActionDescription="Open Steam Store" onClick={() => visit()}>
                   <FaSteam /><span><small>Steam Store</small>{steamPrice && <strong>{steamPrice}</strong>}</span>
                 </DialogButton>
@@ -358,7 +365,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
               <GameOverview key={country + ":" + game.appId} game={game} country={country}
                 profiles={profiles} nextId={sequence[index + 1]?.appId} previousId={sequence[index - 1]?.appId}
                 hltb={hltb} cinema={cinema} toggleCinema={toggleCinema} autoplay={autoplay} sound={sound} toggleSound={toggleSound}
-                release={release}
+                mediaRef={media} onPlayAction={setPlayAction} release={release}
                 facts={<>
                   <div className="dwb-detail-badges">
                     {game.reviewPercent != null && <span className="dwb-steam-score"
@@ -378,7 +385,6 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
                   {familyCopies > 0 && <div className="dwb-in-family"><FaUsers /> Available in {familyName || "Steam Family"} · {familyCopies} {familyCopies === 1 ? "copy" : "copies"}</div>}
                 </>} />
               <Focusable className="dwb-detail-tabs" flow-children="row">
-                <DialogButton aria-label="Previous tab" onClick={() => switchTab(-1)}><span className="dwb-bumper">LB</span></DialogButton>
                 {tabs.map((label, i) => (
                   <Focusable key={label} focusClassName="dwb-highlight"
                     className={i === tabIndex ? "dwb-detail-tab is-selected" : "dwb-detail-tab"}
@@ -386,7 +392,6 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
                     {label}
                   </Focusable>
                 ))}
-                <DialogButton aria-label="Next tab" onClick={() => switchTab(1)}><span className="dwb-bumper">RB</span></DialogButton>
               </Focusable>
               <div className="dwb-price-panel">
                 <PriceInsights key={game.appId} {...prices} history={history} />
