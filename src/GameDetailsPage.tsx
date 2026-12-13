@@ -6,7 +6,6 @@ import { call, toaster } from "@decky/api";
 import { DialogButton, DialogButtonPrimary, Focusable, GamepadButton, showModal } from "@decky/ui";
 import { FaChevronLeft, FaChevronRight, FaSteam, FaStore, FaArrowLeft, FaUsers } from "react-icons/fa";
 import { SiEa, SiEpicgames, SiGogdotcom, SiHumblebundle, SiItchdotio, SiUbisoft } from "react-icons/si";
-import { ControllerSupportIcon, DeckCompatIcon, getControllerSupportLabel } from "./DeckCompatIcon";
 import { ActionMenu } from "./GameCard";
 import { GameOverview, type Profile } from "./GameOverview";
 import { DetailCache, useDetailData } from "./detailCache";
@@ -15,7 +14,7 @@ import { fetchHltb, fetchMetacritic, type Metacritic } from "./metadata";
 import type { GameDealsResponse, HltbData, WishlistGame } from "./types";
 import { fetchAppFamilyCopyCount, openSteamStorePage, openWebUrl } from "./steamClient";
 import { countdown, detailOffers, formatCalendarDate, formatPrice,
-  formatReviewCount, getDeckCompatInfo, getMetacriticColor, getReviewColor, type StoreOffer } from "./utils";
+  formatReviewCount, getMetacriticColor, getReviewColor, type StoreOffer } from "./utils";
 import { horizontalTarget, revealControl, verticalTarget } from "./detailNavigation";
 import { DETAIL_CSS } from "./detailStyles";
 
@@ -135,7 +134,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   const toggleCinema = useCallback(() => setCinema(v => !v), []);
   const [autoplay, toggleAutoplay] = useDetailPreference("dwb-muted-autoplay");
   const [logos, toggleLogos] = useDetailPreference("dwb-detail-logos");
-  const { scenes, accent, logo } = useDetailArt(game, logos);
+  const { scenes, logo } = useDetailArt(game, logos);
   const [sound, toggleSound] = useDetailPreference("dwb-trailer-sound");
   const strip = useGameStrip(index, sequence.length);
   const panel = useRef<HTMLDivElement>(null);
@@ -173,7 +172,6 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   const dealsResp = useDetailData(deals, country + ":" + appId, getOffers, tab === "All Deals" ? delay : 0);
   const loading = dealsResp === undefined;
 
-  const deckInfo = getDeckCompatInfo(game.deckCategory);
   const [now, setNow] = useState(() => Date.now() / 1000);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now() / 1000), 60000);
@@ -193,7 +191,6 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     return items;
   }, [rows, sort, tab]);
   const money = (price: number) => formatPrice(price, metrics.currency);
-  const controller = getControllerSupportLabel(game.controllerSupport);
   const release = formatCalendarDate(game.releaseDate, game.releaseText);
   const prices = { game: snapshot, listing: game, tab, best, now, id, country, configured: dealsResp?.itadConfigured, loading };
   const history = usePriceHistory(prices);
@@ -280,11 +277,10 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   };
 
   return (
-    <main className={cinema ? "dwb-detail-page dwb-cinema" : "dwb-detail-page"} aria-label="Deals & Details"
-      style={{ "--dwb-accent": accent } as React.CSSProperties}>
+    <main className={cinema ? "dwb-detail-page dwb-cinema" : "dwb-detail-page"} aria-label="Deals & Details">
       <style>{DETAIL_CSS}</style>
       <div className="dwb-backdrop" aria-hidden="true">
-        {scenes.map(scene => <img key={scene.src} crossOrigin="anonymous" src={scene.src} alt="" />)}
+        {scenes.map(src => <img key={src} crossOrigin="anonymous" src={src} alt="" />)}
       </div>
       <Focusable ref={panel} className="dwb-details" flow-children="column" data-dcc-ignore="true"
         onCancelActionDescription={cinema ? "Exit fullscreen" : "Back"}
@@ -361,15 +357,21 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
         </Focusable>
         <div className="dwb-detail-layout">
           <div className="dwb-detail-info">
-            <div className="dwb-detail-name" title={game.name}>{logo ? <img src={logo} crossOrigin="anonymous" alt={game.name} /> : game.name}</div>
-            <HeaderPrice {...prices} history={history} />
-            {sequence.length > 1 && <div className="dwb-strip-hint" data-expanded={strip.open}
-              onClick={strip.show} title="Browse games with LT and RT">
-              <kbd>LT</kbd>
-              <span>Browse games</span>
-              <small>{index + 1} / {sequence.length}</small>
-              <kbd>RT</kbd>
-            </div>}
+            <div className="dwb-strip-hint" data-expanded={strip.open}
+              onClick={sequence.length > 1 ? strip.show : undefined}
+              title={sequence.length > 1 ? "Browse games with LT and RT" : undefined}>
+              {sequence.length > 1 && <kbd>LT</kbd>}
+              <div key={game.appId} className="dwb-detail-name" title={game.name}>{logo ? <img src={logo} crossOrigin="anonymous" alt={game.name} /> : game.name}</div>
+              {sequence.length > 1 && <kbd>RT</kbd>}
+            </div>
+            <HeaderPrice key={game.appId} {...prices} history={history} />
+            <Focusable flow-children="row" className="dwb-detail-actions">
+              {best && !best.steam && best.url &&
+                <DialogButtonPrimary aria-label={"Open " + best.shop} onClick={() => visit(best)}>
+                  <span title={best.shop}>{best.shop}</span>
+                </DialogButtonPrimary>}
+              <DialogButton onClick={() => visit()}>Steam Store</DialogButton>
+            </Focusable>
           </div>
           <div className="dwb-detail-pane">
             <Focusable className="dwb-details-content" flow-children="column">
@@ -379,8 +381,6 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
                 release={release}
                 facts={<>
                   <div className="dwb-detail-badges">
-                    <span><DeckCompatIcon category={game.deckCategory} size={17} />{deckInfo.label}</span>
-                    {controller && <span><ControllerSupportIcon support={game.controllerSupport} />{controller}</span>}
                     {game.reviewPercent != null && <span className="dwb-sentiment" style={{ color: getReviewColor(game.reviewPercent) }}>
                       {game.reviewPercent}% positive ({formatReviewCount(game.reviewCount)})
                     </span>}
@@ -435,14 +435,6 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
                   ))}
                 </>}
               </div>
-            </Focusable>
-            <Focusable flow-children="row" className="dwb-detail-actions">
-              {best && !best.steam && best.url ?
-                <DialogButtonPrimary onClick={() => visit(best)}><span title={best.shop}>Open {best.shop} · {money(best.price)}</span></DialogButtonPrimary> :
-                <span className="dwb-offer-summary">{best ? best.shop + " · " + money(best.price) :
-                  loading ? "Checking offers…" : game.isComingSoon ? "Price TBA" : "No current offers"}</span>}
-              <DialogButton onClick={() => visit()}>Steam Store</DialogButton>
-              <DialogButton onClick={actions}>Game actions</DialogButton>
             </Focusable>
           </div>
         </div>

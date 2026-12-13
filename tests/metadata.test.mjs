@@ -534,6 +534,11 @@ test("Details gallery, on-screen bumpers and independent trailer preferences", a
   const hint = () => nodes(tree).find(n => n.props.className === "dwb-strip-hint").props;
   assert.equal(rail()["data-open"], false);
   assert.equal(hint()["data-expanded"], false);
+  assert.deepEqual(React.Children.toArray(hint().children).map(n => n.props.children), ["LT", "Game 4", "RT"]);
+  const header = nodes(tree).find(n => n.props.className === "dwb-detail-info");
+  assert.ok(nodes(header).some(n => n.props.children === "Steam Store"));
+  assert.ok(!nodes(tree).some(n => n.props.children === "Game actions"));
+  assert.equal(find("onMenuButton").onMenuActionDescription, "Game actions");
   await act(async () => hint().onClick());
   assert.equal(rail()["data-open"], true);
   assert.equal(hint()["data-expanded"], true);
@@ -603,7 +608,7 @@ test("Details follows the supplied order, keeps the tab and returns the last gam
   const layout = child(panel(), "dwb-detail-layout");
   const info = child(layout, "dwb-detail-info");
   const pane = child(layout, "dwb-detail-pane");
-  assert.equal(child(info, "dwb-detail-name").props.children, "Game 2");
+  assert.equal(child(child(info, "dwb-strip-hint"), "dwb-detail-name").props.children, "Game 2");
   assert.equal(React.Children.toArray(info.props.children)[1].props.listing.appId, 2);
   const content = child(pane, "dwb-details-content");
   const [overview, tabs, prices] = React.Children.toArray(content.props.children);
@@ -978,6 +983,7 @@ test("Overview ignores old media after switching games and works without ProtonD
   assert.deepEqual(gallery.props.data.screenshots, ["second"]);
   assert.deepEqual(gallery.props.data.genres, ["Indie"]);
   assert.equal(gallery.props.data.tier, undefined);
+  assert.ok(nodes(tree).some(n => n.props["aria-label"]?.includes("ProtonDB Unrated")));
 });
 
 test("Overview keeps store information below the player and expands tags independently", async t => {
@@ -1640,14 +1646,6 @@ test("Discover warms neighbouring feeds after a pause and reuses the requested p
   assert.ok(ui.uiStateCache.hotDealsRequestKey.includes("steam_popular"));
 });
 
-test("Artwork accents ignore transparent pixels and keep dominant colours bright", () => {
-  const { artworkAccent } = load("detailArt.ts", { react: React });
-  const accent = (...values) => artworkAccent(new Uint8ClampedArray(values));
-  assert.equal(accent(120,120,120,255,255,0,0,0), accent());
-  assert.equal(accent(220,10,10,255,0,80,0,255), "252, 151, 151");
-  assert.equal(accent(0,0,100,255), "151, 151, 252");
-});
-
 test("Artwork swaps on load, discards outdated requests and respects text titles", async t => {
   const view = await mount(t, { ready: true, count: 3 });
   const { useDetailArt } = load("detailArt.ts", { react: React });
@@ -1673,6 +1671,7 @@ test("Artwork swaps on load, discards outdated requests and respects text titles
   assert.match(result.logo, /1\/logo.png$/);
   await show(2);
   assert.equal(result.logo, "");
+  assert.deepEqual(result.scenes, [images[0].src], "keep the previous backdrop until the next loads");
   await show(3, false);
   assert.equal(images[2].onload, null);
   assert.equal(images[3].onload, null);
@@ -1680,7 +1679,7 @@ test("Artwork swaps on load, discards outdated requests and respects text titles
   images[4].onerror();
   assert.equal(images[4].src, "header3");
   await act(async () => images[4].onload());
-  assert.deepEqual(result.scenes.map(s => s.src), [images[0].src, "header3"]);
+  assert.deepEqual(result.scenes, [images[0].src, "header3"]);
   assert.equal(result.logo, "");
   await view.unmount();
 });
@@ -1732,4 +1731,36 @@ test("Details strip renews its idle timer on navigation and retracts on Down", a
   await next();
   await view.unmount();
   assert.equal(timers.size, 0);
+});
+
+test("Status buttons show Valve and ProtonDB ratings and still open checks and reports", async t => {
+  const view = await mount(t, { ready: true, count: 1 });
+  const profiles = new detailCache.DetailCache(8, 60000);
+  await profiles.load("GB:1:media", async () => ({}));
+  await profiles.load("GB:1:proton", async () => ({ tier: "Gold" }));
+  let tree, report;
+  const { GameOverview } = load("GameOverview.tsx", {
+    react: React, "./utils": utils, "./steamClient": { openWebUrl: url => { report = url; } },
+    "@decky/api": { call: async () => ({ category: 3, checks: [{ text: "Works", passed: true }] }) },
+  });
+  const game = { ...view.games[0], deckCategory: 2, tags: ["Puzzle"] };
+  function Overview() {
+    tree = GameOverview.type({ game, country: "GB", profiles });
+    return null;
+  }
+  await view.render(React.createElement(Overview));
+  const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  const buttons = () => React.Children.toArray(nodes(tree).find(n => n.props.className === "dwb-deck-links").props.children);
+  const [deck, proton] = buttons();
+  assert.equal(React.Children.toArray(deck.props.children).at(-1), "Playable");
+  assert.equal(React.Children.toArray(proton.props.children).at(-1), "Gold");
+  assert.notEqual(deck.props.style["--status"], proton.props.style["--status"]);
+  proton.props.onClick();
+  assert.equal(report, "https://www.protondb.com/app/1?device=steamDeck");
+  await act(async () => deck.props.onClick());
+  assert.ok(nodes(tree).some(n => n.props.className === "dwb-checks"));
+  assert.equal(buttons()[0].props["aria-expanded"], true);
+  await act(async () => buttons()[0].props.onClick());
+  assert.equal(buttons()[0].props["aria-expanded"], false);
+  assert.equal(React.Children.toArray(buttons()[0].props.children).at(-1), "Verified");
 });

@@ -4,6 +4,8 @@ import { call } from "@decky/api";
 import { DialogButton, Focusable } from "@decky/ui";
 import { MediaPlayer, type MediaPlayerClass } from "dashjs";
 import { FaCloud, FaTrophy, FaGamepad, FaUsers, FaUser, FaGlobe, FaTools, FaRegClock, FaCheckCircle, FaTv, FaChevronLeft, FaChevronRight, FaExpand, FaCompress, FaPlay, FaPause, FaVolumeMute, FaVolumeUp } from "react-icons/fa";
+import { SiProtondb } from "react-icons/si";
+import { DeckCompatIcon } from "./DeckCompatIcon";
 import type { WishlistGame, HltbData } from "./types";
 import { formatHltbHours, getDeckCompatInfo } from "./utils";
 import { openWebUrl } from "./steamClient";
@@ -57,6 +59,7 @@ function useProfile(props: Props, showDeck: boolean) {
   const proton = useSource(props, "proton", true, 300);
   const tags = useSource(props, "tags", !props.game.tags?.length, 300);
   const deck = useSource(props, "deck", showDeck);
+  const cachedDeck = showDeck ? deck : profiles.peek(country + ":" + props.game.appId + ":deck");
 
   // Only warm the adjacent Steam listings, never the video streams. Wait
   // until the current listing has arrived and stop on the next navigation.
@@ -72,7 +75,7 @@ function useProfile(props: Props, showDeck: boolean) {
     }, 350);
     return () => { active = false; window.clearTimeout(timer); };
   }, [media, profiles, country, nextId, previousId]);
-  return { data: { ...media, ...tags, ...proton, ...deck }, loading: media === undefined,
+  return { data: { ...media, ...tags, ...proton, ...cachedDeck }, checkingProton: proton === undefined, loading: media === undefined,
     checkingDeck: showDeck && deck === undefined };
 }
 
@@ -264,12 +267,17 @@ function featureIcon(label: string) {
   return FaCheckCircle;
 }
 
+const protonColours: Record<string, string> = {
+  Native: "#70da9d", Platinum: "#b6e4ff", Gold: "#ffd266", Silver: "#cdd5e1",
+  Bronze: "#efa778", Borked: "#ff8585",
+};
+
 export const GameOverview = React.memo(function GameOverview(props: Props) {
   const { game, hltb } = props;
   const [expanded, setExpanded] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const [showDeck, setShowDeck] = useState(false);
-  const { data, loading, checkingDeck } = useProfile(props, showDeck);
+  const { data, loading, checkingProton, checkingDeck } = useProfile(props, showDeck);
   const box = useRef<HTMLDivElement>(null);
   const hasMedia = !!(data.trailers?.length || data.screenshots?.length);
   const description = data.description || game.shortDescription;
@@ -287,7 +295,10 @@ export const GameOverview = React.memo(function GameOverview(props: Props) {
   const studio = publisher || game.developers?.join(", ");
   const features = data.features ?? [];
   const moreTags = tags.length > 5 || features.length > 4;
-  const tier = data.tier ? "ProtonDB · " + data.tier : "ProtonDB reports";
+  const category = data.category ?? game.deckCategory;
+  const deck = getDeckCompatInfo(category);
+  const tier = data.tier || (checkingProton ? "…" : "Unrated");
+  const deckAction = showDeck ? "Hide Deck checks" : "Show Deck checks";
   useEffect(() => {
     if (showAll) box.current?.querySelector(".dwb-game-info")?.scrollIntoView({ block: "nearest" });
   }, [showAll]);
@@ -332,9 +343,15 @@ export const GameOverview = React.memo(function GameOverview(props: Props) {
           ))}
         </div>}
         <Focusable flow-children="row" className="dwb-deck-links">
-          <DialogButton onClick={() => setShowDeck(v => !v)}>{showDeck ? "Hide Deck checks" : "Deck checks"}</DialogButton>
-          <DialogButton onClick={() => openWebUrl("https://www.protondb.com/app/" + game.appId + "?device=steamDeck")}>
-            {tier} ↗
+          <DialogButton aria-expanded={showDeck} aria-label={deck.label + ". " + deckAction}
+            onOKActionDescription={deckAction} onClick={() => setShowDeck(v => !v)}
+            style={{ "--status": deck.color } as React.CSSProperties}>
+            <DeckCompatIcon category={category} size={18} /> {deck.shortLabel}
+          </DialogButton>
+          <DialogButton aria-label={"ProtonDB " + tier + ". Open Steam Deck reports"} onOKActionDescription="Open ProtonDB reports"
+            style={{ "--status": protonColours[tier] ?? "#a4b3c4" } as React.CSSProperties}
+            onClick={() => openWebUrl("https://www.protondb.com/app/" + game.appId + "?device=steamDeck")}>
+            <SiProtondb aria-hidden="true" /> {tier}
           </DialogButton>
         </Focusable>
       </div>
@@ -359,7 +376,7 @@ export const GameOverview = React.memo(function GameOverview(props: Props) {
         </DialogButton>}
       </div>}
     {showDeck && <div className="dwb-checks">
-      <strong>Valve · {getDeckCompatInfo(data.category ?? game.deckCategory).label}</strong>
+      <strong>Valve · {deck.label}</strong>
       {data.checks?.map(c => <div key={c.text}>{c.passed ? "✓ " : "• "}{c.text}</div>)}
       {!data.checks?.length && <div>{checkingDeck ? "Loading Deck checks…" : "No detailed Valve checks available."}</div>}
       <small>{data.total ? data.total + " community reports. " : ""}ProtonDB tiers cover Linux overall. Open reports for Deck performance and settings.</small>

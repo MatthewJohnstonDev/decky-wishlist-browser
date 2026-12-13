@@ -1,28 +1,6 @@
 import { useEffect, useState } from "react";
 import type { WishlistGame } from "./types";
 
-const fallback = "131, 205, 250";
-
-// Group similar hues so that shadows and highlights vote for the same colour.
-export function artworkAccent(pixels: Uint8ClampedArray): string {
-  const votes = new Array<number>(24).fill(0);
-  for (let i = 0; i < pixels.length; i += 4) {
-    const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
-    const max = Math.max(r, g, b), delta = max - Math.min(r, g, b);
-    if (pixels[i + 3] < 128 || max < 45 || delta < 24) continue;
-    const hue = max === r ? (g - b) / delta : max === g ? 2 + (b - r) / delta : 4 + (r - g) / delta;
-    votes[Math.round((hue + 6) * 4) % 24] += delta;
-  }
-  const peak = Math.max(...votes);
-  if (!peak) return fallback;
-  // Keep all accents light enough for text on the dark panel.
-  const hue = votes.indexOf(peak) / 4;
-  return [0, 4, 2].map(offset => {
-    const k = (hue + offset) % 6;
-    return Math.round(151 + 101 * Math.max(0, Math.min(1, Math.max(2 - k, k - 4))));
-  }).join(", ");
-}
-
 function sample(image: HTMLImageElement) {
   const canvas = document.createElement("canvas");
   canvas.width = 40;
@@ -33,11 +11,9 @@ function sample(image: HTMLImageElement) {
   return ctx.getImageData(0, 0, 40, 16).data;
 }
 
-type Scene = { src: string; accent: string };
-
 export function useDetailArt({ appId, heroImage, headerImage }: WishlistGame, logos: boolean) {
   const base = "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/" + appId + "/";
-  const [scenes, setScenes] = useState<Scene[]>([]);
+  const [scenes, setScenes] = useState<string[]>([]);
   const [logo, setLogo] = useState("");
   const logoUrl = base + "logo.png";
 
@@ -46,11 +22,11 @@ export function useDetailArt({ appId, heroImage, headerImage }: WishlistGame, lo
     const image = new window.Image();
     image.crossOrigin = "anonymous";
     const hero = heroImage || base + "library_hero.jpg";
-    const timer = window.setTimeout(() => { image.src = hero; }, 100);
+    // Skip intermediate backdrops when paging faster than the carousel slides.
+    const timer = window.setTimeout(() => { image.src = hero; }, 220);
     image.onload = () => {
-      const pixels = sample(image);
-      const scene = { src: image.src, accent: pixels ? artworkAccent(pixels) : fallback };
-      setScenes(old => [...old.slice(-1).filter(s => s.src !== scene.src), scene]);
+      const src = image.src;
+      setScenes(old => [...old.slice(-1).filter(previous => previous !== src), src]);
     };
     image.onerror = () => {
       if (headerImage && image.src !== headerImage) {
@@ -87,6 +63,5 @@ export function useDetailArt({ appId, heroImage, headerImage }: WishlistGame, lo
     };
   }, [logoUrl, logos]);
 
-  return { scenes, accent: scenes[scenes.length - 1]?.accent ?? fallback,
-    logo: logos && logo === logoUrl ? logo : "" };
+  return { scenes, logo: logos && logo === logoUrl ? logo : "" };
 }
