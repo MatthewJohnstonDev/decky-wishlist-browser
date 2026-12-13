@@ -1,7 +1,56 @@
 import React, { useState } from "react";
-import { DialogBody, DialogButton, DialogFooter, DialogHeader, Focusable, ModalRoot } from "@decky/ui";
+import { DialogBody, DialogButton, DialogFooter, DialogHeader, Dropdown, Focusable, ModalRoot } from "@decky/ui";
 import { FaCheck, FaList, FaThLarge } from "react-icons/fa";
-import { DEFAULT_VIEW, type CardField, type CardView } from "./types";
+import { DEFAULT_VIEW, type CardField, type CardView, type WishlistSettings, type SortMode, type HltbDisplayMode, type ItadDrmFilter } from "./types";
+
+const DEFAULT_SORT_OPTIONS: { data: SortMode; label: string }[] = [
+  { data: "discount", label: "Biggest Discount" },
+  { data: "savings", label: "Biggest Savings (Amount Off)" },
+  { data: "priority", label: "Wishlist Priority" },
+  { data: "price_asc", label: "Price (Low → High)" },
+  { data: "best_buys", label: "Best Buys" },
+  { data: "ending_soon", label: "Ending Soon" },
+  { data: "deal_score", label: "Best vs Historical Low" },
+  { data: "reviews", label: "Highest Rated" },
+  { data: "metacritic", label: "Highest Metacritic" },
+  { data: "hltb_asc", label: "Shortest to Beat (HLTB)" },
+  { data: "release_date", label: "Release Date (Newest)" },
+  { data: "release_date_asc", label: "Release Date (Oldest)" },
+  { data: "date_added", label: "Recently Added" },
+];
+
+const HLTB_OPTIONS: { data: HltbDisplayMode; label: string }[] = [
+  { data: "off", label: "Off" },
+  { data: "main", label: "Main Story" },
+  { data: "main_extra", label: "Main + Extras" },
+  { data: "completionist", label: "Completionist" },
+  { data: "all", label: "All Styles" },
+];
+
+const CARDS_PER_ROW_OPTIONS = [
+  { data: 2, label: "2 Columns (Large)" },
+  { data: 3, label: "3 Columns (Balanced)" },
+  { data: 4, label: "4 Columns (Compact)" },
+];
+
+const ITAD_DRM_OPTIONS: { data: ItadDrmFilter; label: string }[] = [
+  { data: "all", label: "All Platforms / DRM" },
+  { data: "steam", label: "Steam Keys Only" },
+  { data: "steam_gog", label: "Steam & GOG / DRM-Free" },
+];
+
+const COUNTRY_OPTIONS = [
+  { data: "AUTO", label: "Auto (From Steam)" },
+  { data: "US", label: "United States (US)" },
+  { data: "GB", label: "United Kingdom (GB)" },
+  { data: "DE", label: "Germany (DE)" },
+  { data: "FR", label: "France (FR)" },
+  { data: "CA", label: "Canada (CA)" },
+  { data: "AU", label: "Australia (AU)" },
+  { data: "JP", label: "Japan (JP)" },
+  { data: "BR", label: "Brazil (BR)" },
+  { data: "PL", label: "Poland (PL)" },
+];
 
 const labels: Record<CardField, string> = {
   reviews: "Steam reviews",
@@ -21,11 +70,15 @@ const presets: Record<string, CardField[]> = {
 
 interface Props {
   initial: CardView;
-  onSave: (view: CardView) => Promise<void>;
+  settings: WishlistSettings;
+  onSave: (changes: Partial<WishlistSettings>) => Promise<void>;
   closeModal?: () => void;
 }
 
-export function ViewModal({ initial, onSave, closeModal }: Props) {
+export function ViewModal({ initial, settings, onSave, closeModal }: Props) {
+  const [general, setGeneral] = useState(false);
+  const [changes, setChanges] = useState<Partial<WishlistSettings>>({});
+  const draft = { ...settings, ...changes };
   const [layout, setLayout] = useState(initial.layout);
   const [selected, setSelected] = useState(initial.fields);
   const [saving, setSaving] = useState(false);
@@ -36,7 +89,7 @@ export function ViewModal({ initial, onSave, closeModal }: Props) {
   const save = async () => {
     setSaving(true);
     try {
-      await onSave({ layout, fields: selected });
+      await onSave({ ...changes, cardView: { layout, fields: selected } });
       closeModal?.();
     } catch {
       setError(true);
@@ -54,10 +107,33 @@ export function ViewModal({ initial, onSave, closeModal }: Props) {
     </DialogButton>
   );
   const row = { display: "flex", gap: 8, marginBottom: 8 };
+  const setting = (label: string, key: keyof WishlistSettings, options: { data: string | number; label: string }[]) => (
+    <Focusable flow-children="row" style={{ ...row, alignItems: "center" }}>
+      <span style={{ flex: "0 0 36%", fontSize: 14 }}>{label}</span>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <Dropdown rgOptions={options} selectedOption={draft[key]} disabled={saving}
+          onChange={option => setChanges(previous => ({ ...previous, [key]: option.data }))} />
+      </div>
+    </Focusable>
+  );
   return (
     <ModalRoot closeModal={closeModal} onCancel={closeModal}>
-      <DialogHeader>Display settings</DialogHeader>
+      <DialogHeader>Settings</DialogHeader>
       <DialogBody>
+        <Focusable flow-children="row" style={row}>
+          {choice("Cards", !general, () => setGeneral(false))}
+          {choice("Browsing", general, () => setGeneral(true))}
+        </Focusable>
+        {general ? <>
+          {setting("Default wishlist sort", "defaultSort", DEFAULT_SORT_OPTIONS)}
+          {setting("HLTB display", "hltbDisplay", HLTB_OPTIONS)}
+          <Focusable flow-children="row" style={row}>
+            {choice("Auto-fetch HLTB times", draft.autoFetchHltb,
+              () => setChanges(prev => ({ ...prev, autoFetchHltb: !draft.autoFetchHltb })))}
+          </Focusable>
+          {setting("DRM platform", "itadDrmFilter", ITAD_DRM_OPTIONS)}
+          {setting("Store country", "country", COUNTRY_OPTIONS)}
+        </> : <>
         <Focusable flow-children="row" style={row}>
           {choice("Grid", layout === "grid", () => setLayout("grid"), <FaThLarge />)}
           {choice("List", layout === "list", () => setLayout("list"), <FaList />)}
@@ -74,8 +150,9 @@ export function ViewModal({ initial, onSave, closeModal }: Props) {
               choice(labels[field], selected.includes(field), () => toggle(field)))}
           </Focusable>
         ))}
-        <div style={{ fontSize: 13 }}>Calendar dates always appear. Playtime uses your Decky settings.</div>
-        {error && <div role="alert">Couldn’t save this view. Please try again.</div>}
+        {setting("Cards per row", "cardsPerRow", CARDS_PER_ROW_OPTIONS)}
+        </>}
+        {error && <div role="alert">Couldn’t save settings. Please try again.</div>}
       </DialogBody>
       <DialogFooter>
         <Focusable flow-children="row" style={{ ...row, width: "100%" }}>

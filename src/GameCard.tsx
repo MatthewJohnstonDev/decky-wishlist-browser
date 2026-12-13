@@ -85,7 +85,9 @@ interface ActionMenuProps {
 
 export function ActionMenu({ title, actions, reason, closeModal }: ActionMenuProps) {
   return (
-    <ModalRoot closeModal={closeModal} onCancel={closeModal}>
+    <ModalRoot className="dwb-action-menu" closeModal={closeModal} onCancel={closeModal}>
+      <style>{`.dwb-action-menu { width:min(360px,86vw) !important; min-width:0 !important; box-sizing:border-box; overflow-wrap:anywhere; }
+        .dwb-action-menu button { width:100% !important; min-width:0 !important; text-align:left; white-space:normal; }`}</style>
       <DialogHeader>{title}</DialogHeader>
       <DialogBody>
         {reason && <div style={{ color: "#a5d9fa", fontSize: 14, marginBottom: 10, whiteSpace: "normal", overflowWrap: "anywhere" }}>{reason}</div>}

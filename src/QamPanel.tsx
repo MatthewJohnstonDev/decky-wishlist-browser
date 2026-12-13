@@ -5,7 +5,6 @@ import React, { useEffect, useState } from "react";
 import { call, openFilePicker, toaster } from "@decky/api";
 import {
   ButtonItem,
-  DropdownItem,
   Field,
   Navigation,
   PanelSection,
@@ -25,11 +24,8 @@ import {
 import {
   WISHLIST_ROUTE,
   type DiagnosticsResponse,
-  type HltbDisplayMode,
   type IgnoredAppEntry,
-  type ItadDrmFilter,
   type ItadShop,
-  type SortMode,
   type WishlistResponse,
   type WishlistSettings,
 } from "./types";
@@ -41,55 +37,6 @@ import {
   uiStateCache,
   WISHLIST_CACHE_TTL_MS,
 } from "./uiStateCache";
-
-const DEFAULT_SORT_OPTIONS: { data: SortMode; label: string }[] = [
-  { data: "discount", label: "Biggest Discount" },
-  { data: "savings", label: "Biggest Savings (Amount Off)" },
-  { data: "priority", label: "Wishlist Priority" },
-  { data: "price_asc", label: "Price (Low → High)" },
-  { data: "best_buys", label: "Best Buys" },
-  { data: "ending_soon", label: "Ending Soon" },
-  { data: "deal_score", label: "Best vs Historical Low" },
-  { data: "reviews", label: "Highest Rated" },
-  { data: "metacritic", label: "Highest Metacritic" },
-  { data: "hltb_asc", label: "Shortest to Beat (HLTB)" },
-  { data: "release_date", label: "Release Date (Newest)" },
-  { data: "release_date_asc", label: "Release Date (Oldest)" },
-  { data: "date_added", label: "Recently Added" },
-];
-
-const HLTB_OPTIONS: { data: HltbDisplayMode; label: string }[] = [
-  { data: "off", label: "Off" },
-  { data: "main", label: "Main Story" },
-  { data: "main_extra", label: "Main + Extras" },
-  { data: "completionist", label: "Completionist" },
-  { data: "all", label: "All Styles" },
-];
-
-const CARDS_PER_ROW_OPTIONS = [
-  { data: 2, label: "2 Columns (Large)" },
-  { data: 3, label: "3 Columns (Balanced)" },
-  { data: 4, label: "4 Columns (Compact)" },
-];
-
-const ITAD_DRM_OPTIONS: { data: ItadDrmFilter; label: string }[] = [
-  { data: "all", label: "All Platforms / DRM" },
-  { data: "steam", label: "Steam Keys Only" },
-  { data: "steam_gog", label: "Steam & GOG / DRM-Free" },
-];
-
-const COUNTRY_OPTIONS = [
-  { data: "AUTO", label: "Auto (From Steam)" },
-  { data: "US", label: "United States (US)" },
-  { data: "GB", label: "United Kingdom (GB)" },
-  { data: "DE", label: "Germany (DE)" },
-  { data: "FR", label: "France (FR)" },
-  { data: "CA", label: "Canada (CA)" },
-  { data: "AU", label: "Australia (AU)" },
-  { data: "JP", label: "Japan (JP)" },
-  { data: "BR", label: "Brazil (BR)" },
-  { data: "PL", label: "Poland (PL)" },
-];
 
 const FALLBACK_SHOPS: ItadShop[] = [
   { id: 61, title: "Steam" },
@@ -638,8 +585,8 @@ export const QamPanel: React.FC = () => {
           </PanelSectionRow>
         </PanelSection>
 
-        {/* Section: HLTB & ITAD Integrations */}
-        <PanelSection title="HLTB & IsThereAnyDeal">
+        {/* Section: ITAD integration */}
+        <PanelSection title="IsThereAnyDeal">
           <PanelSectionRow>
             <TextField
               label="IsThereAnyDeal API Key"
@@ -680,19 +627,6 @@ export const QamPanel: React.FC = () => {
           </PanelSectionRow>
 
           <PanelSectionRow>
-            <DropdownItem
-              label="ITAD Key / DRM Platform"
-              layout="below"
-              childrenContainerWidth="max"
-              rgOptions={ITAD_DRM_OPTIONS}
-              selectedOption={settings.itadDrmFilter}
-              onChange={(opt) =>
-                opt?.data && updateSettings({ itadDrmFilter: opt.data as ItadDrmFilter })
-              }
-            />
-          </PanelSectionRow>
-
-          <PanelSectionRow>
             <ButtonItem
               layout="below"
               description={`Active: ${itadShopSummary}. Choose which storefronts ITAD quotes come from.`}
@@ -702,72 +636,9 @@ export const QamPanel: React.FC = () => {
             </ButtonItem>
           </PanelSectionRow>
 
-          <PanelSectionRow>
-            <DropdownItem
-              label="HLTB Card Display"
-              layout="below"
-              childrenContainerWidth="max"
-              rgOptions={HLTB_OPTIONS}
-              selectedOption={settings.hltbDisplay}
-              onChange={(opt) =>
-                opt?.data && updateSettings({ hltbDisplay: opt.data as HltbDisplayMode })
-              }
-            />
-          </PanelSectionRow>
-
-          <PanelSectionRow>
-            <ToggleField
-              label="Auto-Fetch HLTB Times"
-              description="Check visible games first. Length filters and playtime sorting also check the rest of the list."
-              checked={settings.autoFetchHltb}
-              onChange={(val) => updateSettings({ autoFetchHltb: val })}
-            />
-          </PanelSectionRow>
         </PanelSection>
 
-        {/* Section: Layout & Account */}
-        <PanelSection title="Display & Account">
-          <PanelSectionRow>
-            <DropdownItem
-              label="Default Sort"
-              description="Initial sort order when opening Wishlist Browser."
-              layout="below"
-              childrenContainerWidth="max"
-              rgOptions={DEFAULT_SORT_OPTIONS}
-              selectedOption={settings.defaultSort}
-              onChange={(opt) => {
-                if (opt?.data) {
-                  const nextSort = opt.data as SortMode;
-                  uiStateCache.sortMode = nextSort;
-                  uiStateCache.sortCustomized = false;
-                  updateSettings({ defaultSort: nextSort });
-                }
-              }}
-            />
-          </PanelSectionRow>
-
-          <PanelSectionRow>
-            <DropdownItem
-              label="Cards Per Row"
-              layout="below"
-              childrenContainerWidth="max"
-              rgOptions={CARDS_PER_ROW_OPTIONS}
-              selectedOption={settings.cardsPerRow}
-              onChange={(opt) => opt?.data && updateSettings({ cardsPerRow: Number(opt.data) })}
-            />
-          </PanelSectionRow>
-
-          <PanelSectionRow>
-            <DropdownItem
-              label="Store Country"
-              layout="below"
-              childrenContainerWidth="max"
-              rgOptions={COUNTRY_OPTIONS}
-              selectedOption={settings.country}
-              onChange={(opt) => opt?.data && updateSettings({ country: String(opt.data) })}
-            />
-          </PanelSectionRow>
-
+        <PanelSection title="Account">
           <PanelSectionRow>
             <TextField
               label="SteamID64 Override (Optional)"

@@ -1,4 +1,4 @@
-// The Back button and Display settings sit in different Steam navigation groups.
+// The Back button and Settings sit in different Steam navigation groups.
 // Bridge that boundary, leaving the other header controls and grid to Steam.
 export function browserDownOrRight(browser: HTMLElement, source: EventTarget | null, down: boolean) {
   const control = "button, .DialogButton, [role=button], .dwb-chip";

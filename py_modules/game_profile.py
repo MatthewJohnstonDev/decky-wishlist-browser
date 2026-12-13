@@ -36,7 +36,15 @@ def parse_media(data):
                            "poster": media_url(movie.get("thumbnail")), "sources": sources,
                            "highlight": bool(movie.get("highlight"))})
     movies.sort(key=lambda m: not m["highlight"])
-    shots = [media_url(s.get("path_full")) for s in data.get("screenshots") or [] if isinstance(s, dict)]
+    shots = []
+    thumbs = []
+    for shot in data.get("screenshots") or []:
+        full = media_url(shot.get("path_full")) if isinstance(shot, dict) else None
+        if full:
+            shots.append(full)
+            thumbs.append(media_url(shot.get("path_thumbnail")) or full)
+        if len(shots) == 24:
+            break
     features = {1, 2, 9, 20, 22, 23, 24, 27, 36, 37, 38, 39, 44, 47, 48, 49, 51, 62}
 
     def labels(field, allowed=None):
@@ -46,7 +54,7 @@ def parse_media(data):
 
     priority = {"Single-player", "Multi-player", "Online PvP", "Co-op", "Online Co-op", "Shared/Split Screen Co-op"}
     modes = sorted(labels("categories", features), key=lambda name: name not in priority)
-    return {"trailers": movies[:12], "screenshots": [s for s in shots if s][:24],
+    return {"trailers": movies[:12], "screenshots": shots, "thumbnails": thumbs,
             "description": clean_html_text(data.get("short_description")),
             "features": modes, "genres": labels("genres")}
 

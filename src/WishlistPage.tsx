@@ -238,7 +238,8 @@ const PAGE_CSS = `
     justify-content: center;
     gap: 5px;
   }
-  .dwb-feed-bar .dwb-chip { flex: 1 0 auto; justify-content: center; }
+  .dwb-subtab-items { display:flex; gap:inherit; flex:1; min-width:0; overflow-x:auto; scrollbar-width:none; padding:3px; }
+  .dwb-feed-bar .dwb-chip { flex:1 0 auto; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; justify-content:center; }
   @media (max-width: 800px) {
     .dwb-feed-bar .dwb-chip { padding: 5px 6px; }
     .dwb-feed-bar { gap: 3px; }
@@ -729,10 +730,17 @@ export const WishlistPage: React.FC = () => {
   );
 
   const openView = () => showModal(
-    <ViewModal initial={view} onSave={async (cardView) => {
-      const saved = await call<[Partial<WishlistSettings>], WishlistSettings>("save_settings", { cardView });
+    <ViewModal initial={view} settings={settings} onSave={async (changes) => {
+      const saved = await call<[Partial<WishlistSettings>], WishlistSettings>("save_settings", changes);
       uiStateCache.settings = saved;
       setSettings(saved);
+      if (changes.defaultSort) {
+        uiStateCache.sortCustomized = false;
+        setSortMode(saved.defaultSort);
+      }
+      if (saved.country !== settings.country || saved.itadDrmFilter !== settings.itadDrmFilter) {
+        void loadWishlist(true);
+      }
     }} />
   );
 
@@ -901,7 +909,7 @@ export const WishlistPage: React.FC = () => {
     () => getActiveFilterTags(filters, { mode: "wishlist", country }),
     [filters, country]
   );
-  const hasActiveFilters = !!group || wishlistActiveModalCount > 0 || filters.searchQuery.trim().length > 0;
+  const hasActiveFilters = wishlistActiveModalCount > 0 || filters.searchQuery.trim().length > 0;
 
   const hotDealsActiveModalCount = useMemo(
     () =>
@@ -1099,9 +1107,10 @@ export const WishlistPage: React.FC = () => {
     activeTab === "hot_deals" ? hotDealsFilters.searchQuery.trim() : filters.searchQuery.trim();
   const currentModalFilterCount =
     activeTab === "hot_deals" ? hotDealsActiveModalCount : wishlistActiveModalCount;
-  const currentActiveTags = activeTab === "hot_deals" ? hotDealsActiveTags : group
-    ? [{ key: "collectionId" as const, label: group.name }, ...wishlistActiveTags]
-    : wishlistActiveTags;
+  const currentActiveTags = activeTab === "hot_deals" ? hotDealsActiveTags : wishlistActiveTags;
+  const chooseCollection = (collectionId?: string) => {
+    setFilters(previous => ({ ...previous, collectionId }));
+  };
   const currentHasAnyFilters =
     activeTab === "hot_deals" ? hasActiveHotDealsFilters : hasActiveFilters;
 
@@ -1137,7 +1146,7 @@ export const WishlistPage: React.FC = () => {
       <Focusable
         ref={scrollContainerRef}
         aria-hidden={!!detailsPage}
-        onOptionsActionDescription={<span className="dwb-display-hint">Display settings</span>}
+        onOptionsActionDescription={<span className="dwb-display-hint">Settings</span>}
         onOptionsButton={openView}
         onButtonDown={(event) => {
           const { button, is_repeat } = event.detail;
@@ -1161,11 +1170,22 @@ export const WishlistPage: React.FC = () => {
             }
           } else if (button === GamepadButton.TRIGGER_LEFT || button === GamepadButton.TRIGGER_RIGHT) {
             const step = button === GamepadButton.TRIGGER_LEFT ? -1 : 1;
-            if (activeTab !== "hot_deals") pageCards(step);
+            if (activeTab === "wishlist" && !organizer.groups.length) pageCards(step);
             else if (!is_repeat) {
-              const index = DISCOVER_FEEDS.findIndex(f => f.data === hotDealsSort);
-              const next = (index + step + DISCOVER_FEEDS.length) % DISCOVER_FEEDS.length;
-              chooseFeed(DISCOVER_FEEDS[next].data);
+              let next: number;
+              if (activeTab === "hot_deals") {
+                const index = DISCOVER_FEEDS.findIndex(f => f.data === hotDealsSort);
+                next = (index + step + DISCOVER_FEEDS.length) % DISCOVER_FEEDS.length;
+                chooseFeed(DISCOVER_FEEDS[next].data);
+              } else if (activeTab === "calendar") {
+                next = calendarSubTab === "upcoming" ? 1 : 0;
+                setCalendarSubTab(next ? "recent" : "upcoming");
+              } else {
+                const size = organizer.groups.length + 1;
+                const index = organizer.groups.findIndex(g => g.id === group?.id) + 1;
+                next = (index + step + size) % size;
+                chooseCollection(organizer.groups[next - 1]?.id);
+              }
               const bar = scrollContainerRef.current;
               if (bar && !restoreFeed.current) {
                 bar.scrollTop = 0;
@@ -1282,7 +1302,7 @@ export const WishlistPage: React.FC = () => {
 
         <Focusable flow-children="row" style={{ display: "flex", flexShrink: 0, gap: 8 }}>
           <DialogButton onClick={openView} style={{ width: "auto", minWidth: 90, padding: "8px 14px" }}>
-            <FaSlidersH size={12} /> Display settings
+            <FaSlidersH size={12} /> Settings
           </DialogButton>
           <DialogButton
             onClick={() => {
@@ -1309,6 +1329,7 @@ export const WishlistPage: React.FC = () => {
       </Focusable>
 
       <BrowserToolbar
+        collections={organizer.groups} activeCollection={group?.id} chooseCollection={chooseCollection}
         activeTab={activeTab} setActiveTab={setActiveTab} calendarSubTab={calendarSubTab} setCalendarSubTab={setCalendarSubTab}
         releasedCount={releasedGames.length} recentCount={recentGames.length} unreleasedCount={unreleasedCount}
         filteredCount={filteredGames.length} scopedCount={scopedGames.length} hotDealsSummary={hotDealsSummary}

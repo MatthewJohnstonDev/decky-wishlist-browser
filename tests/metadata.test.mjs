@@ -156,11 +156,11 @@ async function mount(t, { tab = "wishlist", ready = false, length = "any", stale
   };
 }
 
-test("Y opens Display settings from the browser and bumper hints flank the three tabs", async (t) => {
+test("Y opens Settings from the browser and bumper hints flank the three tabs", async (t) => {
   const { page } = await mount(t, { ready: true });
   const children = (node) => React.Children.toArray(node.props.children).filter(React.isValidElement);
   const browser = children(page).find(node => node.props.onOptionsButton);
-  assert.equal(browser.props.onOptionsActionDescription.props.children, "Display settings");
+  assert.equal(browser.props.onOptionsActionDescription.props.children, "Settings");
   assert.equal(browser.props.onOptionsButton().type.name, "ViewModal");
   const toolbar = children(browser).find(node => node.type.name === "BrowserToolbar");
   const bar = children(toolbar.type(toolbar.props)).find(node => node.props.className === "dwb-tab-bar");
@@ -533,28 +533,18 @@ test("Details gallery, on-screen bumpers and independent trailer preferences", a
   const click = label => act(async () => nodes(tree).find(n => n.props["aria-label"] === label).props.onClick());
   const heroes = () => nodes(tree).filter(n => n.props.className === "dwb-hero");
   await view.render(React.createElement(Details));
-  const rail = () => find("data-open");
-  const hint = () => nodes(tree).find(n => n.props.className === "dwb-strip-hint").props;
-  assert.equal(rail()["data-open"], false);
-  assert.equal(hint()["data-expanded"], false);
-  assert.deepEqual(React.Children.toArray(hint().children).map(n => n.props.children), ["LT", "Game 4", "RT"]);
   const header = nodes(tree).find(n => n.props.className === "dwb-detail-info");
   assert.ok(nodes(header).some(n => n.props["aria-label"] === "Steam Store"));
   const titleArea = nodes(header).find(n => n.props.className === "dwb-detail-nav");
-  assert.deepEqual(React.Children.toArray(titleArea.props.children).map(n => n.props.className),
-    ["dwb-strip-hint", "dwb-strip"]);
-  assert.equal(hint().onActivate, hint().onClick);
+  assert.equal(React.Children.only(titleArea.props.children).props.className, "dwb-strip");
+  assert.deepEqual(nodes(tree).filter(n => n.props.className === "dwb-bumper").map(n => n.props.children), ["LT", "RT", "LB", "RB"]);
   assert.ok(!nodes(tree).some(n => n.props.children === "Game actions"));
   assert.equal(find("onMenuButton").onMenuActionDescription, "Game actions");
-  await act(async () => hint().onClick());
-  assert.equal(rail()["data-open"], true);
-  assert.equal(hint()["data-expanded"], true);
   assert.equal(heroes().length, 5);
   assert.equal(heroes()[0].props["data-edge"], "left");
   assert.equal(heroes().at(-1).props["data-edge"], "right");
   assert.equal(heroes()[2].props["aria-current"], true);
   await click("Game 6");
-  assert.equal(rail()["data-open"], true);
   await click("Game 7");
   assert.equal(heroes().at(-1).props["data-edge"], undefined);
   await click("Game 6");
@@ -573,8 +563,6 @@ test("Details gallery, on-screen bumpers and independent trailer preferences", a
   assert.deepEqual(nodes(tree).filter(n => n.props.className?.split(" ").includes("dwb-detail-tab"))
     .map(n => n.props.children), ["All Deals", "Price History"]);
   await click("Next tab");
-  assert.equal(rail()["data-open"], false);
-  assert.equal(hint()["data-expanded"], false);
   assert.equal(find("listing").tab, "Price History");
   assert.equal(nodes(tree).find(n => n.props.autoplay !== undefined).key, overviewKey);
   assert.equal(find("sound").sound, false);
@@ -615,7 +603,7 @@ test("Details follows the supplied order, keeps the tab and returns the last gam
   const layout = child(panel(), "dwb-detail-layout");
   const info = child(child(layout, "dwb-header-frame"), "dwb-detail-info");
   const pane = child(layout, "dwb-detail-pane");
-  assert.equal(child(child(child(info, "dwb-detail-nav"), "dwb-strip-hint"), "dwb-detail-name").props.children, "Game 2");
+  assert.ok(child(info, "dwb-detail-nav"));
   assert.equal(React.Children.toArray(info.props.children)[1].props.listing.appId, 2);
   const content = child(pane, "dwb-details-content");
   const [overview, tabs, prices] = React.Children.toArray(content.props.children);
@@ -790,7 +778,7 @@ test("Details takes over the browser and reveals a paginated game on return", as
   assert.ok(!nodes(view.page).some(node => node.type === view.GameDetailsPage));
 });
 
-test("browser Back has paths to Display settings, active tab, filters and game cards", () => {
+test("browser Back has paths to Settings, active tab, filters and game cards", () => {
   const back = { closest: () => back };
   const display = {};
   const tab = { closest: () => tab, matches: selector => selector.includes(".dwb-tab-bar") };
@@ -1696,18 +1684,8 @@ test("Artwork swaps on load, discards outdated requests and respects text titles
   await view.unmount();
 });
 
-test("Details strip renews its idle timer on navigation and retracts on Down", async t => {
+test("Details gallery stays visible while navigating games and moving down", async t => {
   const view = await mount(t, { ready: true, count: 7 });
-  const original = [window.setTimeout, window.clearTimeout];
-  const timers = new Set();
-  window.setTimeout = (fn, ms) => {
-    if (ms !== 1500) return original[0](fn, ms);
-    const id = () => fn();
-    timers.add(id);
-    return id;
-  };
-  window.clearTimeout = id => { if (!timers.delete(id)) original[1](id); };
-  t.after(() => { [window.setTimeout, window.clearTimeout] = original; });
   let tree;
   function Details() {
     tree = view.GameDetailsPage({ game: view.games[0], games: view.games, country: "US" });
@@ -1716,15 +1694,14 @@ test("Details strip renews its idle timer on navigation and retracts on Down", a
   await view.render(React.createElement(Details));
   const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
   const panel = () => nodes(tree).find(n => n.props.onButtonDown).props;
-  const open = () => nodes(tree).find(n => n.props.className === "dwb-strip").props["data-open"];
+  const open = () => nodes(tree).some(n => n.props.className === "dwb-strip");
   const next = () => act(async () => panel().onButtonDown({ detail: { button: 8 }, stopPropagation() {}, preventDefault() {} }));
-  assert.equal(open(), false);
+  assert.equal(open(), true);
   await next();
   assert.equal(open(), true);
   const slot = label => nodes(tree).find(n => n.props.className === "dwb-strip-tile" &&
     n.props.children.props["aria-label"] === label)?.props.style["--slot"];
   assert.equal(slot("Game 3"), 2);
-  const [old] = timers;
   await next();
   assert.equal(slot("Game 3"), 1);
   await next();
@@ -1732,17 +1709,9 @@ test("Details strip renews its idle timer on navigation and retracts on Down", a
   await act(async () => panel().onButtonDown({ detail: { button: 7 }, stopPropagation() {}, preventDefault() {} }));
   assert.equal(slot("Game 3"), 1);
   assert.equal(nodes(tree).filter(n => n.props.className === "dwb-hero").length, 5);
-  assert.equal(timers.has(old), false);
-  assert.equal(timers.size, 1);
-  await act(async () => [...timers][0]());
-  assert.equal(open(), false);
-  await next();
   await act(async () => panel().onKeyDown({ key: "ArrowDown" }));
-  assert.equal(open(), false);
-  assert.equal(timers.size, 0);
-  await next();
-  await view.unmount();
-  assert.equal(timers.size, 0);
+  assert.equal(open(), true);
+  assert.equal(nodes(tree).find(n => n.props["aria-current"] === true).props["aria-label"], "Game 3");
 });
 
 test("Status buttons show Valve and ProtonDB ratings and still open checks and reports", async t => {
@@ -1833,4 +1802,79 @@ test("Heroic mutes only matching alerts and preserves saved rules", async () => 
   await load("alertService.ts", modules).checkAlerts(account);
   assert.deepEqual(calls, [[2]]);
   assert.equal(data.length, 2);
+});
+
+test("Media thumbnails switch trailers and full screenshots without changing the game", async t => {
+  const view = await mount(t, { ready: true, count: 1 });
+  const { GameOverview } = load("GameOverview.tsx", { react: React, "./utils": utils });
+  const profiles = new detailCache.DetailCache(4, 60000);
+  await profiles.load("GB:1:media", async () => ({
+    trailers: [{ name: "Launch", poster: "poster", sources: ["movie"] }],
+    screenshots: ["full1", "full2"], thumbnails: ["small1", "small2"], description: "Explore",
+  }));
+  const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  let overview, player;
+  function Preview() {
+    overview = nodes(GameOverview.type({ game: view.games[0], profiles, country: "GB", autoplay: false }));
+    const gallery = overview.find(n => n.type.name === "Gallery");
+    player = nodes(gallery.type(gallery.props));
+    return null;
+  }
+  await view.render(React.createElement(Preview));
+  const thumbs = () => player.filter(n => n.props.className === "dwb-media-thumb");
+  assert.equal(overview.find(n => n.props.className === "dwb-detail-name").props.children, "Game 1");
+  assert.deepEqual(thumbs().map(n => nodes(n).find(c => c.type === "img").props.src), ["poster", "small1", "small2"]);
+  await act(async () => thumbs()[2].props.onClick());
+  assert.ok(player.some(n => n.props.src === "full2"));
+  assert.equal(thumbs()[2].props["aria-current"], true);
+  await act(async () => thumbs()[0].props.onClick());
+  assert.equal(player.find(n => n.type.name === "TrailerVideo").props.playing, true);
+});
+
+test("Calendar triggers switch sections and collection tabs keep All available", async t => {
+  const view = await mount(t, { ready: true });
+  const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  const toolbar = () => nodes(view.page).find(n => n.type.name === "BrowserToolbar");
+  const press = button => act(async () => nodes(view.page).find(n => n.props.onOptionsButton)
+    .props.onButtonDown({ detail: { button }, stopPropagation() {}, preventDefault() {} }));
+  const bar = extra => nodes(toolbar().type({ ...toolbar().props, ...extra })).find(n => n.props.className?.includes("dwb-feed-bar"));
+  let selected;
+  const items = nodes(bar({ collections: [{ id: "abc", name: "RPGs" }], chooseCollection: id => { selected = id; } })).filter(n => n.props.onActivate);
+  assert.deepEqual(items.map(n => n.props.children), ["All", "RPGs"]);
+  items[1].props.onClick();
+  assert.equal(selected, "abc");
+  items[0].props.onActivate();
+  assert.equal(selected, undefined);
+  await press(5);
+  assert.equal(toolbar().props.activeTab, "calendar");
+  assert.deepEqual(nodes(bar()).filter(n => n.props.className === "dwb-bumper").map(n => n.props.children), ["LT","RT"]);
+  await press(8);
+  assert.equal(toolbar().props.calendarSubTab, "recent");
+  await press(7);
+  assert.equal(toolbar().props.calendarSubTab, "upcoming");
+});
+
+test("Settings applies card and browsing choices together without overwriting unrelated settings", async t => {
+  const view = await mount(t, { ready:true });
+  const { ViewModal } = load("ViewModal.tsx", { react:React });
+  const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  let tree, saved;
+  function Settings() {
+    tree = ViewModal({ initial:types.DEFAULT_VIEW, settings:types.DEFAULT_SETTINGS, onSave:async patch => { saved = patch; } });
+    return null;
+  }
+  await view.render(React.createElement(Settings));
+  const choose = data => act(async () => nodes(tree).find(n => n.props.rgOptions?.some(opt => opt.data === data)).props.onChange({data}));
+  const click = name => act(async () => nodes(tree).find(n => n.props.onClick && nodes(n).some(c => React.Children.toArray(c.props.children).includes(name))).props.onClick());
+  await choose(4);
+  await click("Browsing");
+  await choose("GB");
+  await choose("steam_gog");
+  await choose("main_extra");
+  await choose("priority");
+  await click("Auto-fetch HLTB times");
+  assert.equal(saved, undefined);
+  await click("Apply");
+  assert.deepEqual(saved, { cardView:types.DEFAULT_VIEW, cardsPerRow:4, country:"GB", itadDrmFilter:"steam_gog",
+    hltbDisplay:"main_extra", defaultSort:"priority", autoFetchHltb:false });
 });

@@ -49,17 +49,6 @@ export const DETAIL_CSS = `
   border:1px solid rgba(var(--dwb-accent),.24);
   background:linear-gradient(120deg,rgba(var(--dwb-accent),.11),transparent),#101e2ce6;
 }
-.dwb-strip-hint {
-  display:flex; align-items:center; width:fit-content; max-width:100%; min-width:0; gap:.6em;
-}
-.dwb-strip-hint:has(kbd) { cursor:pointer; }
-.dwb-strip-hint[data-expanded=true] { display:none !important; }
-.dwb-strip-hint kbd {
-  flex:none; font:inherit; font-size:.8em; font-weight:600; line-height:1.4;
-  border:1px solid currentColor; padding:0 .38em; color:rgb(var(--dwb-accent));
-  background:#091725aa; border-radius:.55em .55em .22em .22em;
-}
-.dwb-strip-hint:hover kbd { color:white; }
 .dwb-detail-badges:empty { display:none; }
 .dwb-in-family {
   min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
@@ -78,7 +67,7 @@ export const DETAIL_CSS = `
   display:flex; align-items:center; gap:.45em; width:100%; height:100%;
   min-width:0; font-size:.93em;
 }
-.dwb-strip[data-open=false] { display:none; }
+
 .dwb-strip > span { flex:none; text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; font-size:.9em; }
 .dwb-details .dwb-strip > button { flex:none; white-space:nowrap; padding:.35em .5em !important; }
 @container game-title (max-width:38em) {
@@ -105,7 +94,7 @@ export const DETAIL_CSS = `
   transform:translateX(calc((var(--slot) + var(--peek)) * 100% +
     (var(--slot) + 2 * var(--peek)) * var(--gap)));
 }
-.dwb-strip[data-open=true] :is(.dwb-strip-tile,.dwb-strip-selection) {
+.dwb-strip :is(.dwb-strip-tile,.dwb-strip-selection) {
   transition:transform .22s cubic-bezier(.2,.75,.25,1),width .22s ease-out;
 }
 .dwb-strip-selection {
@@ -146,7 +135,7 @@ export const DETAIL_CSS = `
 /* Size 16:9 media from the actual space left by Steam chrome, header and footer.
    Reserve space for the controls and the first rows of game information. */
 .dwb-showcase {
-  --controls:2.6em;
+  --controls:3.25em;
   display:grid; grid-template-columns:minmax(0, 65fr) minmax(18em, 35fr);
   gap:.8em; align-items:stretch;
 }
@@ -180,10 +169,27 @@ export const DETAIL_CSS = `
 .dwb-detail-page:not(.dwb-cinema) .dwb-media-controls {
   margin-top:0; padding:0 .3em; height:var(--controls);
 }
-.dwb-media-controls > span { flex:1; min-width:0; white-space:nowrap;
-  overflow:hidden; text-overflow:ellipsis; font-size:.88em; }
-.dwb-details .dwb-media-controls button { flex:none; padding:.35em .65em !important; min-height:2em !important; }
+.dwb-details .dwb-media-controls button { flex:none; padding:.3em .42em !important; min-height:2em !important; }
 .dwb-media-controls svg { vertical-align:middle; }
+.dwb-media-strip {
+  position:relative; flex:1; min-width:0; display:flex; align-items:center; gap:.35em;
+  overflow-x:auto; scrollbar-width:none; padding:.32em;
+}
+.dwb-details .dwb-media-strip button.dwb-media-thumb {
+  position:relative; width:4.1em !important; height:2.3em; border-radius:.25em;
+  padding:0 !important; opacity:.68; overflow:hidden; line-height:0 !important;
+}
+.dwb-media-thumb img { width:100%; height:100%; object-fit:cover; }
+.dwb-media-thumb svg { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); color:white; filter:drop-shadow(0 1px 3px black); }
+.dwb-details .dwb-media-strip button.dwb-media-thumb:is([aria-current=true],:hover,:focus,.gpfocus) { opacity:1; }
+.dwb-details .dwb-media-strip button.dwb-media-thumb[aria-current=true] { box-shadow:0 0 0 2px rgb(var(--dwb-accent)); }
+.dwb-details :is(.dwb-strip,.dwb-detail-tabs) button:has(.dwb-bumper) {
+  background:transparent !important; padding:.15em !important; min-height:0 !important;
+}
+.dwb-details button .dwb-bumper { display:block; font-size:.88em; }
+.dwb-details button .dwb-bumper:first-child { border-radius:10px 4px 4px 4px; }
+.dwb-details button[aria-label^="Next"] .dwb-bumper { border-radius:4px 10px 4px 4px; }
+.dwb-details button:is(:focus,.gpfocus) .dwb-bumper { background:#fff; color:#142434; }
 .dwb-synopsis {
   /* Let the player set the grid row height, even with expanded or late-loading text. */
   contain:size; min-height:0; overflow-y:auto; scrollbar-width:thin; scroll-padding:.5em;
@@ -215,7 +221,7 @@ export const DETAIL_CSS = `
 .dwb-features svg,.dwb-hltb svg { color:rgb(var(--dwb-accent)); vertical-align:-.08em; font-size:.86em; }
 @media (prefers-reduced-motion:reduce) {
   .dwb-backdrop img:last-child { animation:none; }
-  .dwb-strip[data-open=true] :is(.dwb-strip-tile,.dwb-strip-selection),.dwb-details .dwb-detail-nav button.dwb-hero { transition:none; }
+  .dwb-strip :is(.dwb-strip-tile,.dwb-strip-selection),.dwb-details .dwb-detail-nav button.dwb-hero { transition:none; }
 }
 .dwb-details .dwb-game-info button { flex:none; align-self:center; font-size:.92em !important; }
 .dwb-overview .dwb-hltb {
@@ -304,7 +310,6 @@ export const DETAIL_CSS = `
 }
 @media(max-width:980px) {
   .dwb-detail-info { --prices:23em; --stores:10em; gap:.45em; padding:.35em .45em; }
-  .dwb-strip-hint { gap:.35em; }
   .dwb-detail-info .dwb-header-price { gap:.35em; font-size:.94em; padding-left:.45em; }
   .dwb-details .dwb-detail-actions { grid-template-columns:minmax(0,1fr) 2.55em; }
   .dwb-details .dwb-detail-actions button { padding-inline:.5em !important; }
@@ -323,11 +328,10 @@ export const DETAIL_CSS = `
   .dwb-header-price s { display:none; }
   .dwb-header-price[data-long-price=true] .dwb-header-low { visibility:hidden; }
   .dwb-detail-info .dwb-header-price { padding-left:0; border:none; }
-  .dwb-detail-info .dwb-detail-name { font-size:1em; }
-  .dwb-detail-info .dwb-strip-hint kbd { font-size:.7em; }
 }
 @media(max-width:440px) {
-  .dwb-detail-info .dwb-strip-hint kbd { display:none; }
+  .dwb-synopsis .dwb-detail-name { font-size:1em; }
+  .dwb-synopsis .dwb-hltb { padding-block:.3em; }
   .dwb-detail-info .dwb-header-price { font-size:.84em; }
   .dwb-detail-info .dwb-header-price strong { overflow:hidden; text-overflow:ellipsis; }
   .dwb-detail-info { --prices:min(13em,50vw); }

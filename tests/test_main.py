@@ -482,7 +482,7 @@ class PluginEndToEndTest(unittest.TestCase):
                  "dash_h264": base + "b.mpd", "thumbnail": base + "cover.jpg"}
         info = {"movies": [{"mp4": {"480": base + "clip.mp4"}}, movie,
                            {"dash_h264": "https://fake.steamstatic.com.example.org/clip.mpd"}],
-                "screenshots": [{"path_full": base + "1.jpg"}, {"path_full": "file:///bad"}],
+                "screenshots": [{"path_full": base + "1.jpg", "path_thumbnail": base + "thumb.jpg"}, {"path_full": "file:///bad"}],
                 "categories": [{"id": 22, "description": "Steam Achievements"},
                                {"id": 9, "description": "Co-op"}],
                 "genres": [{"description": "RPG"}], "short_description": "A &amp; B"}
@@ -491,6 +491,7 @@ class PluginEndToEndTest(unittest.TestCase):
             self.assertEqual(len(data["trailers"]), 2)
             self.assertEqual(data["trailers"][0]["sources"], [base + "b.mpd", base + "a.mpd"])
             self.assertEqual(data["screenshots"], [base + "1.jpg"])
+            self.assertEqual(data["thumbnails"], [base + "thumb.jpg"])
             self.assertEqual(data["features"][0], "Co-op")
             self.assertEqual(data["description"], "A & B")
             self.assertEqual(data["genres"], ["RPG"])

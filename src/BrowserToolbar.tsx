@@ -1,6 +1,6 @@
 import React from "react";
 import { Dropdown, Focusable, NavEntryPositionPreferences } from "@decky/ui";
-import { FaCalendarAlt, FaClock, FaDice, FaFolder, FaFilter, FaFire, FaHeart, FaSearch, FaTimes } from "react-icons/fa";
+import { FaCalendarAlt, FaDice, FaFolder, FaFilter, FaFire, FaHeart, FaSearch, FaTimes } from "react-icons/fa";
 import { DISCOVER_FEEDS, DISCOVER_ORDERS, type HotDealsSummary } from "./HotDealsTab";
 import type { BrowserTab, CalendarSubTab, DiscoverOrder, HotDealsSortMode, SortMode } from "./types";
 import { uiStateCache } from "./uiStateCache";
@@ -25,6 +25,9 @@ export const SORT_OPTIONS: { data: SortMode; label: string }[] = [
 interface Props {
   activeTab: BrowserTab;
   setActiveTab: (tab: BrowserTab) => void;
+  collections: { id: string; name: string }[];
+  activeCollection?: string;
+  chooseCollection: (id?: string) => void;
   calendarSubTab: CalendarSubTab;
   setCalendarSubTab: (tab: CalendarSubTab) => void;
   releasedCount: number;
@@ -53,11 +56,21 @@ interface Props {
 }
 
 export function BrowserToolbar({
-  activeTab, setActiveTab, calendarSubTab, setCalendarSubTab, releasedCount, recentCount, unreleasedCount,
+  activeTab, setActiveTab, collections, activeCollection, chooseCollection, calendarSubTab, setCalendarSubTab, releasedCount, recentCount, unreleasedCount,
   filteredCount, scopedCount, hotDealsSummary, currentSearchQuery, currentModalFilterCount,
   currentHasAnyFilters, currentActiveTags, handleOpenSearch, handleOpenFilters, openCollections,
   pickRandom, handleRemoveFilterTag, reset, clearSearch, sortMode, setSortMode, order, setOrder, hotDealsSort, setHotDealsSort,
 }: Props) {
+  const subtabs = activeTab === "hot_deals"
+    ? DISCOVER_FEEDS.map(({ data, label }) => ({ id: data, label, active: hotDealsSort === data, select: () => setHotDealsSort(data) }))
+    : activeTab === "calendar"
+      ? (["upcoming", "recent"] as const).map(id => ({
+          id, label: id === "upcoming" ? "Upcoming (" + unreleasedCount + ")" : "Recent · Last 30 Days (" + recentCount + ")",
+          active: calendarSubTab === id, select: () => setCalendarSubTab(id),
+        }))
+      : [{ id: "", name: "All" }, ...collections].map(({ id, name }) => ({
+          id, label: name, active: (activeCollection ?? "") === id, select: () => chooseCollection(id || undefined),
+        }));
   return (
     <>
       {/* Merged Navigation Tabs + Compact Controls */}
@@ -181,45 +194,19 @@ export function BrowserToolbar({
         )}
       </Focusable>
 
-      {activeTab === "hot_deals" && (
+      {subtabs.length > 1 && (
         <Focusable className="dwb-subtab-bar dwb-feed-bar" flow-children="row"
           navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
-          <span className="dwb-bumper" aria-label="Previous feed">LT</span>
-          {DISCOVER_FEEDS.map(({ data, label }) =>
-            <Focusable key={data} className={"dwb-chip" + (hotDealsSort === data ? " dwb-chip-active" : "")}
-              focusClassName="dwb-focused" onActivate={() => setHotDealsSort(data)}
-              onClick={() => setHotDealsSort(data)}>{label}</Focusable>)}
-          <span className="dwb-bumper" aria-label="Next feed">RT</span>
-        </Focusable>
-      )}
-
-      {/* Sub-Tab Strip for Release Calendar (Upcoming / Recent) */}
-      {activeTab === "calendar" && (
-        <Focusable
-          className="dwb-subtab-bar"
-          flow-children="row"
-          navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-          style={{ marginBottom: "14px" }}
-        >
-          <div className="dwb-tab-group">
-            <Focusable
-              className={`dwb-chip ${calendarSubTab === "upcoming" ? "dwb-chip-active" : ""}`}
-              focusClassName="dwb-focused"
-              onActivate={() => setCalendarSubTab("upcoming")}
-              onClick={() => setCalendarSubTab("upcoming")}
-            >
-              <FaCalendarAlt size={10} /> Upcoming ({unreleasedCount})
-            </Focusable>
-
-            <Focusable
-              className={`dwb-chip ${calendarSubTab === "recent" ? "dwb-chip-active" : ""}`}
-              focusClassName="dwb-focused"
-              onActivate={() => setCalendarSubTab("recent")}
-              onClick={() => setCalendarSubTab("recent")}
-            >
-              <FaClock size={10} /> Recent · Last 30 Days ({recentCount})
-            </Focusable>
+          <span className="dwb-bumper" aria-label="Previous section">LT</span>
+          <div className="dwb-subtab-items">
+            {subtabs.map(({ id, label, active, select }) =>
+              <Focusable key={id} className={"dwb-chip" + (active ? " dwb-chip-active" : "")}
+                focusClassName="dwb-focused" onActivate={select} onClick={select}
+                onGamepadFocus={e => (e.currentTarget as HTMLElement | null)?.scrollIntoView({ block: "nearest", inline: "nearest" })}>
+                {label}
+              </Focusable>)}
           </div>
+          <span className="dwb-bumper" aria-label="Next section">RT</span>
         </Focusable>
       )}
 

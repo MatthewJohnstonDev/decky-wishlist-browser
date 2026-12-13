@@ -16,6 +16,7 @@ export interface Profile {
   description?: string;
   trailers?: Trailer[];
   screenshots?: string[];
+  thumbnails?: string[];
   genres?: string[];
   tags?: string[];
   features?: string[];
@@ -25,6 +26,7 @@ export interface Profile {
   total?: number;
 }
 interface Props {
+  logo?: string;
   facts: React.ReactNode;
   release: string;
   game: WishlistGame;
@@ -176,7 +178,7 @@ function TrailerVideo({ movie, muted, playing, onPlaying, onFailure }: {
   </>;
 }
 
-function Gallery({ data, cinema, toggleCinema, autoplay, sound, toggleSound }: Props & {data: Profile}) {
+function Gallery({ data, game, cinema, toggleCinema, autoplay, sound, toggleSound }: Props & {data: Profile}) {
   const movies = data.trailers ?? [];
   const shots = data.screenshots ?? [];
   const total = movies.length + shots.length;
@@ -186,11 +188,23 @@ function Gallery({ data, cinema, toggleCinema, autoplay, sound, toggleSound }: P
   const muted = !sound;
   const [error, setError] = useState(false);
   const active = movies[index];
+  const rail = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const row = rail.current;
+    const selected = row?.querySelector<HTMLElement>("[aria-current=true]");
+    if (!row || !selected) return;
+    row.scrollTo({
+      left: selected.offsetLeft + (selected.offsetWidth - row.clientWidth) / 2,
+      behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+    });
+  }, [index, total, cinema]);
   const image = error && shots.length ? shots[0] : active?.poster || shots[index - movies.length] || shots[0];
-  const move = (next: number) => {
-    setIndex((next + total) % total);
-    setStarted(false);
-    setPlaying(false);
+  const move = (next: number, explicit = false) => {
+    const target = (next + total) % total;
+    const start = !!movies[target] && (explicit || autoplay);
+    setIndex(target);
+    setStarted(start);
+    setPlaying(start);
     setError(false);
   };
   const play = () => {
@@ -200,9 +214,9 @@ function Gallery({ data, cinema, toggleCinema, autoplay, sound, toggleSound }: P
     setPlaying(!playing);
   };
   useEffect(() => {
-    if (!autoplay) setPlaying(false);
-    else if (active) { setStarted(true); setPlaying(true); }
-  }, [autoplay, active]);
+    setPlaying(autoplay);
+    if (autoplay) setStarted(true);
+  }, [autoplay]);
   const caption = active ? active.name : "Screenshot " + (index - movies.length + 1) + " of " + shots.length;
   return <div className="dwb-gallery">
     <div className="dwb-screen" onClick={play}>
@@ -217,7 +231,20 @@ function Gallery({ data, cinema, toggleCinema, autoplay, sound, toggleSound }: P
       {active && <DialogButton onClick={play} aria-label={playing ? "Pause" : "Play trailer"}>
         {playing ? <FaPause /> : <FaPlay />}
       </DialogButton>}
-      <span title={caption}>{caption}</span>
+      <div className="dwb-media-strip" ref={rail}>
+        {Array.from({ length: total }, (_, i) => {
+          const movie = movies[i];
+          const shot = i - movies.length;
+          const label = movie ? "Trailer " + (i + 1) + " · " + movie.name : "Screenshot " + (shot + 1);
+          const preview = movie ? movie.poster || game.headerImage : data.thumbnails?.[shot] || shots[shot];
+          return <DialogButton key={i} className="dwb-media-thumb" aria-label={label}
+            aria-current={i === index} onOKActionDescription={movie ? "Play trailer" : "View screenshot"}
+            onClick={() => move(i, true)}>
+            <img loading="lazy" decoding="async" src={preview} alt="" />
+            {movie && <FaPlay aria-hidden="true" />}
+          </DialogButton>;
+        })}
+      </div>
       {active && <DialogButton aria-label={muted ? "Unmute" : "Mute"} onClick={toggleSound}>
         {muted ? <FaVolumeMute /> : <FaVolumeUp />}
       </DialogButton>}
@@ -321,6 +348,8 @@ export const GameOverview = React.memo(function GameOverview(props: Props) {
           </div>
         </div>}
       <div className={expanded ? "dwb-synopsis is-expanded" : "dwb-synopsis"}>
+        <div className="dwb-detail-name" title={game.name}>{props.logo
+          ? <img src={props.logo} crossOrigin="anonymous" alt={game.name} /> : game.name}</div>
         {description && <>
           <div className="dwb-kicker">About this game</div>
           <div ref={space} className="dwb-description">
