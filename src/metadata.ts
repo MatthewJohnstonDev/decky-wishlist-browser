@@ -96,10 +96,12 @@ export function useBatchQueue<T>(
   eligible: (game: WishlistGame) => boolean,
   fetchBatch: (games: WishlistGame[]) => Promise<T>,
   merge: (results: T) => void,
-  nextRow: WishlistGame[] = EMPTY
+  nextRow: WishlistGame[] = EMPTY,
+  scope: unknown = remaining
 ): boolean {
   const renderedGeneration = generation.current;
   const queue = useRef({ generation: -1, attempted: new Set<number>(), busy: false });
+  const scan = useRef({ generation: -1, scope, length: 0, cursor: 0 });
   const mounted = useRef(false);
   const mergeRef = useRef(merge);
   const [, advance] = useReducer((step: number) => step + 1, 0);
@@ -120,15 +122,22 @@ export function useBatchQueue<T>(
     const current = queue.current;
     if (current.busy) return;
     const batch = new Map<number, WishlistGame>();
-    const take = (source: WishlistGame[]) => {
-      for (const game of source) {
-        if (batch.size === limit) break;
+    const take = (source: WishlistGame[], cursor = 0) => {
+      while (cursor < source.length && batch.size < limit) {
+        const game = source[cursor++];
         if (game.appId <= 0 || current.attempted.has(game.appId) || !eligible(game)) continue;
         batch.set(game.appId, game);
       }
+      return cursor;
     };
+    // Recheck the viewport first, but continue the background scan across
+    // metadata-only list replacements. Changed membership starts a new pass.
     take(visible);
-    take(remaining);
+    if (scan.current.generation !== renderedGeneration || scan.current.scope !== scope ||
+        scan.current.length !== remaining.length) {
+      scan.current = { generation: renderedGeneration, scope, length: remaining.length, cursor: 0 };
+    }
+    scan.current.cursor = take(remaining, scan.current.cursor);
     const valid = () => mounted.current && generation.current === current.generation;
     const start = async () => {
       if (!valid()) return;
@@ -181,7 +190,7 @@ function useCoverPrefetch(nextRow: WishlistGame[]) {
 }
 
 export function useCardMetadata({
-  generation, visible, nextRow, all, enabled, autoHltb, scanHltb, scanMc, mergeHltb, mergeMc,
+  generation, visible, nextRow, all, enabled, autoHltb, showMc, scanHltb, scanMc, mergeHltb, mergeMc, scope,
 }: {
   generation: Generation;
   visible: WishlistGame[];
@@ -189,6 +198,8 @@ export function useCardMetadata({
   all: WishlistGame[];
   enabled: boolean;
   autoHltb: boolean;
+  showMc: boolean;
+  scope: unknown;
   scanHltb: boolean;
   scanMc: boolean;
   mergeHltb: (updates: Results<HltbData>) => void;
@@ -199,12 +210,13 @@ export function useCardMetadata({
     generation, enabled && autoHltb ? visible : EMPTY,
     enabled && autoHltb && scanHltb ? all : EMPTY, 15,
     (g) => !g.isComingSoon && !!g.name && (!g.hltb || !!g.hltb.stale),
-    fetchHltb, mergeHltb, enabled && autoHltb && !scanHltb ? nextRow : EMPTY
+    fetchHltb, mergeHltb, enabled && autoHltb && !scanHltb ? nextRow : EMPTY, scope
   );
+  const needMc = enabled && (showMc || scanMc);
   const mcRunning = useBatchQueue(
-    generation, enabled ? visible : EMPTY, enabled && scanMc ? all : EMPTY, 16,
+    generation, needMc ? visible : EMPTY, enabled && scanMc ? all : EMPTY, 16,
     (g) => !g.isComingSoon && !g.metacriticLoaded,
-    fetchMetacritic, mergeMc, enabled && !scanMc ? nextRow : EMPTY
+    fetchMetacritic, mergeMc, needMc && !scanMc ? nextRow : EMPTY, scope
   );
   return { hltbRunning, mcRunning };
 }

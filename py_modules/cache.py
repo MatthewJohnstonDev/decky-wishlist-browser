@@ -1070,12 +1070,13 @@ class CacheStore:
             return {"ok": False, "appId": aid, "reason": "not_interested"}
         clean_reason = "owned_elsewhere" if reason == "owned_elsewhere" else "not_interested"
         with self._db_lock:
-            if self._db_conn is not None:
+            if self._db_conn is None:
+                return {"ok": False, "appId": aid, "reason": clean_reason}
+            with self._db_conn:
                 self._db_conn.execute(
                     "INSERT OR REPLACE INTO ignored_apps (app_id, ignored_at, reason) VALUES (?, ?, ?)",
                     (aid, time.time(), clean_reason),
                 )
-                self._db_conn.commit()
         with self._mem_lock:
             if self.ignored_mem is not None:
                 self.ignored_mem.add(aid)
@@ -1085,14 +1086,22 @@ class CacheStore:
         aid = _to_int(app_id, 0) or 0
         if aid <= 0:
             return {"ok": False, "appId": aid}
+        result = self.unignore_apps([aid])
+        return {"ok": result["ok"], "appId": aid}
+
+    def unignore_apps(self, app_ids: List[int]) -> Dict[str, Any]:
+        if not isinstance(app_ids, list) or any(type(i) is not int or not 0 < i <= 4294967295 for i in app_ids):
+            raise ValueError("Expected valid Steam app IDs")
+        ids = set(app_ids)
         with self._db_lock:
-            if self._db_conn is not None:
-                self._db_conn.execute("DELETE FROM ignored_apps WHERE app_id = ?", (aid,))
-                self._db_conn.commit()
+            if self._db_conn is None:
+                return {"ok": False}
+            with self._db_conn:
+                self._db_conn.executemany("DELETE FROM ignored_apps WHERE app_id = ?", ((i,) for i in ids))
         with self._mem_lock:
             if self.ignored_mem is not None:
-                self.ignored_mem.discard(aid)
-        return {"ok": True, "appId": aid}
+                self.ignored_mem.difference_update(ids)
+        return {"ok": True}
 
     # ------------------------------------------------------------------
     # Maintenance & Diagnostics

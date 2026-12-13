@@ -40,7 +40,7 @@ function load(file, modules) {
   return exports;
 }
 
-async function mount(t, { tab = "wishlist", ready = false, length = "any", stale = false, library = [], count = 30 } = {}) {
+async function mount(t, { tab = "wishlist", ready = false, length = "any", stale = false, library = [], count = 30, showMc = false, autoFetchHltb = true, order = "default", hasMore = false, failAppend = false, failIgnore = false } = {}) {
   const cache = ui.uiStateCache;
   Object.assign(cache, structuredClone(defaults));
   const discover = tab === "discover";
@@ -48,7 +48,11 @@ async function mount(t, { tab = "wishlist", ready = false, length = "any", stale
   cache.filters.lengthFilter = length;
   const settings = {
     country: "AUTO", itadApiKey: "example", itadShops: [], itadDrmFilter: "all",
-    autoFetchHltb: true, hltbDisplay: "main", cardsPerRow: 3, defaultSort: "priority",
+    autoFetchHltb, hltbDisplay: "main", cardsPerRow: 3, defaultSort: "priority",
+    cardView: {
+      layout: "grid",
+      fields: showMc ? [...types.DEFAULT_VIEW.fields, "metacritic"] : [...types.DEFAULT_VIEW.fields],
+    },
   };
   const family = { inFamily: false, copiesByAppId: {} };
   const games = Array.from({ length: count }, (_, i) => ({
@@ -76,6 +80,7 @@ async function mount(t, { tab = "wishlist", ready = false, length = "any", stale
       readClientFamilyLibrary: () => family,
       fetchSteamFamilyLibrary: async () => family,
       fetchSteamIgnoredAppIds: async () => [],
+      ignoreAppInSteamClient: async () => ({ synced: !failIgnore, debug: failIgnore ? "offline" : undefined }),
       readClientExcludedAppIds: () => [],
       libraryTitles: () => [],
       createClientExclusionChecker: () => () => false,
@@ -86,11 +91,16 @@ async function mount(t, { tab = "wishlist", ready = false, length = "any", stale
       },
     },
     "@decky/api": {
+      toaster: { toast() {} },
       call: async (method, ...args) => {
-        if (method === "get_hot_deals") feedCalls.push(args);
+        if (method === "get_hot_deals") {
+          feedCalls.push(args);
+          if (failAppend && args[3] > 0) return { status: "error", message: "Backend unavailable", items: [] };
+        }
+        if (method === "ignore_app") return { ok: !failIgnore };
         if (method === "get_settings") return settings;
         if (method === "get_wishlist" || method === "get_hot_deals") {
-          return { status: "ok", items: games, country: "US", hasMore: false, nextOffset: 30 };
+          return { status: "ok", items: games, country: "US", hasMore, nextOffset: games.length };
         }
         const { promise, resolve, reject } = Promise.withResolvers();
         pending.push({ method, args, resolve, reject });
@@ -114,7 +124,7 @@ async function mount(t, { tab = "wishlist", ready = false, length = "any", stale
   modules["./useWishlistData"] = load("useWishlistData.ts", modules);
   const { WishlistPage } = load("WishlistPage.tsx", modules);
   const props = {
-    settings, filters: cache.filters, sortMode: "hot", wishlistAppIds: [], country: "US",
+    settings, filters: cache.filters, sortMode: "hot", order, wishlistAppIds: [], country: "US",
     cardsPerRow: 3, hltbDisplay: "main", refreshNonce: 0, includeFamilyGames: false,
     familyLibrary: family, scrollContainerRef: { current: null },
   };
@@ -129,7 +139,7 @@ async function mount(t, { tab = "wishlist", ready = false, length = "any", stale
   t.after(unmount);
   let page;
   function Page() {
-    if (discover) HotDealsTab(props);
+    if (discover) page = HotDealsTab(props);
     else page = WishlistPage();
     return null;
   }
@@ -171,7 +181,7 @@ test("Y opens Settings from the browser and bumper hints flank the three tabs", 
 
 for (const first of ["hltb", "metacritic"]) {
   test("keeps both metadata sources when " + first + " resolves first", async (t) => {
-    const view = await mount(t);
+    const view = await mount(t, { showMc: true });
     for (const source of [first, first === "hltb" ? "metacritic" : "hltb"]) {
       assert.equal(await view.finish(source) + await view.finish(source), 30);
     }
@@ -205,7 +215,7 @@ test("a length filter scans beyond the empty result set and refreshes stale time
 });
 
 test("failed metadata batches advance without a retry loop", async (t) => {
-  const view = await mount(t);
+  const view = await mount(t, { showMc: true });
   await view.finish("hltb", true);
   await view.finish("hltb");
   assert.equal(view.items().filter((g) => g.hltb).length, 15);
@@ -213,7 +223,7 @@ test("failed metadata batches advance without a retry loop", async (t) => {
 });
 
 test("Discover ignores late responses after a refresh replaces the list", async (t) => {
-  const view = await mount(t, { tab: "discover" });
+  const view = await mount(t, { tab: "discover", showMc: true });
   view.games.splice(0, view.games.length, {
     ...view.games[0], hltb: { status: "ok", mainHours: 12 },
     metacriticLoaded: true, metacriticScore: 82,
@@ -236,7 +246,7 @@ test("only one extra row is prefetched on idle and pending callbacks cancel on u
     delete window.requestIdleCallback;
     delete window.cancelIdleCallback;
   });
-  const view = await mount(t, { count: 60 });
+  const view = await mount(t, { count: 60, showMc: true });
   for (const source of ["hltb", "metacritic"]) {
     await view.finish(source);
     await view.finish(source);
@@ -1964,4 +1974,65 @@ test("Settings applies card and browsing choices together without overwriting un
   await click("Apply");
   assert.deepEqual(saved, { cardView:types.DEFAULT_VIEW, cardsPerRow:4, country:"GB", itadDrmFilter:"steam_gog",
     hltbDisplay:"main_extra", defaultSort:"priority", autoFetchHltb:false });
+});
+
+test("skips hidden Metacritic requests on Wishlist and Discover when field and filter are off", async (t) => {
+  const wishlist = await mount(t, { tab: "wishlist", showMc: false });
+  assert.deepEqual(wishlist.pending.map((r) => r.method), ["fetch_hltb_batch"]);
+  const discover = await mount(t, { tab: "discover", showMc: false });
+  assert.deepEqual(discover.pending.map((r) => r.method), ["fetch_hltb_batch"]);
+});
+
+test("Discover respects disabled autoFetchHltb even when sorted by Shortest to Beat", async (t) => {
+  const view = await mount(t, { tab: "discover", autoFetchHltb: false, order: "hltb_asc", showMc: false });
+  assert.equal(view.pending.length, 0);
+});
+
+test("Discover Load More failure preserves existing cards and shows inline Retry", async (t) => {
+  const view = await mount(t, { tab: "discover", ready: true, hasMore: true, failAppend: true });
+  const nodes = (el) => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  const loadMoreBtn = () => nodes(view.page).find((n) => n.props?.onClick &&
+    React.Children.toArray(n.props.children).some((c) => typeof c === "string" && (c.includes("Load More") || c.includes("Retry Load More"))));
+  assert.equal(view.items().length, 29);
+  await act(async () => loadMoreBtn().props.onClick());
+  assert.equal(view.items().length, 29);
+  assert.ok(nodes(view.page).some((n) => React.Children.toArray(n.props.children).includes("Backend unavailable")));
+  assert.ok(loadMoreBtn().props.children.includes("Retry Load More"));
+});
+
+test("Discover ignore restores card when both local DB and Steam fail", async (t) => {
+  const view = await mount(t, { tab: "discover", ready: true, failIgnore: true });
+  const nodes = (el) => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  const firstCard = nodes(view.page).find((n) => n.props?.onRemoveOrIgnore);
+  assert.equal(view.items().length, 29);
+  await act(async () => firstCard.props.onRemoveOrIgnore(firstCard.props.game));
+  await act(async () => view.modal.props.onSelect("not_interested"));
+  assert.equal(view.items().length, 29);
+  assert.ok(view.items().some((g) => g.appId === firstCard.props.game.appId));
+});
+
+test("Discover keeps onRate stable across renders and disables onAdd in readOnly mode", async (t) => {
+  const view = await mount(t, { tab: "discover", ready: true });
+  const nodes = (el) => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  view.props.onRate = async () => true;
+  view.props.readOnly = true;
+  await view.render();
+  const card1 = nodes(view.page).find((n) => n.props?.game);
+  assert.equal(card1.props.onAdd, undefined);
+  assert.equal(card1.props.discover, true);
+  const firstOnRate = card1.props.onRate;
+  assert.equal(typeof firstOnRate, "function");
+  await view.render();
+  const card2 = nodes(view.page).find((n) => n.props?.game);
+  assert.equal(card2.props.onRate, firstOnRate);
+});
+
+test("indexHeroic caches annotated game references via WeakMap", () => {
+  const { indexHeroic } = load("heroic.ts", { "./discovery": discovery, "@decky/api": { call: async () => ({}) } });
+  const index = indexHeroic({ Epic: { status: "ready", titles: ["Sample Game"] } });
+  const game = { appId: 1, name: "Sample Game" };
+  const first = index.annotate(game);
+  const second = index.annotate(game);
+  assert.equal(first, second);
+  assert.deepEqual(first.ownedOn, ["Epic"]);
 });

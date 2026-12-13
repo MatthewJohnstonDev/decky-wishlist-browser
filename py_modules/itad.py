@@ -470,7 +470,10 @@ def fetch_itad_overview_sync(
     if not missing_pairs:
         return results, None
 
-    itad_to_app = {gid: aid for aid, gid in missing_pairs if gid}
+    apps_by_gid: Dict[str, List[int]] = {}
+    for aid, gid in missing_pairs:
+        if gid:
+            apps_by_gid.setdefault(gid, []).append(aid)
     shops_qs = (
         f"&shops={urllib.parse.quote(','.join(str(s) for s in clean_shops))}"
         if clean_shops
@@ -483,33 +486,31 @@ def fetch_itad_overview_sync(
     abort_event = threading.Event()
 
     def _fetch_chunk(
-        chunk: List[Tuple[int, Optional[str]]],
+        gids: List[str],
     ) -> Tuple[Dict[int, Dict[str, Any]], Optional[str]]:
         if abort_event.is_set():
             return {}, None
-        gids = [gid for _, gid in chunk if gid]
         try:
             resp = http_post_json(url, gids, headers=itad_headers(api_key))
-            chunk_parsed: Dict[int, Dict[str, Any]] = {}
-            for raw_entry in (resp.get("prices") or []) if isinstance(resp, dict) else []:
+            if not isinstance(resp, dict) or not isinstance(resp.get("prices"), list):
+                return {}, "Unexpected IsThereAnyDeal overview response."
+            by_gid = {}
+            for raw_entry in resp["prices"]:
                 parsed = parse_itad_overview_item(raw_entry)
                 if drm_filter != "all" and not matches_itad_drm_filter(
                     parsed.get("current"), drm_filter
                 ):
                     parsed["current"] = None
                 gid = parsed.get("itadId")
-                if gid and gid in itad_to_app:
-                    aid = itad_to_app[gid]
-                    chunk_parsed[aid] = parsed
-            for aid, gid in chunk:
-                if aid not in chunk_parsed:
-                    chunk_parsed[aid] = {
-                        "itadId": gid,
-                        "itadUrl": None,
-                        "bundledCount": 0,
-                        "current": None,
-                        "lowest": None,
-                    }
+                if gid:
+                    by_gid[gid] = parsed
+            chunk_parsed = {}
+            for gid in gids:
+                overview = by_gid.get(gid) or {
+                    "itadId": gid, "itadUrl": None, "bundledCount": 0, "current": None, "lowest": None,
+                }
+                for aid in apps_by_gid[gid]:
+                    chunk_parsed[aid] = overview
             return chunk_parsed, None
         except urllib.error.HTTPError as exc:
             exc.close()
@@ -523,7 +524,8 @@ def fetch_itad_overview_sync(
         except Exception as exc:
             return {}, f"IsThereAnyDeal request failed: {type(exc).__name__}"
 
-    chunks = [missing_pairs[idx : idx + 200] for idx in range(0, len(missing_pairs), 200)]
+    unique_ids = list(apps_by_gid)
+    chunks = [unique_ids[idx : idx + 200] for idx in range(0, len(unique_ids), 200)]
     itad_error: Optional[str] = None
     new_entries: Dict[int, Dict[str, Any]] = {}
 
@@ -563,6 +565,10 @@ def resolve_itad_for_ids_sync(
             io_pool=io_pool,
             http_post_json=http_post_json,
         )
+        # A resolved miss is recorded as None. Absent keys indicate failed chunks.
+        lookup_error = "Some IsThereAnyDeal ID lookups failed." if any(
+            aid not in itad_id_map for aid in app_ids
+        ) else None
         if itad_id_map:
             itad_overview_map, itad_error = fetch_itad_overview_sync(
                 itad_id_map,
@@ -575,8 +581,8 @@ def resolve_itad_for_ids_sync(
                 shops=shops,
                 drm_filter=drm_filter,
             )
-            return itad_id_map, itad_overview_map, itad_error
-        return itad_id_map, {}, None
+            return itad_id_map, itad_overview_map, itad_error or lookup_error
+        return itad_id_map, {}, lookup_error
     except Exception as exc:
         return {}, {}, f"ITAD integration warning: {type(exc).__name__}"
 
@@ -628,6 +634,12 @@ def fetch_price_history_sync(
     if selected:
         params["shops"] = ",".join(map(str, selected))
     query = urllib.parse.urlencode(params)
+    # Let a warm game bypass another game's network request. Check again
+    # under the lock to share simultaneous misses and respect rate limits.
+    with cache._mem_lock:
+        cached = cache.history_mem.get(query)
+    if cached and time.time() - cached[1] < 6 * 3600:
+        return {"changes": cached[0]}
     with cache.history_lock:
         now = time.time()
         with cache._mem_lock:
@@ -672,6 +684,8 @@ def fetch_game_itad_deals_sync(
     id_map = lookup_itad_ids_sync(
         [aid], cache=cache, io_pool=io_pool, http_post_json=http_post_json
     )
+    if aid not in id_map:
+        return None, None, [], "IsThereAnyDeal ID lookup failed."
     itad_id = id_map.get(aid)
     itad_url: Optional[str] = None
     cached_ov = cache.read_itad_overview([aid], cache_scope)

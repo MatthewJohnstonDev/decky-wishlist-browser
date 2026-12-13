@@ -26,13 +26,18 @@ export function indexHeroic(libraries: Libraries) {
       add(editions, titleKey(name), store);
     }
   }
+  const annotations = new WeakMap<WishlistGame, WishlistGame>();
   return {
     owns: (name: string) => exact.has(cleanTitle(name)),
     annotate(game: WishlistGame) {
       if (!exact.size) return game;
+      const cached = annotations.get(game);
+      if (cached) return cached;
       const owned = exact.get(cleanTitle(game.name));
       const other = [...(editions.get(titleKey(game.name)) ?? [])].filter(store => !owned?.has(store));
-      return owned || other.length ? { ...game, ownedOn: [...(owned ?? [])], otherEditions: other } : game;
+      const result = owned || other.length ? { ...game, ownedOn: [...(owned ?? [])], otherEditions: other } : game;
+      annotations.set(game, result);
+      return result;
     },
   };
 }

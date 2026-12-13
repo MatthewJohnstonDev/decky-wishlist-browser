@@ -285,6 +285,7 @@ export const WishlistPage: React.FC = () => {
     itadError, statusMessage, sortMode, setSortMode, familyLibrary, setFamilyLibrary, familyEnrichedAppIdsRef,
     loadGenRef, nowEpochSec, loadWishlist } = useWishlistData();
   const view = settings.cardView ?? DEFAULT_VIEW;
+  const readOnly = !!settings.steamIdOverride && settings.steamIdOverride !== account;
   const columns = view.layout === "list" ? 1 : settings.cardsPerRow;
   const [detailsPage, setDetailsPage] = useState<React.ReactElement | null>(null);
   const [visibleLimit, setVisibleLimit] = useState(() => uiStateCache.visibleLimit);
@@ -471,8 +472,9 @@ export const WishlistPage: React.FC = () => {
   }, [games]);
 
   const gamesWithFamily = useMemo(() => games.map(game => {
-    const copies = familyLibrary.copiesByAppId[game.appId] ?? game.familyCopies ?? 0;
-    return heroic.index.annotate(copies === (game.familyCopies ?? 0) ? game : { ...game, familyCopies: copies });
+    const annotated = heroic.index.annotate(game);
+    const copies = familyLibrary.copiesByAppId[game.appId] ?? annotated.familyCopies ?? 0;
+    return copies === (annotated.familyCopies ?? 0) ? annotated : { ...annotated, familyCopies: copies };
   }), [games, familyLibrary.copiesByAppId, heroic.index]);
 
   const familyLibraryRef = useRef(familyLibrary);
@@ -712,7 +714,10 @@ export const WishlistPage: React.FC = () => {
   const onRecent = activeTab === "calendar" && calendarSubTab === "recent";
   const scanHltb = onWishlist && (filters.lengthFilter !== "any" || sortMode === "hltb_asc");
   const scanMc = onWishlist && (filters.minMetacritic > 0 || sortMode === "metacritic");
+  const scanScope = useMemo(() => ({ wishlistAppIds, group }), [wishlistAppIds, group]);
   const { hltbRunning, mcRunning } = useCardMetadata({
+    scope: scanScope,
+    showMc: view.fields.includes("metacritic"),
     generation: loadGenRef,
     enabled: !detailsPage && metadataReady && !loading && !refreshing && (onWishlist || onRecent),
     visible: onRecent ? recentGames : visibleGames,
@@ -834,7 +839,7 @@ export const WishlistPage: React.FC = () => {
   };
 
   const executeRemoveFromWishlist = useCallback(async (game: WishlistGame) => {
-    if (removingAppIdsRef.current.has(game.appId)) return;
+    if (account !== detectCurrentSteamId() || readOnly || removingAppIdsRef.current.has(game.appId)) return;
     removingAppIdsRef.current.add(game.appId);
     try {
       const res = await removeAppFromSteamWishlist(game.appId);
@@ -864,9 +869,9 @@ export const WishlistPage: React.FC = () => {
     } finally {
       removingAppIdsRef.current.delete(game.appId);
     }
-  }, []);
+  }, [account, readOnly]);
 
-  const handleRequestRemoveFromWishlist = useCallback(
+  const requestRemove = useCallback(
     (game: WishlistGame) => {
       if (removingAppIdsRef.current.has(game.appId)) return;
       showModal(
@@ -884,6 +889,7 @@ export const WishlistPage: React.FC = () => {
     },
     [executeRemoveFromWishlist]
   );
+  const handleRequestRemoveFromWishlist = readOnly ? undefined : requestRemove;
 
   const handleGameWishlistedFromHotDeals = useCallback((game: WishlistGame) => {
     setGames((prev) => {
@@ -1348,8 +1354,10 @@ export const WishlistPage: React.FC = () => {
         sortMode={sortMode} setSortMode={setSortMode} hotDealsSort={hotDealsSort} setHotDealsSort={chooseFeed} order={order} setOrder={setOrder}
       />
 
+      {readOnly && <div style={{ color: "#becedb" }}>Viewing another account’s wishlist · Read only</div>}
       {activeTab === "hot_deals" ? (
         <HotDealsTab key={hotDealsSort} order={order}
+          readOnly={readOnly}
           detailsOpen={!!detailsPage}
           restoreCardFocus={enteringBrowser.current || restoreFeed.current}
           playtimeAccount={revision.current && organizer.usePlaytime !== false ? account : ""}

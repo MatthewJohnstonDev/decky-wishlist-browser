@@ -413,7 +413,8 @@ class Plugin:
         ]
 
     async def get_alert_prices(
-        self, app_ids: List[int], country: str = "US", steam_only: bool = False
+        self, app_ids: List[int], country: str = "US", steam_only: bool = False,
+        itad_app_ids: Optional[List[int]] = None,
     ) -> Dict[str, Any]:
         """Check only watched games, sharing the browser's caches and store filters."""
         ids = list(dict.fromkeys(i for i in app_ids if type(i) is int and 0 < i <= 4294967295))
@@ -424,10 +425,12 @@ class Plugin:
         key = settings["itadApiKey"]
         store = asyncio.to_thread(self._resolve_store_for_ids_sync, ids, region, False)
         offers, error = {}, None
-        if key and not steam_only:
+        requested = set(ids) if itad_app_ids is None else {i for i in itad_app_ids if type(i) is int}
+        itad_ids = [aid for aid in ids if aid in requested]
+        if key and not steam_only and itad_ids:
             stores, (_, offers, error) = await asyncio.gather(
                 store, asyncio.to_thread(
-                    self._resolve_itad_for_ids_sync, ids, region, key, False,
+                    self._resolve_itad_for_ids_sync, itad_ids, region, key, False,
                     settings["itadShops"], settings["itadDrmFilter"],
                 ),
             )
@@ -461,7 +464,8 @@ class Plugin:
 
         clean_client_ids: List[int] = []
         seen_client_ids: set[int] = set()
-        if isinstance(client_app_ids, list):
+        # Client IDs always belong to the signed-in account.
+        if effective_steam_id == str(steam_id or "").strip() and isinstance(client_app_ids, list):
             for raw_id in client_app_ids:
                 aid = to_int(raw_id)
                 if aid is not None and aid > 0 and aid not in seen_client_ids:
@@ -880,6 +884,9 @@ class Plugin:
 
     async def unignore_app(self, app_id: int) -> Dict[str, Any]:
         return await asyncio.to_thread(self._cache.unignore_app, app_id)
+
+    async def unignore_apps(self, app_ids: List[int]) -> Dict[str, Any]:
+        return await asyncio.to_thread(self._cache.unignore_apps, app_ids)
 
     async def get_ignored_apps(self) -> List[int]:
         ids = await asyncio.to_thread(self._cache.read_ignored_app_ids)

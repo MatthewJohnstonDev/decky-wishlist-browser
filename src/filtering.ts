@@ -243,64 +243,38 @@ export function filterAndSortWishlist(
 // Both tabs pass a new, already filtered array here.
 export function sortGames(sorted: WishlistGame[], sortMode: SortMode | DiscoverOrder, nowEpochSec: number) {
   if (sortMode === "default") return sorted;
-  if (sortMode === "price_desc") {
-    return sorted.sort((a, b) =>
-      (computeDealMetrics(b, nowEpochSec).bestPriceCents ?? -1) -
-      (computeDealMetrics(a, nowEpochSec).bestPriceCents ?? -1));
+  if (sortMode === "price_desc" || sortMode === "price_asc") {
+    const ascending = sortMode === "price_asc";
+    const missing = ascending ? Number.MAX_SAFE_INTEGER : -1;
+    return sorted.map(game => ({ game, price: computeDealMetrics(game, nowEpochSec).bestPriceCents ?? missing }))
+      .sort((a, b) => ascending ? a.price - b.price || a.game.wishlistOrder - b.game.wishlistOrder : b.price - a.price)
+      .map(entry => entry.game);
   }
   if (sortMode === "ending_soon") {
     sortEndingSoon(sorted, nowEpochSec);
   } else if (sortMode === "best_buys") {
-    const scores = new Map(sorted.map(game => [game, bestBuyScore(game, nowEpochSec)]));
-    sorted.sort((a, b) => scores.get(b)! - scores.get(a)! || a.wishlistOrder - b.wishlistOrder);
+    return sorted.map(game => ({ game, score: bestBuyScore(game, nowEpochSec) }))
+      .sort((a, b) => b.score - a.score || a.game.wishlistOrder - b.game.wishlistOrder)
+      .map(entry => entry.game);
   } else if (sortMode === "discount") {
-    sorted.sort((a, b) => {
-      const discA = computeDealMetrics(a, nowEpochSec).bestDiscountPct;
-      const discB = computeDealMetrics(b, nowEpochSec).bestDiscountPct;
-      return discB !== discA ? discB - discA : a.wishlistOrder - b.wishlistOrder;
-    });
+    return sorted.map(game => ({ game, disc: computeDealMetrics(game, nowEpochSec).bestDiscountPct }))
+      .sort((a, b) => b.disc - a.disc || a.game.wishlistOrder - b.game.wishlistOrder)
+      .map(entry => entry.game);
   } else if (sortMode === "savings") {
-    sorted.sort((a, b) => {
-      const dA = computeDealMetrics(a, nowEpochSec);
-      const dB = computeDealMetrics(b, nowEpochSec);
-      if (dB.bestSavingsCents !== dA.bestSavingsCents) {
-        return dB.bestSavingsCents - dA.bestSavingsCents;
-      }
-      if (dB.bestDiscountPct !== dA.bestDiscountPct) {
-        return dB.bestDiscountPct - dA.bestDiscountPct;
-      }
-      return a.wishlistOrder - b.wishlistOrder;
-    });
-  } else if (sortMode === "price_asc") {
-    sorted.sort((a, b) => {
-      const pA = computeDealMetrics(a, nowEpochSec).bestPriceCents ?? Number.MAX_SAFE_INTEGER;
-      const pB = computeDealMetrics(b, nowEpochSec).bestPriceCents ?? Number.MAX_SAFE_INTEGER;
-      return pA !== pB ? pA - pB : a.wishlistOrder - b.wishlistOrder;
-    });
+    return sorted.map(game => {
+      const d = computeDealMetrics(game, nowEpochSec);
+      return { game, savings: d.bestSavingsCents, disc: d.bestDiscountPct };
+    })
+      .sort((a, b) => b.savings - a.savings || b.disc - a.disc || a.game.wishlistOrder - b.game.wishlistOrder)
+      .map(entry => entry.game);
   } else if (sortMode === "deal_score") {
-    sorted.sort((a, b) => {
-      const dA = computeDealMetrics(a, nowEpochSec);
-      const dB = computeDealMetrics(b, nowEpochSec);
-      const rA = dA.isHistoricalLow
-        ? 0
-        : dA.isNearHistoricalLow
-          ? 1
-          : dA.bestDiscountPct > 0
-            ? 2
-            : 3;
-      const rB = dB.isHistoricalLow
-        ? 0
-        : dB.isNearHistoricalLow
-          ? 1
-          : dB.bestDiscountPct > 0
-            ? 2
-            : 3;
-      if (rA !== rB) return rA - rB;
-      const ratioA = dA.ratioToLow ?? 99;
-      const ratioB = dB.ratioToLow ?? 99;
-      if (ratioA !== ratioB) return ratioA - ratioB;
-      return dB.bestDiscountPct - dA.bestDiscountPct;
-    });
+    return sorted.map(game => {
+      const d = computeDealMetrics(game, nowEpochSec);
+      const rank = d.isHistoricalLow ? 0 : d.isNearHistoricalLow ? 1 : d.bestDiscountPct > 0 ? 2 : 3;
+      return { game, rank, ratio: d.ratioToLow ?? 99, disc: d.bestDiscountPct };
+    })
+      .sort((a, b) => a.rank - b.rank || a.ratio - b.ratio || b.disc - a.disc)
+      .map(entry => entry.game);
   } else if (sortMode === "reviews") {
     sorted.sort((a, b) => {
       const sA = a.reviewPercent ?? -1;

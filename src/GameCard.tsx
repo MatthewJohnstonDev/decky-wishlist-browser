@@ -38,6 +38,7 @@ export interface GameCardProps {
   onOpenDetails: (game: WishlistGame) => void;
   onOpenStore: (game: WishlistGame) => void;
   onRemoveOrIgnore?: (game: WishlistGame) => void;
+  discover?: boolean;
   onCollections?: (game: WishlistGame) => void;
   onAdd?: (game: WishlistGame) => void;
   onFocusCard?: (appId: number) => void;
@@ -116,7 +117,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
     nowEpochSec,
     onOpenDetails,
     onOpenStore,
-    onRemoveOrIgnore,
+    onRemoveOrIgnore, discover,
     onCollections,
     onAdd,
     onFocusCard,
@@ -159,7 +160,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
       if (onSimilar) actions.push(["Find similar games", () => onSimilar(game)]);
       if (onCollections) actions.push(["Manage collections…", () => onCollections(game)]);
       if (onRemoveOrIgnore) {
-        actions.push([onAdd ? "Ignore…" : "Remove from Wishlist…", () => onRemoveOrIgnore(game)]);
+        actions.push([discover || onAdd ? "Ignore…" : "Remove from Wishlist…", () => onRemoveOrIgnore(game)]);
       }
       showModal(<ActionMenu title={game.name} reason={reason} actions={actions} />);
     };

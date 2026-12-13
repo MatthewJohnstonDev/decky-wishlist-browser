@@ -464,20 +464,20 @@ def select_best_steam_candidate(
 
 def parse_metacritic_response(app_id: int, data: Any) -> Dict[str, Any]:
     """Extract Metacritic score and URL from Steam appdetails filters=metacritic payload."""
-    if not isinstance(data, dict):
-        return {"score": None, "url": None, "loaded": True}
-    entry = data.get(str(app_id))
-    if not isinstance(entry, dict) or not entry.get("success"):
-        return {"score": None, "url": None, "loaded": True}
+    invalid = {"score": None, "url": None, "loaded": False}
+    entry = data.get(str(app_id)) if isinstance(data, dict) else None
+    if not isinstance(entry, dict) or entry.get("success") is not True:
+        return invalid
     app_data = entry.get("data")
-    if not isinstance(app_data, dict):
+    # Steam can return an empty array for a valid game without a review.
+    if app_data == [] or (isinstance(app_data, dict) and "metacritic" not in app_data):
         return {"score": None, "url": None, "loaded": True}
-    mc = app_data.get("metacritic")
+    mc = app_data.get("metacritic") if isinstance(app_data, dict) else None
     if not isinstance(mc, dict):
-        return {"score": None, "url": None, "loaded": True}
+        return invalid
     score = to_int(mc.get("score"))
-    if score is not None and (score < 0 or score > 100):
-        score = None
+    if score is None or not 0 <= score <= 100:
+        return invalid
     url = str(mc.get("url") or "").strip() or None
     return {"score": score, "url": url, "loaded": True}
 
@@ -509,7 +509,8 @@ def fetch_steam_wishlist_sync(
     try:
         data = http_get_json(url)
         parsed = parse_wishlist_response(data)
-        if parsed:
+        response = data.get("response") if isinstance(data, dict) else None
+        if parsed or (isinstance(response, dict) and response.get("items") == []):
             with cache._mem_lock:
                 cache.wishlist_mem[steam_id] = (list(parsed), time.time())
         return parsed, None
@@ -652,6 +653,8 @@ def fetch_metacritic_sync(
     try:
         data = http_get_json(url)
         parsed = parse_metacritic_response(app_id, data)
+        if not parsed["loaded"]:
+            return parsed, False
         if write_cache:
             cache.write_metacritic_batch([(app_id, parsed["score"], parsed["url"])])
         return parsed, True

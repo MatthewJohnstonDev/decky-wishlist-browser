@@ -3,7 +3,7 @@ import React, { useCallback, useMemo, useState } from "react";
 import { DetailCache, useDetailData } from "./detailCache";
 import { call } from "@decky/api";
 import { DialogButton, Focusable } from "@decky/ui";
-import { historyStats, rangeStart, rateDeal, DAY, type Change, type Scope } from "./priceHistory";
+import { historyBoundary, historyStats, rangeStart, rateDeal, DAY, type Change, type Scope } from "./priceHistory";
 import { compareHistoricalLow, computeDealMetrics, countdown, formatPrice, rangePosition, type StoreOffer } from "./utils";
 import type { WishlistGame } from "./types";
 
@@ -125,12 +125,13 @@ export function usePriceHistory({ game, id, country, tab = "Price History",
   const currency = deal.currency?.length === 3 ? deal.currency : result?.changes?.[0]?.currency || deal.currency;
   const money = (value: number) => formatPrice(value, currency);
   const changes = result?.changes;
+  const end = historyBoundary(changes, now, true);
   const all = useMemo(() => chart ? historyStats(changes ?? [], currency, "Both", 0, now) : null,
-    [chart, changes, currency, now]);
+    [chart, changes, currency, end]);
   // The header needs just the minimum, without allocating and sorting chart series.
   const minimum = useMemo(() => all ? all.low : changes?.reduce<Change | undefined>((low, item) =>
     item.currency === currency && item.time >= 0 && item.time <= now && (!low || item.price <= low.price)
-      ? item : low, undefined), [all, changes, currency, now]);
+      ? item : low, undefined), [all, changes, currency, end]);
   const recorded = game.itad?.lowest;
   const known = recorded && recorded.currency === currency ? recorded.priceCents : null;
   const low = known == null ? minimum?.price : Math.min(known, minimum?.price ?? Infinity);
@@ -174,8 +175,9 @@ export function PriceInsights({ game, id, country, tab = "Price History", best, 
   const { result, deal, currency, money, all, low, last, pending, now } = history;
   const { bestPriceCents: price, steamCents } = deal;
   const start = rangeStart(now, months);
-  const data = useMemo(() => !all || (!start && scope === "Both") ? all :
-    historyStats(result?.changes ?? [], currency, scope, start, now), [all, result, scope, currency, start, now]);
+  const first = historyBoundary(result?.changes, start);
+  const data = useMemo(() => !all || (!first && scope === "Both") ? all :
+    historyStats(result?.changes ?? [], currency, scope, start, now), [all, result?.changes, scope, currency, first]);
   if (tab !== "Price History" || !all || !data) return null;
   const rating = pending ? null : rateDeal(price, low, all.average);
   const difference = price != null && low != null ? price - low : null;

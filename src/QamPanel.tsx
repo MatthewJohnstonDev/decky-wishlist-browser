@@ -196,7 +196,7 @@ export const QamPanel: React.FC = () => {
       uiStateCache.pendingWishlistPrefetch = null;
       const res = await call<[string, string, number[], boolean], WishlistResponse>(
         "get_wishlist",
-        settings.steamIdOverride || steamId,
+        steamId,
         effectiveCountry,
         clientIds,
         true
@@ -361,7 +361,8 @@ export const QamPanel: React.FC = () => {
   const handleRestoreIgnoredApp = async (entry: IgnoredAppEntry) => {
     setRestoringAppId(entry.appId);
     try {
-      await call<[number], { ok: boolean; appId: number }>("unignore_app", entry.appId);
+      const result = await call<[number], { ok: boolean }>("unignore_app", entry.appId);
+      if (!result.ok) throw new Error("Could not update local ignored games.");
       const steamRes = await unignoreAppInSteamClient(entry.appId).catch(() => ({
         synced: false,
         method: "err",
@@ -390,15 +391,19 @@ export const QamPanel: React.FC = () => {
     setBusy(true);
     const snapshot = [...ignoredApps];
     try {
-      for (const entry of snapshot) {
-        await call<[number], { ok: boolean; appId: number }>("unignore_app", entry.appId);
-        await unignoreAppInSteamClient(entry.appId).catch(() => {});
+      const result = await call<[number[]], { ok: boolean }>("unignore_apps", snapshot.map(g => g.appId));
+      if (!result.ok) throw new Error("Could not update local ignored games.");
+      let unsynced = 0;
+      for (let i = 0; i < snapshot.length; i += 4) {
+        const results = await Promise.allSettled(snapshot.slice(i, i + 4).map(g => unignoreAppInSteamClient(g.appId)));
+        unsynced += results.filter(r => r.status === "rejected" || !r.value.synced).length;
       }
       setIgnoredApps([]);
       invalidateDiscoverCache();
       toaster.toast({
         title: "Wishlist Browser",
-        body: `Restored ${snapshot.length} ignored ${snapshot.length === 1 ? "game" : "games"}.`,
+        body: `Restored ${snapshot.length} ignored ${snapshot.length === 1 ? "game" : "games"} locally.` +
+          (unsynced ? ` Steam could not confirm ${unsynced}.` : ""),
       });
       await refreshDiagnostics();
     } catch (err) {

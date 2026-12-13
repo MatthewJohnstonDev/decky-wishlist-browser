@@ -118,20 +118,17 @@ export function formatHltbPill(
     return parts.length > 0 ? parts.join(" · ") : null;
   }
 
-  let value: number | null = null;
-  let prefix = "";
-  if (mode === "main") {
-    value = hltb.mainHours ?? hltb.mainExtraHours ?? hltb.allStylesHours;
-  } else if (mode === "main_extra") {
-    value = hltb.mainExtraHours ?? hltb.mainHours ?? hltb.allStylesHours;
-    prefix = "+Ex ";
-  } else if (mode === "completionist") {
-    value = hltb.completionistHours ?? hltb.mainExtraHours ?? hltb.mainHours;
-    prefix = "100% ";
-  }
-
-  const formatted = formatHltbHours(value);
-  return formatted ? `${prefix}${formatted}` : null;
+  const main = formatHltbHours(hltb.mainHours);
+  const extra = formatHltbHours(hltb.mainExtraHours);
+  const complete = formatHltbHours(hltb.completionistHours);
+  const all = formatHltbHours(hltb.allStylesHours);
+  if (mode === "main" && main) return main;
+  if (mode === "main_extra" && extra) return `+Ex ${extra}`;
+  if (mode === "completionist" && complete) return `100% ${complete}`;
+  if (mode === "completionist" && extra) return `+Ex ${extra}`;
+  if (main) return `Main ${main}`;
+  if (extra) return `+Ex ${extra}`;
+  return all ? `All styles ${all}` : null;
 }
 
 export function formatFamilyBadgeLabel(copies: number): string {

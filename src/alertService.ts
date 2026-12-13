@@ -82,10 +82,10 @@ export function checkAlerts(account: string, id?: number | number[]) {
     for (let i = 0; i < active.length; i += 50) {
       if (!current()) return;
       const batch = active.slice(i, i + 50);
-      const steamOnly = batch.every(a => a.steamOnly && a.mode !== "low");
+      const itadIds = batch.filter(a => !a.steamOnly || a.mode === "low").map(a => a.appId);
       try {
-        const response = await call<[number[], string, boolean], Result>(
-          "get_alert_prices", batch.map(a => a.appId), country, steamOnly);
+        const response = await call<[number[], string, boolean, number[]], Result>(
+          "get_alert_prices", batch.map(a => a.appId), country, !itadIds.length, itadIds);
         for (const quote of response.items) results.set(quote.appId, { quote, itadError: response.itadError });
       } catch {
         // Preserve successful batches and leave failed observations untouched for retry.

@@ -224,7 +224,7 @@ export interface DealMetrics {
 export interface DiscoverDetails {
   games: WishlistGame[];
   reveal: (index: number) => void;
-  add: (game: WishlistGame) => void;
+  add?: (game: WishlistGame) => void;
   ignore: (game: WishlistGame) => void;
   onHltbLoaded: (appId: number, data: HltbData) => void;
   onMetacriticLoaded: (appId: number, data: { score: number | null; url: string | null; loaded: boolean }) => void;

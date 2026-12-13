@@ -20,6 +20,19 @@ export function rangeStart(now: number, months: number) {
   return date.getTime() / 1000;
 }
 
+// The backend sorts changes by time. Locate the first included change
+// (or the first excluded change for an inclusive upper bound).
+export function historyBoundary(changes: Change[] | undefined, time: number, upper = false) {
+  let lo = 0, hi = changes?.length ?? 0;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const stamp = changes![mid].time;
+    if (stamp < time || (upper && stamp === time)) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 function median(numbers: number[]) {
   if (!numbers.length) return null;
   numbers.sort((a, b) => a - b);

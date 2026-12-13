@@ -104,13 +104,13 @@ export function countdown(end: number | null, now: number): string {
 }
 
 export function compareHistoricalLow(price: number | null | undefined, low: number | null | undefined) {
-  if (price == null || low == null || price <= 0 || low <= 0) {
+  if (price == null || low == null || price < 0 || low < 0) {
     return { isHistoricalLow: false, isNearHistoricalLow: false, ratioToLow: null };
   }
   return {
     isHistoricalLow: price <= low,
     isNearHistoricalLow: price > low && price * 100 <= low * 115,
-    ratioToLow: price / low,
+    ratioToLow: low === 0 ? (price === 0 ? 1 : null) : price / low,
   };
 }
 
@@ -154,7 +154,8 @@ export function computeDealMetrics(game: Quote, now = Date.now() / 1000): DealMe
     ? Math.max(0, regular - bestPriceCents) : 0;
 
   const low = itadLowest && (!itadLowest.currency || currency === itadLowest.currency) ? itadLowest.priceCents : null;
-  const { isHistoricalLow, isNearHistoricalLow, ratioToLow } = compareHistoricalLow(bestPriceCents, low);
+  const comparablePrice = game.isFree && bestDiscountPct === 0 ? null : bestPriceCents;
+  const { isHistoricalLow, isNearHistoricalLow, ratioToLow } = compareHistoricalLow(comparablePrice, low);
 
   const result: DealMetrics = {
     steamCents, currency, expiry,

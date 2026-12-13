@@ -1,6 +1,6 @@
 import { decodeSteamIgnoreListProtobuf, decodeSteamInterestStateProtobuf, encodeSteamAppIdProtobuf } from "../src/steamProtobuf.ts";
 import { smartPresets, toggleMembership, collectionGames, randomGame, removeItem, storageKey } from "../src/collections.ts";
-import { DAY, historyStats, rangeStart, rateDeal } from "../src/priceHistory.ts";
+import { DAY, historyBoundary, historyStats, rangeStart, rateDeal } from "../src/priceHistory.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -14,6 +14,7 @@ import {
 import {
   chunkIntoRows,
   clearSingleFilter,
+  compareHistoricalLow,
   computeDealMetrics,
   bestBuyScore,
   countdown,
@@ -1102,4 +1103,42 @@ test("price marker handles new lows and missing or invalid ranges", () => {
   assert.equal(rangePosition(500, 500, 500), null);
   assert.equal(rangePosition(undefined, 500, 1000), null);
   assert.equal(rangePosition(100, 500, null), null);
+});
+
+test("formatHltbPill labels fallback playtimes by their actual category", () => {
+  const mainOnly = { status: "ok", mainHours: 8, mainExtraHours: null, completionistHours: null, allStylesHours: null };
+  assert.equal(formatHltbPill(mainOnly, "main"), "8h");
+  assert.equal(formatHltbPill(mainOnly, "main_extra"), "Main 8h");
+  assert.equal(formatHltbPill(mainOnly, "completionist"), "Main 8h");
+  const extraOnly = { status: "ok", mainHours: null, mainExtraHours: 14, completionistHours: null, allStylesHours: null };
+  assert.equal(formatHltbPill(extraOnly, "completionist"), "+Ex 14h");
+  const allOnly = { status: "ok", mainHours: null, mainExtraHours: null, completionistHours: null, allStylesHours: 10 };
+  assert.equal(formatHltbPill(allOnly, "completionist"), "All styles 10h");
+});
+
+test("free promotional giveaways qualify as historical lows while permanently free games do not", () => {
+  assert.deepEqual(compareHistoricalLow(0, 500), { isHistoricalLow: true, isNearHistoricalLow: false, ratioToLow: 0 });
+  assert.deepEqual(compareHistoricalLow(0, 0), { isHistoricalLow: true, isNearHistoricalLow: false, ratioToLow: 1 });
+  assert.deepEqual(compareHistoricalLow(100, 0), { isHistoricalLow: false, isNearHistoricalLow: false, ratioToLow: null });
+
+  const giveaway = makeGame({
+    priceCents: 0, originalPriceCents: 1999, discountPct: 100, isFree: false,
+    itad: { lowest: { priceCents: 500, currency: "USD" } },
+  });
+  assert.equal(computeDealMetrics(giveaway).isHistoricalLow, true);
+
+  const freeToPlay = makeGame({
+    priceCents: 0, originalPriceCents: 0, discountPct: 0, isFree: true,
+    itad: { lowest: { priceCents: 0, currency: "USD" } },
+  });
+  assert.equal(computeDealMetrics(freeToPlay).isHistoricalLow, false);
+});
+
+test("historyBoundary locates lower and upper timestamp bounds", () => {
+  const changes = [{ time: 10 }, { time: 20 }, { time: 20 }, { time: 30 }];
+  assert.equal(historyBoundary(changes, 5), 0);
+  assert.equal(historyBoundary(changes, 20), 1);
+  assert.equal(historyBoundary(changes, 20, true), 3);
+  assert.equal(historyBoundary(changes, 35, true), 4);
+  assert.equal(historyBoundary(undefined, 10), 0);
 });
