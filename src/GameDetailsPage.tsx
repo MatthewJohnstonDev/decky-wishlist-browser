@@ -1,5 +1,6 @@
 import { focusGamepadElement } from "./gamepadFocus";
 import { PriceAlertsModal } from "./PriceAlertsModal";
+import { useDetailArt } from "./detailArt";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { call, toaster } from "@decky/api";
 import { DialogButton, DialogButtonPrimary, Focusable, GamepadButton, showModal } from "@decky/ui";
@@ -37,7 +38,7 @@ async function copyVoucher(code: string) {
   }
 }
 
-function useTrailerPreference(key: string) {
+function useDetailPreference(key: string) {
   const [enabled, setEnabled] = useState(() => {
     try { return window.localStorage.getItem(key) !== "false"; }
     catch { return true; }
@@ -45,7 +46,7 @@ function useTrailerPreference(key: string) {
   const toggle = useCallback(() => {
     setEnabled(!enabled);
     try { window.localStorage.setItem(key, String(!enabled)); }
-    catch { toaster.toast({ title: "Trailer settings", body: "Preference only saved for this session." }); }
+    catch { toaster.toast({ title: "Details settings", body: "Preference only saved for this session." }); }
   }, [enabled, key]);
   return [enabled, toggle] as const;
 }
@@ -83,8 +84,10 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   const [sort, setSort] = useState(0);
   const [cinema, setCinema] = useState(false);
   const toggleCinema = useCallback(() => setCinema(v => !v), []);
-  const [autoplay, toggleAutoplay] = useTrailerPreference("dwb-muted-autoplay");
-  const [sound, toggleSound] = useTrailerPreference("dwb-trailer-sound");
+  const [autoplay, toggleAutoplay] = useDetailPreference("dwb-muted-autoplay");
+  const [logos, toggleLogos] = useDetailPreference("dwb-detail-logos");
+  const { scenes, accent, logo } = useDetailArt(game, logos);
+  const [sound, toggleSound] = useDetailPreference("dwb-trailer-sound");
   const firstHero = Math.max(0, Math.min(index - 2, sequence.length - 5));
   const panel = useRef<HTMLDivElement>(null);
   const [profiles] = useState(() => new DetailCache<Profile>(96, 120_000));
@@ -163,6 +166,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     list.push(["Price alert…", () => showModal(<PriceAlertsModal game={snapshot} />)]);
     list.push([autoplay ? "Turn off trailer autoplay" : "Turn on trailer autoplay", toggleAutoplay]);
     list.push([sound ? "Turn off trailer sound" : "Turn on trailer sound", toggleSound]);
+    list.push([logos ? "Use text titles" : "Use game logos", toggleLogos]);
     if (onSimilar) list.push(["Find similar games", leave(() => onSimilar(game))]);
     if (onCollections) list.push(["Manage collections…", leave(() => onCollections(game))]);
     list.push(["Open IsThereAnyDeal", () => { close(); openWebUrl(itadUrl); }]);
@@ -221,8 +225,12 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   };
 
   return (
-    <main className={cinema ? "dwb-detail-page dwb-cinema" : "dwb-detail-page"} aria-label="Deals & Details">
+    <main className={cinema ? "dwb-detail-page dwb-cinema" : "dwb-detail-page"} aria-label="Deals & Details"
+      style={{ "--dwb-accent": accent } as React.CSSProperties}>
       <style>{DETAIL_CSS}</style>
+      <div className="dwb-backdrop" aria-hidden="true">
+        {scenes.map(scene => <img key={scene.src} crossOrigin="anonymous" src={scene.src} alt="" />)}
+      </div>
       <Focusable ref={panel} className="dwb-details" flow-children="column" data-dcc-ignore="true"
         onCancelActionDescription={cinema ? "Exit fullscreen" : "Back"}
         onCancelButton={event => {
@@ -278,7 +286,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
         </Focusable>
         <div className="dwb-detail-layout">
           <div className="dwb-detail-info">
-            <div className="dwb-detail-name" title={game.name}>{game.name}</div>
+            <div className="dwb-detail-name" title={game.name}>{logo ? <img src={logo} crossOrigin="anonymous" alt={game.name} /> : game.name}</div>
             <HeaderPrice {...prices} history={history} />
           </div>
           <div className="dwb-detail-pane">
@@ -291,7 +299,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
                   <div className="dwb-detail-badges">
                     <span><DeckCompatIcon category={game.deckCategory} size={17} />{deckInfo.label}</span>
                     {controller && <span><ControllerSupportIcon support={game.controllerSupport} />{controller}</span>}
-                    {game.reviewPercent != null && <span style={{ color: getReviewColor(game.reviewPercent) }}>
+                    {game.reviewPercent != null && <span className="dwb-sentiment" style={{ color: getReviewColor(game.reviewPercent) }}>
                       {game.reviewPercent}% positive ({formatReviewCount(game.reviewCount)})
                     </span>}
                     {mcScore != null && <span style={{ color: getMetacriticColor(mcScore) }}>Metacritic {mcScore}</span>}

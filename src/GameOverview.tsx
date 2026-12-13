@@ -1,9 +1,9 @@
 import { focusGamepadElement } from "./gamepadFocus";
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { call } from "@decky/api";
 import { DialogButton, Focusable } from "@decky/ui";
 import { MediaPlayer, type MediaPlayerClass } from "dashjs";
-import { FaChevronLeft, FaChevronRight, FaExpand, FaCompress, FaPlay, FaPause, FaVolumeMute, FaVolumeUp } from "react-icons/fa";
+import { FaCloud, FaTrophy, FaGamepad, FaUsers, FaUser, FaGlobe, FaTools, FaRegClock, FaCheckCircle, FaTv, FaChevronLeft, FaChevronRight, FaExpand, FaCompress, FaPlay, FaPause, FaVolumeMute, FaVolumeUp } from "react-icons/fa";
 import type { WishlistGame, HltbData } from "./types";
 import { formatHltbHours, getDeckCompatInfo } from "./utils";
 import { openWebUrl } from "./steamClient";
@@ -226,6 +226,44 @@ function Gallery({ data, cinema, toggleCinema, autoplay, sound, toggleSound }: P
   </div>;
 }
 
+// Measure the full text independently of its clipping box. The toggle only
+// costs a line once the description actually exceeds the available space.
+function useDescriptionFit(description: string | undefined, expanded: boolean) {
+  const space = useRef<HTMLDivElement>(null);
+  const copy = useRef<HTMLSpanElement>(null);
+  const [limit, setLimit] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const area = space.current;
+    const text = copy.current;
+    if (!area || !text || expanded) return;
+    const measure = () => {
+      const available = area.getBoundingClientRect().height;
+      if (!available) return; // Hidden during fullscreen playback.
+      const height = text.getBoundingClientRect().height;
+      const line = parseFloat(window.getComputedStyle(text).lineHeight);
+      setLimit(height <= available + .5 ? null : line * Math.max(1, Math.floor((available + .5) / line) - 1));
+    };
+    measure();
+    const observer = new window.ResizeObserver(measure);
+    observer.observe(area);
+    observer.observe(text);
+    return () => observer.disconnect();
+  }, [description, expanded]);
+  return { space, copy, limit };
+}
+
+function featureIcon(label: string) {
+  if (/achievement/i.test(label)) return FaTrophy;
+  if (/cloud/i.test(label)) return FaCloud;
+  if (/controller|gamepad/i.test(label)) return FaGamepad;
+  if (/workshop/i.test(label)) return FaTools;
+  if (/remote play/i.test(label)) return FaTv;
+  if (/single.player/i.test(label)) return FaUser;
+  if (/online/i.test(label)) return FaGlobe;
+  if (/multi.player|co.op|pvp/i.test(label)) return FaUsers;
+  return FaCheckCircle;
+}
+
 export const GameOverview = React.memo(function GameOverview(props: Props) {
   const { game, hltb } = props;
   const [expanded, setExpanded] = useState(false);
@@ -235,6 +273,15 @@ export const GameOverview = React.memo(function GameOverview(props: Props) {
   const box = useRef<HTMLDivElement>(null);
   const hasMedia = !!(data.trailers?.length || data.screenshots?.length);
   const description = data.description || game.shortDescription;
+  const { space, copy, limit } = useDescriptionFit(description, expanded);
+  const clip = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const box = clip.current;
+    if (!expanded || !box?.animate || limit === null || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const animation = box.animate([{ maxHeight: limit + "px" }, { maxHeight: box.scrollHeight + "px" }],
+      { duration: 200, easing: "ease-out" });
+    return () => animation.cancel();
+  }, [expanded, limit, description]);
   const tags = [...new Set([...(data.genres ?? []), ...(game.tags ?? []), ...(data.tags ?? [])])];
   const publisher = game.publishers?.join(", ");
   const studio = publisher || game.developers?.join(", ");
@@ -263,19 +310,25 @@ export const GameOverview = React.memo(function GameOverview(props: Props) {
           </div>
         </div>}
       <div className={expanded ? "dwb-synopsis is-expanded" : "dwb-synopsis"}>
-        {description && <Focusable className="dwb-about" focusClassName="dwb-highlight"
-          onActivate={() => setExpanded(v => !v)} onClick={() => setExpanded(v => !v)}
-          onOKActionDescription={expanded ? "Collapse" : "Read more"}>
+        {description && <>
           <div className="dwb-kicker">About this game</div>
-          <span className={expanded ? "" : "clamped"}>{description}</span>
-          <b>{expanded ? "Show less" : "Read more"}</b>
-        </Focusable>}
+          <div ref={space} className="dwb-description">
+            <div ref={clip} className="dwb-copy-clip" style={{ maxHeight: expanded ? undefined : limit ?? undefined }}>
+              <span ref={copy}>{description}</span>
+            </div>
+            {(expanded || limit !== null) && <Focusable className="dwb-about" focusClassName="dwb-highlight"
+              onActivate={() => setExpanded(v => !v)} onClick={() => setExpanded(v => !v)}
+              onOKActionDescription={expanded ? "Collapse" : "Read more"}>
+              {expanded ? "Show less" : "Read more"}
+            </Focusable>}
+          </div>
+        </>}
         {props.facts}
         {!game.isComingSoon && <div className="dwb-hltb">
           <div className="dwb-kicker">HowLongToBeat</div>
           {[["Main story", hltb?.mainHours], ["Main + extras", hltb?.mainExtraHours],
             ["Completionist", hltb?.completionistHours]].map(([label, hours]) => (
-            <div key={String(label)}>{label}<strong>{formatHltbHours(Number(hours)) || "—"}</strong></div>
+            <div key={String(label)}>{label}<strong><FaRegClock aria-hidden="true" /> {formatHltbHours(Number(hours)) || "—"}</strong></div>
           ))}
         </div>}
         <Focusable flow-children="row" className="dwb-deck-links">
@@ -294,9 +347,12 @@ export const GameOverview = React.memo(function GameOverview(props: Props) {
         </dl>}
         {(tags.length > 0 || features.length > 0) && <dl>
           {tags.length > 0 && <><dt>Genres &amp; tags</dt>
-            <dd className="dwb-tags">{tags.slice(0, showAll ? undefined : 5).join(" · ")}</dd></>}
+            <dd className="dwb-tags">{tags.slice(0, showAll ? undefined : 5).map(tag => <span key={tag}>{tag}</span>)}</dd></>}
           {features.length > 0 && <><dt>Features</dt>
-            <dd>{features.slice(0, showAll ? undefined : 4).join(" · ")}</dd></>}
+            <dd className="dwb-features">{features.slice(0, showAll ? undefined : 4).map(feature => {
+              const Icon = featureIcon(feature);
+              return <span key={feature}><Icon aria-hidden="true" /> {feature}</span>;
+            })}</dd></>}
         </dl>}
         {moreTags && <DialogButton aria-expanded={showAll} onClick={() => setShowAll(value => !value)}>
           {showAll ? "Show less" : "Show all"}

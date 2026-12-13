@@ -118,6 +118,7 @@ export interface WishlistGame {
   name: string;
   shortDescription: string;
   headerImage: string;
+  heroImage?: string;
   developers: string[];
   publishers: string[];
   tags: string[];

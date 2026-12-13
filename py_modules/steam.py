@@ -191,16 +191,17 @@ def parse_wishlist_response(data: Any) -> List[Dict[str, Any]]:
     return parsed
 
 
-def build_steam_asset_url(assets: Any, app_id: int) -> str:
-    """Resolve the best store header artwork URL from Steam StoreBrowse assets."""
+def build_steam_asset_url(assets: Any, app_id: int, hero: bool = False) -> str:
+    """Resolve the library hero or best store header artwork URL from Steam StoreBrowse assets."""
+    default_file = "library_hero.jpg" if hero else "header.jpg"
     fallback = (
-        f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{app_id}/header.jpg"
+        f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{app_id}/{default_file}"
     )
     if not isinstance(assets, dict):
         return fallback
 
     fmt = str(assets.get("asset_url_format") or "").strip()
-    filename = (
+    filename = assets.get("library_hero") if hero else (
         assets.get("header")
         or assets.get("main_capsule")
         or assets.get("library_capsule_2x")
@@ -345,6 +346,7 @@ def parse_store_browse_item(item: Dict[str, Any], country: str) -> Dict[str, Any
         "isDlc": is_dlc,
         "shortDescription": short_desc,
         "headerImage": build_steam_asset_url(item.get("assets"), app_id),
+        "heroImage": build_steam_asset_url(item.get("assets"), app_id, hero=True),
         "developers": developers,
         "publishers": publishers,
         "tags": tags,

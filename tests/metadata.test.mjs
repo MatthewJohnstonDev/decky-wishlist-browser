@@ -106,6 +106,7 @@ async function mount(t, { tab = "wishlist", ready = false, length = "any", stale
   modules["./HotDealsTab"] = load("HotDealsTab.tsx", modules);
   const { HotDealsTab } = modules["./HotDealsTab"];
   modules["./PriceInsights"] = load("PriceInsights.tsx", { ...modules, "./priceHistory": priceHistory });
+  modules["./detailArt"] = load("detailArt.ts", modules);
   modules["./GameDetailsPage"] = load("GameDetailsPage.tsx", modules);
   const { GameDetailsPage } = modules["./GameDetailsPage"];
   modules["./BrowserToolbar"] = load("BrowserToolbar.tsx", modules);
@@ -988,7 +989,53 @@ test("Overview keeps store information below the player and expands tags indepen
   assert.doesNotMatch(text(info), /Workshop|Fantasy/);
   await act(async () => children(info).at(-1).props.onClick());
   assert.match(text(children(tree)[1]), /Fantasy.*Workshop/);
-  assert.match(text(children(tree)[0]), /Read more/);
+  assert.doesNotMatch(text(children(tree)[0]), /Read more/);
+});
+
+test("Description fits full lines, reserving Read more only on overflow and remeasuring after resize", async t => {
+  const view = await mount(t, { ready: true, count: 1 });
+  const { GameOverview } = load("GameOverview.tsx", { react: React, "./utils": utils });
+  const profiles = new detailCache.DetailCache(4, 60000);
+  const game = { ...view.games[0], shortDescription: "A game about sailing" };
+  await profiles.load("GB:1:media", async () => ({}));
+  let resize, tree, available = 160, natural = 160;
+  const observed = new Set();
+  const previous = [window.ResizeObserver, window.getComputedStyle];
+  window.getComputedStyle = () => ({ lineHeight: "20px" });
+  window.ResizeObserver = class {
+    constructor(callback) { resize = callback; }
+    observe(node) { observed.add(node); }
+    disconnect() { observed.clear(); }
+  };
+  t.after(() => { [window.ResizeObserver, window.getComputedStyle] = previous; });
+  const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  const find = name => nodes(tree).find(n => n.props.className === name);
+  const height = () => find("dwb-copy-clip").props.style.maxHeight;
+  function Preview() {
+    tree = GameOverview.type({ game, profiles, country: "GB" });
+    find("dwb-description").ref.current = { getBoundingClientRect: () => ({ height: available }) };
+    find("dwb-copy-clip").props.children.ref.current = { getBoundingClientRect: () => ({ height: natural }) };
+    return null;
+  }
+  await view.render(React.createElement(Preview));
+  assert.equal(observed.size, 2);
+  assert.equal(find("dwb-about"), undefined, "an exact fit needs no toggle");
+  available = 139;
+  await act(async () => resize());
+  assert.equal(height(), 100, "five whole lines plus one for the toggle");
+  assert.equal(find("dwb-about").props.children, "Read more");
+  await act(async () => find("dwb-about").props.onActivate());
+  assert.equal(height(), undefined);
+  assert.equal(find("dwb-about").props.children, "Show less");
+  available = 150;
+  await act(async () => find("dwb-about").props.onActivate());
+  assert.equal(height(), 120);
+  natural = 120;
+  await act(async () => resize());
+  assert.equal(height(), undefined);
+  assert.equal(find("dwb-about"), undefined);
+  await view.unmount();
+  assert.equal(observed.size, 0);
 });
 
 test("Details cache shares requests, retries failures and evicts old entries", async () => {
@@ -1576,4 +1623,49 @@ test("Discover warms neighbouring feeds after a pause and reuses the requested p
   await view.render();
   assert.equal(view.feedCalls.length, before);
   assert.ok(ui.uiStateCache.hotDealsRequestKey.includes("steam_popular"));
+});
+
+test("Artwork accents ignore transparent pixels and keep dominant colours bright", () => {
+  const { artworkAccent } = load("detailArt.ts", { react: React });
+  const accent = (...values) => artworkAccent(new Uint8ClampedArray(values));
+  assert.equal(accent(120,120,120,255,255,0,0,0), accent());
+  assert.equal(accent(220,10,10,255,0,80,0,255), "252, 151, 151");
+  assert.equal(accent(0,0,100,255), "151, 151, 252");
+});
+
+test("Artwork swaps on load, discards outdated requests and respects text titles", async t => {
+  const view = await mount(t, { ready: true, count: 3 });
+  const { useDetailArt } = load("detailArt.ts", { react: React });
+  const images = [];
+  const previousWindow = globalThis.window, previousDocument = globalThis.document;
+  t.after(() => { globalThis.window = previousWindow; globalThis.document = previousDocument; });
+  globalThis.window = { ...previousWindow, Image: class {
+    constructor() { images.push(this); this.naturalWidth = 600; this.naturalHeight = 100; }
+  }, setTimeout: cb => cb(), clearTimeout() {} };
+  const data = new Uint8ClampedArray(2560);
+  data.fill(255, 0, 800);
+  globalThis.document = { createElement: () => ({ getContext: () => ({
+    drawImage() {}, getImageData: () => ({ data }),
+  }) }) };
+  let result;
+  function Art({ id, logos }) {
+    result = useDetailArt({ appId: id, headerImage: "header" + id }, logos);
+    return null;
+  }
+  const show = (id, logos = true) => view.render(React.createElement(Art, { id, logos }));
+  await show(1);
+  await act(async () => { images[0].onload(); images[1].onload(); });
+  assert.match(result.logo, /1\/logo.png$/);
+  await show(2);
+  assert.equal(result.logo, "");
+  await show(3, false);
+  assert.equal(images[2].onload, null);
+  assert.equal(images[3].onload, null);
+  assert.equal(images.length, 5);
+  images[4].onerror();
+  assert.equal(images[4].src, "header3");
+  await act(async () => images[4].onload());
+  assert.deepEqual(result.scenes.map(s => s.src), [images[0].src, "header3"]);
+  assert.equal(result.logo, "");
+  await view.unmount();
 });

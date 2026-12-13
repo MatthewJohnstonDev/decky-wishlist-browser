@@ -105,6 +105,7 @@ class PureHelpersTest(unittest.TestCase):
             "assets": {
                 "asset_url_format": "steam/apps/413150/${FILENAME}",
                 "header": "header.jpg?t=123",
+                "library_hero": "example/hero.jpg",
             },
             "basic_info": {
                 "short_description": "<p>You've inherited your <b>grandfather's</b> old farm plot.</p>",
@@ -137,6 +138,10 @@ class PureHelpersTest(unittest.TestCase):
         self.assertEqual(
             parsed["shortDescription"],
             "You've inherited your grandfather's old farm plot.",
+        )
+        self.assertEqual(
+            parsed["heroImage"],
+            "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/413150/example/hero.jpg",
         )
         self.assertEqual(
             parsed["headerImage"],
