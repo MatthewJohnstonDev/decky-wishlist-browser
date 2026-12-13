@@ -1704,8 +1704,17 @@ test("Details strip renews its idle timer on navigation and retracts on Down", a
   assert.equal(open(), false);
   await next();
   assert.equal(open(), true);
+  const slot = label => nodes(tree).find(n => n.props.className === "dwb-strip-tile" &&
+    n.props.children.props["aria-label"] === label)?.props.style["--slot"];
+  assert.equal(slot("Game 3"), 2);
   const [old] = timers;
   await next();
+  assert.equal(slot("Game 3"), 1);
+  await next();
+  assert.equal(slot("Game 3"), 0);
+  await act(async () => panel().onButtonDown({ detail: { button: 7 }, stopPropagation() {}, preventDefault() {} }));
+  assert.equal(slot("Game 3"), 1);
+  assert.equal(nodes(tree).filter(n => n.props.className === "dwb-hero").length, 5);
   assert.equal(timers.has(old), false);
   assert.equal(timers.size, 1);
   await act(async () => [...timers][0]());

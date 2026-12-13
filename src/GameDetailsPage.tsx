@@ -57,7 +57,18 @@ function useGameStrip(index: number, total: number) {
   const count = total <= capacity + 1 ? total : capacity;
   const start = Math.max(0, Math.min(index - Math.floor(count / 2), total - count));
   const end = start + count;
-  return { track, open, show, hide, start, end, first: Math.max(0, start - 1) };
+  const left = start > 0;
+  const right = end < total;
+  const edges = Number(left) + Number(right);
+  const geometry = {
+    "--tiles": count + edges / 2,
+    "--gaps": count + edges - 1,
+    "--peek": left ? .5 : 0,
+    "--tile-limit": edges ? "100%" : "10em",
+  } as React.CSSProperties;
+  const slot = (pos: number) => ({ "--slot": pos - start } as React.CSSProperties);
+  // Keep one non-interactive tile beyond each edge to slide into view.
+  return { track, open, show, hide, geometry, slot, start, end, first: Math.max(0, start - 2) };
 }
 
 function ShopIcon({ shop }: { shop: string }) {
@@ -330,16 +341,19 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
             }}>
             <DialogButton onClick={close}><FaArrowLeft /> Back</DialogButton>
             <DialogButton aria-label="Previous game" disabled={!index} onClick={() => move(-1)}><FaChevronLeft /> LT</DialogButton>
-            <div ref={strip.track} className="dwb-strip-track">
-              {sequence.slice(strip.first, strip.end + 1).map((item, offset) => {
+            <div ref={strip.track} className="dwb-strip-track" style={strip.geometry}>
+              {sequence.slice(strip.first, strip.end + 2).map((item, offset) => {
                 const pos = strip.first + offset;
-                return <DialogButton key={item.appId} className="dwb-hero" aria-label={item.name}
-                  data-edge={pos < strip.start ? "left" : pos >= strip.end ? "right" : undefined}
-                  aria-current={pos === index} preferredFocus={pos === index}
-                  onClick={() => move(pos - index)}>
-                  <img title={item.name} data-dcc-ignore="true" src={item.headerImage} alt={item.name} />
-                </DialogButton>;
+                const buffer = pos < strip.start - 1 || pos > strip.end;
+                const art = <img title={item.name} data-dcc-ignore="true" src={item.headerImage} alt={buffer ? "" : item.name} />;
+                return <div className="dwb-strip-tile" key={item.appId} style={strip.slot(pos)}>
+                  {buffer ? art : <DialogButton className="dwb-hero" aria-label={item.name}
+                    data-edge={pos < strip.start ? "left" : pos >= strip.end ? "right" : undefined}
+                    aria-current={pos === index} preferredFocus={pos === index}
+                    onClick={() => move(pos - index)}>{art}</DialogButton>}
+                </div>;
               })}
+              <div className="dwb-strip-selection" aria-hidden="true" style={strip.slot(index)} />
             </div>
             <DialogButton aria-label="Next game" disabled={index === sequence.length - 1} onClick={() => move(1)}>RT <FaChevronRight /></DialogButton>
             <span>{index + 1} / {sequence.length}</span>
