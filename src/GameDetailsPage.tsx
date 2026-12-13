@@ -4,7 +4,7 @@ import { useDetailArt } from "./detailArt";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { call, toaster } from "@decky/api";
 import { DialogButton, DialogButtonPrimary, Focusable, GamepadButton, showModal } from "@decky/ui";
-import { FaSteam, FaStore, FaArrowLeft, FaUsers } from "react-icons/fa";
+import { FaSteam, FaStore, FaUsers } from "react-icons/fa";
 import { SiEa, SiEpicgames, SiGogdotcom, SiHumblebundle, SiItchdotio, SiUbisoft } from "react-icons/si";
 import { ActionMenu } from "./GameCard";
 import { GameOverview, type Profile } from "./GameOverview";
@@ -89,6 +89,8 @@ function useDetailPreference(key: string) {
 interface GameDetailsPageProps {
   game: WishlistGame;
   games?: WishlistGame[];
+  returnSection: string;
+  returnTab?: string;
   onReturn: (appId: number) => void;
   onAdd?: (game: WishlistGame) => void;
   onIgnore?: (game: WishlistGame) => void;
@@ -103,7 +105,7 @@ interface GameDetailsPageProps {
 }
 
 export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
-  game: initial, games, onReturn, onAdd, onIgnore, onCollections, onSimilar,
+  game: initial, games, returnSection, returnTab, onReturn, onAdd, onIgnore, onCollections, onSimilar,
   country,
   familyName,
   onHltbLoaded,
@@ -120,9 +122,9 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   const [cinema, setCinema] = useState(false);
   const toggleCinema = useCallback(() => setCinema(v => !v), []);
   const [autoplay, toggleAutoplay] = useDetailPreference("dwb-muted-autoplay");
-  const [logos, toggleLogos] = useDetailPreference("dwb-detail-logos");
-  const { scenes, logo } = useDetailArt(game, logos);
+  const { scenes } = useDetailArt(game);
   const [sound, toggleSound] = useDetailPreference("dwb-trailer-sound");
+  const backLabel = "Back to " + returnSection + (returnTab ? " · " + returnTab : "");
   const strip = useGameStrip(index, sequence.length);
   const panel = useRef<HTMLDivElement>(null);
   const [profiles] = useState(() => new DetailCache<Profile>(96, 120_000));
@@ -199,7 +201,6 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     list.push(["Price alert…", () => showModal(<PriceAlertsModal game={snapshot} />)]);
     list.push([autoplay ? "Turn off trailer autoplay" : "Turn on trailer autoplay", toggleAutoplay]);
     list.push([sound ? "Turn off trailer sound" : "Turn on trailer sound", toggleSound]);
-    list.push([logos ? "Use text titles" : "Use game logos", toggleLogos]);
     if (onSimilar) list.push(["Find similar games", leave(() => onSimilar(game))]);
     if (onCollections) list.push(["Manage collections…", leave(() => onCollections(game))]);
     list.push(["Open IsThereAnyDeal", () => { close(); openWebUrl(itadUrl); }]);
@@ -262,7 +263,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
         {scenes.map(src => <img key={src} crossOrigin="anonymous" src={src} alt="" />)}
       </div>
       <Focusable ref={panel} className="dwb-details" flow-children="column" data-dcc-ignore="true"
-        onCancelActionDescription={cinema ? "Exit fullscreen" : "Back"}
+        onCancelActionDescription={cinema ? "Exit fullscreen" : backLabel}
         onCancelButton={event => {
           event.stopPropagation();
           event.preventDefault();
@@ -306,13 +307,27 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
             <div className="dwb-detail-info">
               <Focusable flow-children="row" className="dwb-detail-nav">
                 <div className="dwb-strip">
-                  <DialogButton onClick={close}><FaArrowLeft /> Back</DialogButton>
+                  <DialogButton className="dwb-return" onClick={close} aria-label={backLabel} onOKActionDescription={backLabel}>
+                    <span className="dwb-return-key" aria-hidden="true">B</span>
+                    <span className="dwb-return-text" title={backLabel}>
+                      <small><span>Back to </span>{returnSection}</small>
+                      <strong>{returnTab}</strong>
+                    </span>
+                  </DialogButton>
                   <DialogButton aria-label="Previous game" disabled={!index} onClick={() => move(-1)}><span className="dwb-bumper">LT</span></DialogButton>
                   <div ref={strip.track} className="dwb-strip-track" style={strip.geometry}>
                     {sequence.slice(strip.first, strip.end + 2).map((item, offset) => {
                       const pos = strip.first + offset;
                       const buffer = pos < strip.start - 1 || pos > strip.end;
-                      const art = <img title={item.name} data-dcc-ignore="true" src={item.headerImage} alt={buffer ? "" : item.name} />;
+                      // Cached and third-party games may not have StoreBrowse artwork yet.
+                      const capsule = item.capsuleImage ||
+                        "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/" + item.appId + "/capsule_231x87.jpg";
+                      const art = <img title={item.name} data-dcc-ignore="true" src={capsule} alt={buffer ? "" : item.name}
+                        onError={({ currentTarget }) => {
+                          if (item.headerImage && currentTarget.getAttribute("src") === capsule && capsule !== item.headerImage) {
+                            currentTarget.src = item.headerImage;
+                          }
+                        }} />;
                       return <div className="dwb-strip-tile" key={item.appId} style={strip.slot(pos)}>
                         {buffer ? art : <DialogButton className="dwb-hero" aria-label={item.name}
                           data-edge={pos < strip.start ? "left" : pos >= strip.end ? "right" : undefined}
@@ -341,14 +356,20 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
               <GameOverview key={country + ":" + game.appId} game={game} country={country}
                 profiles={profiles} nextId={sequence[index + 1]?.appId} previousId={sequence[index - 1]?.appId}
                 hltb={hltb} cinema={cinema} toggleCinema={toggleCinema} autoplay={autoplay} sound={sound} toggleSound={toggleSound}
-                release={release} logo={logo}
+                release={release}
                 facts={<>
                   <div className="dwb-detail-badges">
-                    {game.reviewPercent != null && <span className="dwb-sentiment" style={{ color: getReviewColor(game.reviewPercent) }}>
-                      {game.reviewPercent}% positive ({formatReviewCount(game.reviewCount)})
+                    {game.reviewPercent != null && <span className="dwb-steam-score"
+                      title={game.reviewPercent + "% positive on Steam" + (game.reviewCount ? " · " + game.reviewCount.toLocaleString() + " reviews" : "")}>
+                      <FaSteam aria-label="Steam" />
+                      <strong style={{ color: getReviewColor(game.reviewPercent) }}>{game.reviewPercent}%</strong>
+                      <span>positive</span>
+                      {game.reviewCount > 0 && <small>{formatReviewCount(game.reviewCount)}<span> reviews</span></small>}
                     </span>}
-                    {mcScore != null && <span style={{ color: getMetacriticColor(mcScore) }}>Metacritic {mcScore}</span>}
-                    {game.isEarlyAccess && <span>Early Access</span>}
+                    {mcScore != null && <span className="dwb-meta-score">
+                      <strong style={{ backgroundColor: getMetacriticColor(mcScore) }}>{mcScore}</strong>Metacritic
+                    </span>}
+                    {game.isEarlyAccess && <span className="dwb-early-access">Early Access</span>}
                   </div>
                   {!!game.ownedOn?.length && <div className="dwb-in-family">Owned on {game.ownedOn.join(" · ")}</div>}
                   {!!game.otherEditions?.length && <div className="dwb-in-family">Other edition on {game.otherEditions.join(" · ")}</div>}

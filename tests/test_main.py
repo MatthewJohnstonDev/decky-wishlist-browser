@@ -150,6 +150,7 @@ class PureHelpersTest(unittest.TestCase):
             "assets": {
                 "asset_url_format": "steam/apps/413150/${FILENAME}",
                 "header": "header.jpg?t=123",
+                "small_capsule": "example/capsule_231x87.jpg?t=456",
                 "library_hero": "example/hero.jpg",
             },
             "basic_info": {
@@ -191,6 +192,10 @@ class PureHelpersTest(unittest.TestCase):
         self.assertEqual(
             parsed["headerImage"],
             "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/413150/header.jpg?t=123",
+        )
+        self.assertEqual(
+            parsed["capsuleImage"],
+            "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/413150/example/capsule_231x87.jpg?t=456",
         )
         self.assertEqual(parsed["priceCents"], 749)
         self.assertEqual(parsed["originalPriceCents"], 1499)

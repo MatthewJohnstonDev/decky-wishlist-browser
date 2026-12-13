@@ -26,7 +26,6 @@ export interface Profile {
   total?: number;
 }
 interface Props {
-  logo?: string;
   facts: React.ReactNode;
   release: string;
   game: WishlistGame;
@@ -353,8 +352,7 @@ export const GameOverview = React.memo(function GameOverview(props: Props) {
           </div>
         </div>}
       <div className={expanded ? "dwb-synopsis is-expanded" : "dwb-synopsis"}>
-        <div className="dwb-detail-name" title={game.name}>{props.logo
-          ? <img src={props.logo} crossOrigin="anonymous" alt={game.name} /> : game.name}</div>
+        <div className="dwb-detail-name" title={game.name}>{game.name}</div>
         {description && <>
           <div className="dwb-kicker">About this game</div>
           <div ref={space} className="dwb-description">

@@ -525,12 +525,15 @@ test("Details gallery, on-screen bumpers and independent trailer preferences", a
   t.after(() => { window.localStorage = previous; });
   let tree;
   function Details() {
-    tree = view.GameDetailsPage({ game: view.games[3], games: view.games, country: "US" });
+    tree = view.GameDetailsPage({ game: view.games[3], games: view.games, country: "US", returnSection: "Discover", returnTab: "For You" });
     return null;
   }
   const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
   const find = key => nodes(tree).find(n => n.props[key] !== undefined).props;
   const click = label => act(async () => nodes(tree).find(n => n.props["aria-label"] === label).props.onClick());
+  Object.assign(view.games[3], { reviewPercent: 95, reviewCount: 1234, metacriticLoaded: true, metacriticScore: 88 });
+  view.games[3].capsuleImage = "versioned-capsule.jpg";
+  view.games[3].headerImage = "header.jpg";
   const heroes = () => nodes(tree).filter(n => n.props.className === "dwb-hero");
   await view.render(React.createElement(Details));
   const header = nodes(tree).find(n => n.props.className === "dwb-detail-info");
@@ -540,12 +543,24 @@ test("Details gallery, on-screen bumpers and independent trailer preferences", a
   assert.deepEqual(nodes(tree).filter(n => n.props.className === "dwb-bumper").map(n => n.props.children), ["LT", "RT", "LB", "RB"]);
   assert.ok(!nodes(tree).some(n => n.props.children === "Game actions"));
   assert.equal(find("onMenuButton").onMenuActionDescription, "Game actions");
+  const back = () => nodes(tree).find(n => n.props.className === "dwb-return");
+  assert.equal(back().props["aria-label"], "Back to Discover · For You");
+  const facts = nodes(find("facts").facts);
+  assert.equal(facts.find(n => n.type === "small").props.children[0], "1.2k");
+  assert.ok(facts.some(n => n.type === "strong" && n.props.children === 88));
   assert.equal(heroes().length, 5);
   assert.equal(heroes()[0].props["data-edge"], "left");
   assert.equal(heroes().at(-1).props["data-edge"], "right");
   assert.equal(heroes()[2].props["aria-current"], true);
+  const art = heroes()[2].props.children.props;
+  assert.equal(art.src, "versioned-capsule.jpg");
+  assert.match(heroes()[1].props.children.props.src, /apps\/3\/capsule_231x87\.jpg$/);
+  const image = { src: art.src, getAttribute(key) { return this[key]; } };
+  art.onError({ currentTarget: image });
+  assert.equal(image.src, "header.jpg");
   await click("Game 6");
   await click("Game 7");
+  assert.equal(back().props["aria-label"], "Back to Discover · For You");
   assert.equal(heroes().at(-1).props["data-edge"], undefined);
   await click("Game 6");
   assert.equal(find("autoplay").game.appId, 6);
@@ -770,6 +785,8 @@ test("Details takes over the browser and reveals a paginated game on return", as
   await act(async () => first.onOpenDetails(first.game));
   const page = nodes(view.page).find(node => node.type === view.GameDetailsPage);
   assert.equal(browser().props.style.display, "none");
+  assert.equal(page.props.returnSection, "Wishlist");
+  assert.equal(page.props.returnTab, "All");
   assert.equal(page.props.games.length, 40);
   const last = page.props.games.at(-1);
   await act(async () => page.props.onReturn(last.appId));
@@ -1650,37 +1667,29 @@ test("Artwork swaps on load, discards outdated requests and respects text titles
   const view = await mount(t, { ready: true, count: 3 });
   const { useDetailArt } = load("detailArt.ts", { react: React });
   const images = [];
-  const previousWindow = globalThis.window, previousDocument = globalThis.document;
-  t.after(() => { globalThis.window = previousWindow; globalThis.document = previousDocument; });
+  const previousWindow = globalThis.window;
+  t.after(() => { globalThis.window = previousWindow; });
   globalThis.window = { ...previousWindow, Image: class {
-    constructor() { images.push(this); this.naturalWidth = 600; this.naturalHeight = 100; }
+    constructor() { images.push(this); }
   }, setTimeout: cb => cb(), clearTimeout() {} };
-  const data = new Uint8ClampedArray(2560);
-  data.fill(255, 0, 800);
-  globalThis.document = { createElement: () => ({ getContext: () => ({
-    drawImage() {}, getImageData: () => ({ data }),
-  }) }) };
   let result;
-  function Art({ id, logos }) {
-    result = useDetailArt({ appId: id, headerImage: "header" + id }, logos);
+  function Art({ id }) {
+    result = useDetailArt({ appId: id, headerImage: "header" + id });
     return null;
   }
-  const show = (id, logos = true) => view.render(React.createElement(Art, { id, logos }));
+  const show = id => view.render(React.createElement(Art, { id }));
   await show(1);
-  await act(async () => { images[0].onload(); images[1].onload(); });
-  assert.match(result.logo, /1\/logo.png$/);
+  assert.equal(images.length, 1, "only request the backdrop, never a logo");
+  await act(async () => images[0].onload());
   await show(2);
-  assert.equal(result.logo, "");
   assert.deepEqual(result.scenes, [images[0].src], "keep the previous backdrop until the next loads");
-  await show(3, false);
-  assert.equal(images[2].onload, null);
-  assert.equal(images[3].onload, null);
-  assert.equal(images.length, 5);
-  images[4].onerror();
-  assert.equal(images[4].src, "header3");
-  await act(async () => images[4].onload());
+  await show(3);
+  assert.equal(images[1].onload, null);
+  assert.equal(images.length, 3);
+  images[2].onerror();
+  assert.equal(images[2].src, "header3");
+  await act(async () => images[2].onload());
   assert.deepEqual(result.scenes, [images[0].src, "header3"]);
-  assert.equal(result.logo, "");
   await view.unmount();
 });
 

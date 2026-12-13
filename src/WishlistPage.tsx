@@ -1051,6 +1051,11 @@ export const WishlistPage: React.FC = () => {
     setActiveTab("hot_deals");
     if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = 0;
   }, []);
+  const returnSection = activeTab === "calendar" ? "Release Calendar" : activeTab === "hot_deals" ? "Discover" : "Wishlist";
+  const returnTab = activeTab === "calendar" ? (calendarSubTab === "recent" ? "Recent" : "Upcoming")
+    : activeTab === "hot_deals"
+      ? (hotDealsSort === "for_you" && similar ? "Similar to " + similar.name : DISCOVER_FEEDS.find(feed => feed.data === hotDealsSort)?.label)
+      : group?.name ?? "All";
   const handleOpenDetails = useCallback((game: WishlistGame) => {
     const discover = activeTab === "hot_deals" ? discoverDetails.current : null;
     const results = discover?.games ?? detailGames.current;
@@ -1074,6 +1079,7 @@ export const WishlistPage: React.FC = () => {
     };
     setDetailsPage(
       <GameDetailsPage
+        returnSection={returnSection} returnTab={returnTab}
         game={game} games={results} country={country} familyName={familyLibrary.familyName}
         onReturn={returnToCard} onLeave={() => setDetailsPage(null)}
         onSimilar={findSimilar} onAdd={discover?.add} onIgnore={discover?.ignore}
@@ -1089,7 +1095,7 @@ export const WishlistPage: React.FC = () => {
         }}
       />
     );
-  }, [activeTab, country, familyLibrary.familyName, handleRequestRemoveFromWishlist,
+  }, [activeTab, returnSection, returnTab, country, familyLibrary.familyName, handleRequestRemoveFromWishlist,
     findSimilar, mergeHltbUpdates, mergeMetacriticUpdates]);
 
   const pickRandom = () => {
