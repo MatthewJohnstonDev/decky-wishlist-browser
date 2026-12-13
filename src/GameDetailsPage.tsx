@@ -3,7 +3,7 @@ import { PriceAlertsModal } from "./PriceAlertsModal";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { call, toaster } from "@decky/api";
 import { DialogButton, DialogButtonPrimary, Focusable, GamepadButton, showModal } from "@decky/ui";
-import { FaChevronLeft, FaChevronRight, FaSteam, FaStore, FaArrowLeft, FaUsers } from "react-icons/fa";
+import { FaChevronUp, FaChevronDown, FaSteam, FaStore, FaArrowLeft, FaUsers } from "react-icons/fa";
 import { SiEa, SiEpicgames, SiGogdotcom, SiHumblebundle, SiItchdotio, SiUbisoft } from "react-icons/si";
 import { ControllerSupportIcon, DeckCompatIcon, getControllerSupportLabel } from "./DeckCompatIcon";
 import { ActionMenu } from "./GameCard";
@@ -18,7 +18,7 @@ import { countdown, detailOffers, formatCalendarDate, formatPrice,
 import { horizontalTarget, revealControl, verticalTarget } from "./detailNavigation";
 import { DETAIL_CSS } from "./detailStyles";
 
-const tabs = ["All Deals", "Price History"] as const;
+const tabs = ["Overview", "All Deals", "Price History"] as const;
 const sorts = ["Cheapest first", "Biggest discount", "Ending soon"] as const;
 
 function ShopIcon({ shop }: { shop: string }) {
@@ -118,7 +118,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   const getOffers = useCallback(() => call<[number, string, string, boolean], GameDealsResponse>(
     "get_game_deals", appId, country, name, false
   ), [appId, country, name]);
-  const dealsResp = useDetailData(deals, country + ":" + appId, getOffers, tab === "All Deals" ? delay : 0);
+  const dealsResp = useDetailData(deals, country + ":" + appId, getOffers, tab === "Overview" ? delay : 0);
   const loading = dealsResp === undefined;
 
   const deckInfo = getDeckCompatInfo(game.deckCategory);
@@ -185,26 +185,27 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     return true;
   };
 
-  // Enter at the current game's thumbnail. Focusing a price tab on entry
+  // Enter at the current game's thumbnail. Focusing a tab on entry
   // would scroll the trailer out of view before the user sees it.
   const [tabRequest, setTabRequest] = useState(0);
   const lastRequest = useRef(0);
   useLayoutEffect(() => {
-    const pricing = lastRequest.current !== tabRequest;
+    const tabRequested = lastRequest.current !== tabRequest;
     lastRequest.current = tabRequest;
     const root = panel.current;
     if (!root) return;
-    const target = root.querySelector<HTMLElement>(pricing
+    const target = root.querySelector<HTMLElement>(tabRequested
       ? ".dwb-detail-tabs .is-selected" : ".dwb-hero[aria-current=true]");
-    if (!pricing) {
-      root.scrollTop = 0;
+    if (!tabRequested) {
+      const layout = root.querySelector<HTMLElement>(".dwb-detail-layout");
+      if (layout) layout.scrollTop = 0;
       const content = root.querySelector<HTMLElement>(".dwb-details-content");
       if (content) content.scrollTop = 0;
     }
     if (!target) return;
     const frame = window.requestAnimationFrame(() => {
       if (!target.matches(".gpfocus, .dwb-highlight, :focus")) focusGamepadElement(null, target);
-      revealControl(root, target);
+      revealControl(root, target, tabRequested);
     });
     return () => window.cancelAnimationFrame(frame);
   }, [index, tabRequest]);
@@ -224,7 +225,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   return (
     <main className={cinema ? "dwb-detail-page dwb-cinema" : "dwb-detail-page"} aria-label="Deals & Details">
       <style>{DETAIL_CSS}</style>
-      <Focusable ref={panel} className="dwb-details" flow-children="column" data-dcc-ignore="true"
+      <Focusable ref={panel} className="dwb-details" flow-children="row" data-dcc-ignore="true"
         onCancelActionDescription={cinema ? "Exit fullscreen" : "Back"}
         onCancelButton={event => {
           event.stopPropagation();
@@ -264,9 +265,9 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
           if (button === TRIGGER_LEFT || button === TRIGGER_RIGHT) move(button === TRIGGER_LEFT ? -1 : 1);
           else switchTab(button === BUMPER_LEFT ? -1 : 1);
         }}>
-        <Focusable flow-children="row" className="dwb-detail-nav">
+        <Focusable flow-children="column" className="dwb-detail-nav">
           <DialogButton onClick={close}><FaArrowLeft /> Back</DialogButton>
-          <DialogButton aria-label="Previous game" disabled={!index} onClick={() => move(-1)}><FaChevronLeft /> LT</DialogButton>
+          <DialogButton aria-label="Previous game" disabled={!index} onClick={() => move(-1)}><FaChevronUp /> LT</DialogButton>
           {sequence.slice(firstHero, firstHero + 5).map((item, offset) => (
             <DialogButton key={item.appId} className="dwb-hero" aria-label={item.name}
               aria-current={item.appId === game.appId} preferredFocus={item.appId === game.appId}
@@ -274,7 +275,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
               <img title={item.name} data-dcc-ignore="true" src={item.headerImage} alt={item.name} />
             </DialogButton>
           ))}
-          <DialogButton aria-label="Next game" disabled={index === sequence.length - 1} onClick={() => move(1)}>RT <FaChevronRight /></DialogButton>
+          <DialogButton aria-label="Next game" disabled={index === sequence.length - 1} onClick={() => move(1)}>RT <FaChevronDown /></DialogButton>
           <span>{index + 1} / {sequence.length}</span>
         </Focusable>
         <div className="dwb-detail-layout">
@@ -302,18 +303,19 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
                     {game.isEarlyAccess && <span>Early Access</span>}
                   </div>
                   {familyCopies > 0 && <div className="dwb-in-family"><FaUsers /> Available in {familyName || "Steam Family"} · {familyCopies} {familyCopies === 1 ? "copy" : "copies"}</div>}
-                </>} />
-              <Focusable className="dwb-detail-tabs" flow-children="row">
-                <DialogButton aria-label="Previous tab" onClick={() => switchTab(-1)}>LB</DialogButton>
-                {tabs.map((label, i) => (
-                  <Focusable key={label} focusClassName="dwb-highlight"
-                    className={i === tabIndex ? "dwb-detail-tab is-selected" : "dwb-detail-tab"}
-                    onActivate={() => selectTab(i)} onClick={() => selectTab(i)}>
-                    {label}
-                  </Focusable>
-                ))}
-                <DialogButton aria-label="Next tab" onClick={() => switchTab(1)}>RB</DialogButton>
-              </Focusable>
+                </>} showAbout={tab === "Overview"}>
+                <Focusable className="dwb-detail-tabs" flow-children="row">
+                  <DialogButton aria-label="Previous tab" onClick={() => switchTab(-1)}>LB</DialogButton>
+                  {tabs.map((label, i) => (
+                    <Focusable key={label} focusClassName="dwb-highlight"
+                      className={i === tabIndex ? "dwb-detail-tab is-selected" : "dwb-detail-tab"}
+                      onActivate={() => selectTab(i)} onClick={() => selectTab(i)}>
+                      {label === "Overview" ? "About the Game" : label}
+                    </Focusable>
+                  ))}
+                  <DialogButton aria-label="Next tab" onClick={() => switchTab(1)}>RB</DialogButton>
+                </Focusable>
+              </GameOverview>
               <div className="dwb-price-panel">
                 <PriceInsights key={game.appId} {...prices} history={history} />
 
