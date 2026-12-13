@@ -180,6 +180,9 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     return items;
   }, [rows, sort, tab]);
   const money = (price: number) => formatPrice(price, metrics.currency);
+  const steamPrice = metrics.steamCents != null ? money(metrics.steamCents)
+    : game.isComingSoon ? "Price TBA" : loading ? "…" : "";
+  const retailer = best && !best.steam ? best : null;
   const release = formatCalendarDate(game.releaseDate, game.releaseText);
   const prices = { game: snapshot, listing: game, tab, best, now, id, country, configured: dealsResp?.itadConfigured, loading };
   const history = usePriceHistory(prices);
@@ -307,13 +310,6 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
             <div className="dwb-detail-info">
               <Focusable flow-children="row" className="dwb-detail-nav">
                 <div className="dwb-strip">
-                  <DialogButton className="dwb-return" onClick={close} aria-label={backLabel} onOKActionDescription={backLabel}>
-                    <span className="dwb-return-key" aria-hidden="true">B</span>
-                    <span className="dwb-return-text" title={backLabel}>
-                      <small><span>Back to </span>{returnSection}</small>
-                      <strong>{returnTab}</strong>
-                    </span>
-                  </DialogButton>
                   <DialogButton aria-label="Previous game" disabled={!index} onClick={() => move(-1)}><span className="dwb-bumper">LT</span></DialogButton>
                   <div ref={strip.track} className="dwb-strip-track" style={strip.geometry}>
                     {sequence.slice(strip.first, strip.end + 2).map((item, offset) => {
@@ -343,11 +339,17 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
               </Focusable>
               <HeaderPrice key={game.appId} {...prices} history={history} />
               <Focusable flow-children="row" className="dwb-detail-actions">
-                {best && !best.steam && best.url &&
-                  <DialogButtonPrimary aria-label={"Open " + best.shop} onOKActionDescription={"Open " + best.shop} onClick={() => visit(best)}>
-                    <ShopIcon shop={best.shop} /><span title={best.shop}>{best.shop}</span>
-                  </DialogButtonPrimary>}
-                <DialogButton aria-label="Steam Store" onOKActionDescription="Open Steam Store" onClick={() => visit()}><FaSteam /><span>Steam Store</span></DialogButton>
+                {retailer && (retailer.url ?
+                  <DialogButtonPrimary aria-label={"Open " + retailer.shop + " · " + money(retailer.price)}
+                    onOKActionDescription={"Open " + retailer.shop} onClick={() => visit(retailer)}>
+                    <ShopIcon shop={retailer.shop} />
+                    <span title={retailer.shop}><small>{retailer.shop}</small><strong>{money(retailer.price)}</strong></span>
+                  </DialogButtonPrimary> :
+                  <span className="dwb-unlinked-offer" title={retailer.shop}><small>{retailer.shop}</small><strong>{money(retailer.price)}</strong></span>)}
+                <DialogButton aria-label={steamPrice ? "Steam Store · " + steamPrice : "Steam Store"}
+                  onOKActionDescription="Open Steam Store" onClick={() => visit()}>
+                  <FaSteam /><span><small>Steam Store</small>{steamPrice && <strong>{steamPrice}</strong>}</span>
+                </DialogButton>
               </Focusable>
             </div>
           </div>

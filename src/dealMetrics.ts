@@ -103,6 +103,17 @@ export function countdown(end: number | null, now: number): string {
     : `Ends in ${hours}h ${minutes % 60}m`;
 }
 
+export function compareHistoricalLow(price: number | null | undefined, low: number | null | undefined) {
+  if (price == null || low == null || price <= 0 || low <= 0) {
+    return { isHistoricalLow: false, isNearHistoricalLow: false, ratioToLow: null };
+  }
+  return {
+    isHistoricalLow: price <= low,
+    isNearHistoricalLow: price > low && price * 100 <= low * 115,
+    ratioToLow: price / low,
+  };
+}
+
 export function computeDealMetrics(game: Quote, now = Date.now() / 1000): DealMetrics {
   const cached = dealMetricsCache.get(game);
   if (cached && now >= cached.from && now < cached.until) return cached.value;
@@ -142,24 +153,8 @@ export function computeDealMetrics(game: Quote, now = Date.now() / 1000): DealMe
   const bestSavingsCents = regular != null && bestPriceCents != null
     ? Math.max(0, regular - bestPriceCents) : 0;
 
-  let isHistoricalLow = false;
-  let isNearHistoricalLow = false;
-  let ratioToLow: number | null = null;
-
-  if (
-    bestPriceCents !== null &&
-    bestPriceCents > 0 &&
-    itadLowest && (!itadLowest.currency || currency === itadLowest.currency) &&
-    itadLowest.priceCents !== null &&
-    itadLowest.priceCents > 0
-  ) {
-    ratioToLow = bestPriceCents / itadLowest.priceCents;
-    if (bestPriceCents <= itadLowest.priceCents) {
-      isHistoricalLow = true;
-    } else if (bestPriceCents * 100 <= itadLowest.priceCents * 115) {
-      isNearHistoricalLow = true;
-    }
-  }
+  const low = itadLowest && (!itadLowest.currency || currency === itadLowest.currency) ? itadLowest.priceCents : null;
+  const { isHistoricalLow, isNearHistoricalLow, ratioToLow } = compareHistoricalLow(bestPriceCents, low);
 
   const result: DealMetrics = {
     steamCents, currency, expiry,

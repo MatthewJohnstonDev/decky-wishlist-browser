@@ -4,7 +4,7 @@ import { DetailCache, useDetailData } from "./detailCache";
 import { call } from "@decky/api";
 import { DialogButton, Focusable } from "@decky/ui";
 import { historyStats, rangeStart, rateDeal, DAY, type Change, type Scope } from "./priceHistory";
-import { computeDealMetrics, countdown, formatPrice, rangePosition, type StoreOffer } from "./utils";
+import { compareHistoricalLow, computeDealMetrics, countdown, formatPrice, rangePosition, type StoreOffer } from "./utils";
 import type { WishlistGame } from "./types";
 
 type Response = { changes?: Change[]; error?: string };
@@ -144,22 +144,26 @@ export function usePriceHistory({ game, id, country, tab = "Price History",
 
 type PriceProps = Props & { history: ReturnType<typeof usePriceHistory> };
 
-export function HeaderPrice({ game, listing = game, best, loading, history }: PriceProps) {
+export function HeaderPrice({ game, listing = game, best, history }: PriceProps) {
   const { money, low, pending } = history;
   const regular = listing.originalPriceCents ?? (listing.discountPct === 0 ? listing.priceCents : null);
-  const priceLabel = best ? money(best.price) : loading ? "…" : game.isComingSoon ? "Price TBA" : "—";
-  const lowLabel = low != null ? money(low) : pending ? "…" : "—";
+  const { isHistoricalLow, isNearHistoricalLow } = compareHistoricalLow(best?.price, low);
+  const status = isHistoricalLow ? "★ All-time low" : isNearHistoricalLow ? "Near low" : "Low";
+  const lowLabel = isHistoricalLow && best ? money(best.price) : low != null ? money(low) : pending ? "…" : "—";
   // Retailers can quote different list prices. Compare against the Steam price shown here.
   const saving = best && regular != null && regular > best.price && regular > 0
     ? Math.min(best.price === 0 ? 100 : 99, Math.round(100 * (regular - best.price) / regular))
     : 0;
   return (
-    <div className="dwb-header-price" data-long-price={Boolean(best && priceLabel.length > 8) || lowLabel.length > 8}>
-      <span className="dwb-header-low" title={"All-time low " + lowLabel}><span>All-time low</span> <b>{lowLabel}</b></span>
-      {best && regular != null && regular > best.price &&
-        <s title="Regular Steam price">{formatPrice(regular, listing.country, listing.formattedOriginalPrice)}</s>}
-      {saving > 0 && <span className="dwb-header-saving" title="Off the regular Steam price">-{saving}%</span>}
-      <strong title={best?.shop}>{priceLabel}</strong>
+    <div className="dwb-header-price">
+      <span className="dwb-header-low" data-low={isHistoricalLow ? "record" : isNearHistoricalLow ? "near" : "normal"}
+        title={"All-time low " + lowLabel}>
+        <span>{status}</span><b>{lowLabel}</b>
+      </span>
+      {best && regular != null && regular > best.price && <span className="dwb-header-discount">
+        <s title="Regular Steam price">{formatPrice(regular, listing.country, listing.formattedOriginalPrice)}</s>
+        {saving > 0 && <span className="dwb-header-saving" title="Off the regular Steam price">-{saving}%</span>}
+      </span>}
     </div>
   );
 }

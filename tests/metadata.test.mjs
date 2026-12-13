@@ -532,19 +532,25 @@ test("Details gallery, on-screen bumpers and independent trailer preferences", a
   const find = key => nodes(tree).find(n => n.props[key] !== undefined).props;
   const click = label => act(async () => nodes(tree).find(n => n.props["aria-label"] === label).props.onClick());
   Object.assign(view.games[3], { reviewPercent: 95, reviewCount: 1234, metacriticLoaded: true, metacriticScore: 88 });
+  Object.assign(view.games[3], { country: "GB", priceCents: 1599, itad: {
+    current: { shopId: 6, shopName: "Fanatical", priceCents: 1050, currency: "GBP", url: "https://example.org/" },
+  } });
   view.games[3].capsuleImage = "versioned-capsule.jpg";
   view.games[3].headerImage = "header.jpg";
   const heroes = () => nodes(tree).filter(n => n.props.className === "dwb-hero");
   await view.render(React.createElement(Details));
   const header = nodes(tree).find(n => n.props.className === "dwb-detail-info");
-  assert.ok(nodes(header).some(n => n.props["aria-label"] === "Steam Store"));
+  for (const [label, price] of [["Steam Store", "£15.99"], ["Open Fanatical", "£10.50"]]) {
+    const button = nodes(header).find(n => n.props["aria-label"] === label + " · " + price);
+    assert.equal(nodes(button).find(n => n.type === "strong").props.children, price);
+  }
   const titleArea = nodes(header).find(n => n.props.className === "dwb-detail-nav");
   assert.equal(React.Children.only(titleArea.props.children).props.className, "dwb-strip");
   assert.deepEqual(nodes(tree).filter(n => n.props.className === "dwb-bumper").map(n => n.props.children), ["LT", "RT", "LB", "RB"]);
   assert.ok(!nodes(tree).some(n => n.props.children === "Game actions"));
   assert.equal(find("onMenuButton").onMenuActionDescription, "Game actions");
-  const back = () => nodes(tree).find(n => n.props.className === "dwb-return");
-  assert.equal(back().props["aria-label"], "Back to Discover · For You");
+  assert.ok(!nodes(header).some(n => n.props.className === "dwb-return"));
+  assert.equal(find("onCancelButton").onCancelActionDescription, "Back to Discover · For You");
   const facts = nodes(find("facts").facts);
   assert.equal(facts.find(n => n.type === "small").props.children[0], "1.2k");
   assert.ok(facts.some(n => n.type === "strong" && n.props.children === 88));
@@ -560,7 +566,7 @@ test("Details gallery, on-screen bumpers and independent trailer preferences", a
   assert.equal(image.src, "header.jpg");
   await click("Game 6");
   await click("Game 7");
-  assert.equal(back().props["aria-label"], "Back to Discover · For You");
+  assert.equal(find("onCancelButton").onCancelActionDescription, "Back to Discover · For You");
   assert.equal(heroes().at(-1).props["data-edge"], undefined);
   await click("Game 6");
   assert.equal(find("autoplay").game.appId, 6);
@@ -926,10 +932,13 @@ test("Details header shows only meaningful Steam discounts and leaves settled ra
   }
   const render = (tab, extra = {}) => renderToStaticMarkup(React.createElement(Prices, { ...props, tab, ...extra }));
   const overview = render("Overview");
-  assert.match(overview, /All-time low.*£10.00.*<s[^>]*>£25.00.*-58%.*£10.50/);
-  assert.match(render("Overview", { best: { shop: "Other", price: 500, cut: 50 } }), /-80%.*£5.00/);
+  assert.match(overview, /data-low="near".*Near low.*£10.00.*<s[^>]*>£25.00.*-58%/);
+  assert.doesNotMatch(overview, /£10.50/, "current price belongs in the store button");
+  assert.match(render("Overview", { best: { shop: "Other", price: 500, cut: 50 } }), /data-low="record".*★ All-time low.*£5.00.*-80%/);
+  assert.match(render("Overview", { best: { price: 1000 } }), /data-low="record"/);
+  assert.match(render("Overview", { best: { price: 1150 } }), /data-low="near"/);
+  assert.match(render("Overview", { best: { price: 1151 } }), /data-low="normal"/);
   assert.match(render("Overview", { best: { price: 0 } }), /-100%/);
-  assert.match(render("Overview", { best: { price: 125000000 } }), /data-long-price="true"/);
   assert.doesNotMatch(render("Overview", { best: { price: 2500 } }), /dwb-header-saving/);
   assert.doesNotMatch(render("Overview", { best: undefined }), /dwb-header-saving/);
   assert.equal(render("Overview", { loading: true }), overview, "retain known prices during refresh");
