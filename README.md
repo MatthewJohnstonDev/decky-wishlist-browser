@@ -6,6 +6,16 @@
 
 Browse your Steam Wishlist, discover new PC game deals, and track upcoming releases in a native, controller-friendly Gaming Mode view — complete with SteamOS-style **Steam Deck compatibility & controller badges**, **Steam Family** library awareness, review scores, **HowLongToBeat (HLTB)** completion times, and **IsThereAnyDeal (ITAD)** historical lows & multi-store price comparisons.
 
+## Screenshots
+
+![Wishlist Browser main view](docs/screenshots/wishlist.webp)
+
+| Deals & Details | Discover (For You) |
+| :---: | :---: |
+| ![Deals & Details overview with trailer, prices, HLTB, and Deck/ProtonDB badges](docs/screenshots/game-details.webp) | ![Discover tab with personalized For You recommendations](docs/screenshots/discover.webp) |
+| **Release Calendar** | **Steam Reviews** |
+| ![Release Calendar showing upcoming wishlist releases by month](docs/screenshots/calendar.webp) | ![Game Details Steam Reviews tab with filters and sorting](docs/screenshots/reviews.webp) |
+
 ## Features
 - **Quick Access Menu Launch**: Open the full-screen browser from **Quick Access Menu → Decky → Wishlist Browser → Open Wishlist Browser**. Opening the QAM also silently pre-warms your Wishlist and Steam Family library in the background so the page opens nearly instantly.
 - **Three Built-In Tabs**:
