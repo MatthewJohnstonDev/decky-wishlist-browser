@@ -1,6 +1,6 @@
 import type { HeroicIndex } from "./heroic";
 import { collectAppStoreOverviews, getAppStoreObject } from "./steamFamily";
-import { type TasteGame, type Feedback, playtimeWeights, recommend, titleKey, uniqueEditions } from "./discovery";
+import { type TasteGame, type Feedback, type Recommender, createRecommender, playtimeWeights, recommend, titleKey, uniqueEditions } from "./discovery";
 import { focusGamepadElement } from "./gamepadFocus";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { call, toaster } from "@decky/api";
@@ -42,7 +42,7 @@ import {
   chunkIntoRows,
   computeLoadMoreScrollTop,
   filterHotDeals,
-  sortEndingSoon, sortGames, computeDealMetrics,
+  sortEndingSoon, sortGames, computeDealMetrics, withFamilyCopies,
 } from "./utils";
 
 const HOT_DEALS_PAGE_LIMIT = 100;
@@ -96,23 +96,27 @@ export function selectDiscoverFeedGames(
     feedback?: Feedback[];
     similar?: WishlistGame;
     heroicHideRecommendations?: boolean;
+    recommender?: Recommender;
   }
 ): { orderedBase: WishlistGame[]; reasons: Map<number, string> } {
   const matches = filterHotDeals(items, filters, nowEpochSec);
   const reasons = new Map<number, string>();
   if (options.personal) {
     const dismissed = new Set(options.hidden);
-    const ranked = recommend(
-      matches.filter(
-        (g) =>
-          !dismissed.has(titleKey(g.name)) &&
-          (!options.heroicHideRecommendations ||
-            filters.externalFilter === "only" ||
-            !g.ownedOn?.length)
-      ),
-      options.sources,
-      options.similar ? undefined : options.feedback
+    const eligible = matches.filter(
+      (g) =>
+        !dismissed.has(titleKey(g.name)) &&
+        (!options.heroicHideRecommendations ||
+          filters.externalFilter === "only" ||
+          !g.ownedOn?.length)
     );
+    const ranked = options.recommender
+      ? options.recommender.rank(eligible)
+      : recommend(
+          eligible,
+          options.sources,
+          options.similar ? undefined : options.feedback
+        );
     for (const { game, source, shared } of ranked) {
       reasons.set(
         game.appId,
@@ -496,9 +500,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
       if (!includeFamilyGames && copies > 0) continue;
       if (isExcluded(game.appId)) continue;
       const mergedCopies = copiesMap[game.appId] ?? game.familyCopies ?? 0;
-      out.push(
-        mergedCopies === (game.familyCopies ?? 0) ? game : { ...game, familyCopies: mergedCopies }
-      );
+      out.push(withFamilyCopies(game, mergedCopies));
     }
     return uniqueEditions(out, blockedTitles);
   }, [items, wishlistIdSet, includeFamilyGames, familyLibrary.copiesByAppId, blockedTitles, heroic]);
@@ -552,6 +554,10 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
   const sources = useMemo(() => similar ? [similar] : [
     ...wishlistSources, ...played,
   ], [similar, wishlistSources, played]);
+  const recommender = useMemo(
+    () => (personal ? createRecommender(sources, similar ? undefined : feedback) : undefined),
+    [personal, sources, similar, feedback]
+  );
   const { orderedBase, reasons } = useMemo(
     () =>
       selectDiscoverFeedGames(unexcludedItems, filters, nowEpochSec, {
@@ -562,8 +568,9 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
         feedback,
         similar,
         heroicHideRecommendations: settings.heroicHideRecommendations,
+        recommender,
       }),
-    [unexcludedItems, filters, sortMode, nowEpochSec, personal, sources, hidden, feedback, similar, settings.heroicHideRecommendations]
+    [unexcludedItems, filters, sortMode, nowEpochSec, personal, sources, hidden, feedback, similar, settings.heroicHideRecommendations, recommender]
   );
 
   const countDiscoverMatches = useCallback(
@@ -580,9 +587,10 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
         feedback,
         similar,
         heroicHideRecommendations: settings.heroicHideRecommendations,
+        recommender,
       }).orderedBase.length;
     },
-    [unexcludedItems, includeFamilyGames, nowEpochSec, sortMode, personal, sources, hidden, feedback, similar, settings.heroicHideRecommendations]
+    [unexcludedItems, includeFamilyGames, nowEpochSec, sortMode, personal, sources, hidden, feedback, similar, settings.heroicHideRecommendations, recommender]
   );
 
   const visibleDeals = useMemo(

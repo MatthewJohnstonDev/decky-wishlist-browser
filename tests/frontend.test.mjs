@@ -1,4 +1,5 @@
 import { emptyJournal, isNotableDeal, isPriceDropEvent, normalizeNotifyMode, observe } from "../src/changes.ts";
+import { createRecommender, recommend } from "../src/discovery.ts";
 import { decodeSteamIgnoreListProtobuf, decodeSteamInterestStateProtobuf, encodeSteamAppIdProtobuf } from "../src/steamProtobuf.ts";
 import { smartPresets, toggleMembership, collectionGames, randomGame, removeItem, storageKey } from "../src/collections.ts";
 import { DAY, historyBoundary, historyStats, rangeStart, rateDeal } from "../src/priceHistory.ts";
@@ -41,6 +42,7 @@ import {
   matchesReleaseDateFilter,
   steamId64ToAccountId,
   summarizeWishlist,
+  withFamilyCopies,
 } from "../src/utils.ts";
 
 function makeGame(overrides = {}) {
@@ -1335,4 +1337,51 @@ test("meaningful drop filtering ignores tiny wiggles, preserves anchor price, an
   const increase = observe(base, [makeGame({ priceCents: 4000, originalPriceCents: 4000, discountPct: 0 })], "US", "a", true, now + 50);
   assert.equal(increase.events.length, 0);
   assert.equal(increase.previous[100].amount, 4000);
+});
+
+test("withFamilyCopies preserves object references via WeakMap and updates when copy count changes", () => {
+  const base = makeGame({ appId: 77, name: "Shared Game" });
+  assert.equal(withFamilyCopies(base, 0), base);
+
+  const wrapped1 = withFamilyCopies(base, 1);
+  assert.notEqual(wrapped1, base);
+  assert.equal(wrapped1.familyCopies, 1);
+  assert.equal(withFamilyCopies(base, 1), wrapped1);
+
+  const wrapped2 = withFamilyCopies(base, 2);
+  assert.notEqual(wrapped2, wrapped1);
+  assert.equal(wrapped2.familyCopies, 2);
+  assert.equal(withFamilyCopies(base, 2), wrapped2);
+  assert.equal(withFamilyCopies(wrapped2, 2), wrapped2);
+});
+
+test("createRecommender matches recommend(), caches across metadata updates, and invalidates on tag changes", () => {
+  const manyTags = [
+    "Roguelike", "Deckbuilding", "Turn-Based", "Tactical",
+    "Card Battler", "Dungeon Crawler", "Isometric", "Stealth",
+  ];
+  const sourceA = makeGame({ appId: 1, name: "Source A", tags: manyTags, priority: 1 });
+  const sourceB = makeGame({ appId: 2, name: "Source B", tags: ["Farming Sim", "Life Sim", "Automation"] });
+  const cand1 = makeGame({ appId: 101, name: "Cand 1", tags: [...manyTags] });
+  const cand2 = makeGame({ appId: 102, name: "Cand 2", tags: ["Farming Sim", "Life Sim", "Management"] });
+  const candSandbox = makeGame({ appId: 103, name: "Sandbox Only", tags: ["Sandbox", "Crafting", "Building", "Survival"] });
+  const feedback = [{ appId: 3, name: "Liked", tags: ["Farming Sim", "Life Sim"], direction: 1 }];
+
+  const direct = recommend([cand1, cand2, candSandbox], [sourceA, sourceB], feedback);
+  const recommender = createRecommender([sourceA, sourceB], feedback);
+  const first = recommender.rank([cand1, cand2, candSandbox]);
+  assert.deepEqual(first.map(m => [m.game.appId, m.source.appId, m.shared]),
+    direct.map(m => [m.game.appId, m.source.appId, m.shared]));
+  assert.equal(first.length, 2);
+
+  // Metadata-only update (new game object, same tags reference) reuses match and surfaces new game object
+  const cand1Updated = { ...cand1, hltb: { status: "ok", gameName: "Cand 1", mainHours: 14, mainExtraHours: null, completionistHours: null, allStylesHours: null, cached: true } };
+  const second = recommender.rank([cand1Updated, cand2]);
+  const updatedMatch = second.find(m => m.game.appId === 101);
+  assert.equal(updatedMatch?.game, cand1Updated);
+  assert.equal(updatedMatch?.score, first.find(m => m.game.appId === 101)?.score);
+
+  // Changing tags invalidates the cached match for that appId
+  const cand1Changed = { ...cand1, tags: ["Unrelated Niche Tag"] };
+  assert.equal(recommender.match(cand1Changed), null);
 });

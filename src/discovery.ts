@@ -81,18 +81,37 @@ export function updateFeedback(previous: Feedback[] = [], game: TasteGame, direc
   return next.slice(-100);
 }
 
-type Traits = Map<string, { label: string; weight: number }>;
-const cachedTraits = new WeakMap<string[], Traits>();
-function traits(game: TasteGame) {
-  const cached = cachedTraits.get(game.tags);
+const SANDBOX_ONLY = new Set(["sandbox", "crafting", "building", "survival"]);
+
+type TraitEntry = { key: string; label: string; rank: number; nonSandbox: boolean };
+const PAIR_VALUE = new Float64Array(400);
+for (let i = 0; i < 20; i += 1) {
+  const wi = 1 / (1 + i / 10);
+  for (let j = 0; j < 20; j += 1) {
+    PAIR_VALUE[i * 20 + j] = Math.sqrt(wi * (1 / (1 + j / 10)));
+  }
+}
+
+const EMPTY_TRAITS: TraitEntry[] = [];
+const cachedTraits = new WeakMap<string[], TraitEntry[]>();
+function traits(game: TasteGame): TraitEntry[] {
+  const tags = game.tags;
+  if (!tags || tags.length === 0) return EMPTY_TRAITS;
+  const cached = cachedTraits.get(tags);
   if (cached) return cached;
-  const result: Traits = new Map();
-  for (const [i, label] of (game.tags ?? []).slice(0, 20).entries()) {
+  const result: TraitEntry[] = [];
+  const seen = new Set<string>();
+  const limit = Math.min(20, tags.length);
+  for (let i = 0; i < limit; i += 1) {
+    const label = tags[i];
     const raw = label.trim().toLowerCase();
     const key = raw === "roguelite" ? "roguelike" : raw;
-    if (key && !broad.has(key) && !result.has(key)) result.set(key, { label, weight: 1 / (1 + i / 10) });
+    if (key && !broad.has(key) && !seen.has(key)) {
+      seen.add(key);
+      result.push({ key, label, rank: i, nonSandbox: !SANDBOX_ONLY.has(label.toLowerCase()) });
+    }
   }
-  if (game.tags) cachedTraits.set(game.tags, result);
+  cachedTraits.set(tags, result);
   return result;
 }
 
@@ -103,71 +122,231 @@ export interface Match {
   score: number;
 }
 
-const SANDBOX_ONLY = new Set(["sandbox", "crafting", "building", "survival"]);
+type SourceMatch = { source: Source; baseScore: number; shared: string[] };
+
+export interface Recommender {
+  match(game: WishlistGame): SourceMatch | null;
+  rank(candidates: WishlistGame[]): Match[];
+}
+
+// Build a reusable tag index over sources + feedback so repeated filter previews
+// and metadata-only updates never rescan or reallocate per-pair buckets.
+export function createRecommender(sources: Source[], feedback: Feedback[] = []): Recommender {
+  const index = new Map<string, number[]>();
+  const excluded = new Set<string>();
+  const rated = new Set(feedback.map(item => titleKey(item.name)));
+  const sourceList: Source[] = [];
+  const sourceIdMap = new Map<Source, number>();
+  const sourceRanks: Map<string, number | number[]>[] = [];
+
+  const registerSource = (source: Source) => {
+    excluded.add(titleKey(source.name));
+    let sIdx = sourceIdMap.get(source);
+    if (sIdx === undefined) {
+      sIdx = sourceList.length;
+      sourceIdMap.set(source, sIdx);
+      sourceList.push(source);
+      sourceRanks.push(new Map());
+    }
+    const rankMap = sourceRanks[sIdx];
+    const sTraits = traits(source);
+    for (let j = 0; j < sTraits.length; j += 1) {
+      const { key, rank } = sTraits[j];
+      let bucket = index.get(key);
+      if (!bucket) {
+        bucket = [];
+        index.set(key, bucket);
+      }
+      bucket.push((sIdx << 5) | rank);
+      const existing = rankMap.get(key);
+      if (existing === undefined) {
+        rankMap.set(key, rank);
+      } else if (typeof existing === "number") {
+        rankMap.set(key, [existing, rank]);
+      } else {
+        existing.push(rank);
+      }
+    }
+  };
+
+  for (let i = 0; i < sources.length; i += 1) {
+    if (!rated.has(titleKey(sources[i].name))) registerSource(sources[i]);
+  }
+  for (let i = 0; i < feedback.length; i += 1) registerSource(feedback[i]);
+
+  const numSources = sourceList.length;
+  const sourceMult = new Float64Array(numSources);
+  const sourceDir = new Int8Array(numSources);
+  for (let i = 0; i < numSources; i += 1) {
+    const source = sourceList[i];
+    const priority = source.priority && source.priority > 0 ? .2 / (1 + source.priority / 15) : 0;
+    sourceMult[i] = 1 + priority + (source.played ?? 0) + (source.direction ? .3 : 0);
+    sourceDir[i] = source.direction ?? 0;
+  }
+
+  const stamp = new Int32Array(numSources);
+  const touched = new Int32Array(numSources);
+  const hitCount = new Int32Array(numSources);
+  const strongCount = new Int32Array(numSources);
+  const flags = new Uint8Array(numSources); // bit 0: anchor (>= 0.77), bit 1: nonSandbox
+  const sumVal = new Float64Array(numSources);
+  let gen = 0;
+  const topBuf: number[] = [];
+  const matchCache = new Map<number, { name: string; tags: string[] | undefined; hit: SourceMatch | null }>();
+
+  function topSixSimilarity(cTraits: TraitEntry[], rankMap: Map<string, number | number[]>): number {
+    topBuf.length = 0;
+    for (let i = 0; i < cTraits.length; i += 1) {
+      const ct = cTraits[i];
+      const sr = rankMap.get(ct.key);
+      if (sr === undefined) continue;
+      const rowOffset = ct.rank * 20;
+      if (typeof sr === "number") {
+        topBuf.push(PAIR_VALUE[rowOffset + sr]);
+      } else {
+        for (let k = 0; k < sr.length; k += 1) topBuf.push(PAIR_VALUE[rowOffset + sr[k]]);
+      }
+    }
+    topBuf.sort((a, b) => b - a);
+    let sim = 0;
+    const n = Math.min(6, topBuf.length);
+    for (let i = 0; i < n; i += 1) sim += topBuf[i];
+    return sim;
+  }
+
+  function sharedLabels(cTraits: TraitEntry[], rankMap: Map<string, number | number[]>): string[] {
+    const pairs: { label: string; value: number }[] = [];
+    for (let i = 0; i < cTraits.length; i += 1) {
+      const ct = cTraits[i];
+      const sr = rankMap.get(ct.key);
+      if (sr === undefined) continue;
+      const rowOffset = ct.rank * 20;
+      if (typeof sr === "number") {
+        pairs.push({ label: ct.label, value: PAIR_VALUE[rowOffset + sr] });
+      } else {
+        for (let k = 0; k < sr.length; k += 1) pairs.push({ label: ct.label, value: PAIR_VALUE[rowOffset + sr[k]] });
+      }
+    }
+    pairs.sort((a, b) => b.value - a.value);
+    return pairs.map(p => p.label);
+  }
+
+  function evaluate(game: WishlistGame): SourceMatch | null {
+    if (numSources === 0 || excluded.has(titleKey(game.name))) return null;
+    const cTraits = traits(game);
+    if (cTraits.length === 0) return null;
+
+    gen += 1;
+    if (gen === 0x7fffffff) {
+      stamp.fill(0);
+      gen = 1;
+    }
+    let touchedLen = 0;
+    for (let ci = 0; ci < cTraits.length; ci += 1) {
+      const ct = cTraits[ci];
+      const bucket = index.get(ct.key);
+      if (!bucket) continue;
+      const rowOffset = ct.rank * 20;
+      const nonSandboxBit = ct.nonSandbox ? 2 : 0;
+      for (let bi = 0; bi < bucket.length; bi += 1) {
+        const packed = bucket[bi];
+        const sIdx = packed >>> 5;
+        const val = PAIR_VALUE[rowOffset + (packed & 31)];
+        const anchorBit = val >= .77 ? 1 : 0;
+        const strongBit = val >= .65 ? 1 : 0;
+        if (stamp[sIdx] !== gen) {
+          stamp[sIdx] = gen;
+          touched[touchedLen++] = sIdx;
+          hitCount[sIdx] = 1;
+          sumVal[sIdx] = val;
+          flags[sIdx] = anchorBit | nonSandboxBit;
+          strongCount[sIdx] = strongBit;
+        } else {
+          hitCount[sIdx] += 1;
+          sumVal[sIdx] += val;
+          flags[sIdx] |= anchorBit | nonSandboxBit;
+          strongCount[sIdx] += strongBit;
+        }
+      }
+    }
+
+    let bestIdx = -1;
+    let bestScore = -1;
+    let preference = 0;
+    for (let ti = 0; ti < touchedLen; ti += 1) {
+      const sIdx = touched[ti];
+      const c = hitCount[sIdx];
+      if (c < 2) continue;
+      const f = flags[sIdx];
+      if ((f & 2) === 0) continue;
+      // One defining tag must rank highly on both games. Two top source traits
+      // can also match a hybrid game where both appear further down its list.
+      if ((f & 1) === 0 && strongCount[sIdx] < 2) continue;
+      const dir = sourceDir[sIdx];
+      if (dir === 0 && bestIdx !== -1) {
+        const upperSim = c <= 6 ? sumVal[sIdx] : (sumVal[sIdx] < 6 ? sumVal[sIdx] : 6);
+        if (upperSim * sourceMult[sIdx] <= bestScore) continue;
+      }
+      const similarity = c <= 6 ? sumVal[sIdx] : topSixSimilarity(cTraits, sourceRanks[sIdx]);
+      if (similarity < 1.5) continue;
+      // Feedback only transfers across a strong match. A dislike cannot create a suggestion.
+      if (dir) preference += dir * Math.min(1, similarity / 3);
+      if (dir === -1) continue;
+      const score = similarity * sourceMult[sIdx];
+      if (bestIdx === -1 || score > bestScore) {
+        bestIdx = sIdx;
+        bestScore = score;
+      }
+    }
+
+    if (bestIdx === -1) return null;
+    return {
+      source: sourceList[bestIdx],
+      baseScore: bestScore * (1 + Math.max(-.8, Math.min(.5, preference * .45))),
+      shared: sharedLabels(cTraits, sourceRanks[bestIdx]),
+    };
+  }
+
+  function match(game: WishlistGame): SourceMatch | null {
+    if (game.appId > 0) {
+      const cached = matchCache.get(game.appId);
+      if (cached && cached.name === game.name && cached.tags === game.tags) {
+        return cached.hit;
+      }
+      const hit = evaluate(game);
+      matchCache.set(game.appId, { name: game.name, tags: game.tags, hit });
+      return hit;
+    }
+    return evaluate(game);
+  }
+
+  function rank(candidates: WishlistGame[]): Match[] {
+    if (numSources === 0 || candidates.length === 0) return [];
+    const matches: Match[] = [];
+    for (let i = 0; i < candidates.length; i += 1) {
+      const game = candidates[i];
+      const hit = match(game);
+      if (hit) {
+        matches.push({ game, source: hit.source, score: hit.baseScore, shared: hit.shared });
+      }
+    }
+    if (matches.length <= 1) return matches;
+    // Interleave strong picks from different interests without promoting weak matches to the top.
+    const counts = new Map<number, number>();
+    matches.sort((a, b) => b.score - a.score);
+    for (let i = 0; i < matches.length; i += 1) {
+      const m = matches[i];
+      const count = counts.get(m.source.appId) ?? 0;
+      m.score /= 1 + count * .25;
+      counts.set(m.source.appId, count + 1);
+    }
+    return matches.sort((a, b) => b.score - a.score);
+  }
+
+  return { match, rank };
+}
 
 // Match against individual titles so unrelated wishlist interests never combine into a false match.
 export function recommend(candidates: WishlistGame[], sources: Source[], feedback: Feedback[] = []): Match[] {
-  const index = new Map<string, { source: Source; weight: number }[]>();
-  const excluded = new Set<string>();
-  const rated = new Set(feedback.map(item => titleKey(item.name)));
-  for (const source of [...sources.filter(s => !rated.has(titleKey(s.name))), ...feedback]) {
-    excluded.add(titleKey(source.name));
-    for (const [tag, { weight }] of traits(source)) {
-      const bucket = index.get(tag) ?? [];
-      bucket.push({ source, weight });
-      index.set(tag, bucket);
-    }
-  }
-  const matches: Match[] = [];
-  for (const game of candidates) {
-    if (excluded.has(titleKey(game.name))) continue;
-    const bySource = new Map<Source, { label: string; value: number }[]>();
-    for (const [tag, { label, weight }] of traits(game)) {
-      for (const entry of index.get(tag) ?? []) {
-        const shared = bySource.get(entry.source) ?? [];
-        shared.push({ label, value: Math.sqrt(weight * entry.weight) });
-        bySource.set(entry.source, shared);
-      }
-    }
-    let best: Match | undefined;
-    let preference = 0;
-    for (const [source, shared] of bySource) {
-      if (shared.length < 2) continue;
-      shared.sort((a, b) => b.value - a.value);
-      let similarity = 0;
-      let anchor = false;
-      let strongCount = 0;
-      let allSandbox = true;
-      for (let i = 0; i < shared.length; i += 1) {
-        const item = shared[i];
-        if (i < 6) similarity += item.value;
-        if (item.value >= .77) anchor = true;
-        if (item.value >= .65) strongCount += 1;
-        if (allSandbox && !SANDBOX_ONLY.has(item.label.toLowerCase())) allSandbox = false;
-      }
-      // One defining tag must rank highly on both games. Two top source traits
-      // can also match a hybrid game where both appear further down its list.
-      if (allSandbox) continue;
-      if (similarity < 1.5 || (!anchor && strongCount < 2)) continue;
-      // Feedback only transfers across a strong match. A dislike cannot create a suggestion.
-      if (source.direction) preference += source.direction * Math.min(1, similarity / 3);
-      if (source.direction === -1) continue;
-      const priority = source.priority && source.priority > 0 ? .2 / (1 + source.priority / 15) : 0;
-      const score = similarity * (1 + priority + (source.played ?? 0) + (source.direction ? .3 : 0));
-      if (!best || score > best.score) best = { game, source, score, shared: shared.map(t => t.label) };
-    }
-    if (best) {
-      best.score *= 1 + Math.max(-.8, Math.min(.5, preference * .45));
-      matches.push(best);
-    }
-  }
-  // Interleave strong picks from different interests without promoting weak matches to the top.
-  const counts = new Map<number, number>();
-  matches.sort((a, b) => b.score - a.score);
-  for (const match of matches) {
-    const count = counts.get(match.source.appId) ?? 0;
-    match.score /= 1 + count * .25;
-    counts.set(match.source.appId, count + 1);
-  }
-  return matches.sort((a, b) => b.score - a.score);
+  return createRecommender(sources, feedback).rank(candidates);
 }

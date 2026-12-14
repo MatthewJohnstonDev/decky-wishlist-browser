@@ -6,6 +6,17 @@ export * from "./dealMetrics.ts";
 export * from "./filtering.ts";
 export * from "./formatting.ts";
 
+const familyCopyCache = new WeakMap<WishlistGame, { copies: number; game: WishlistGame }>();
+
+export function withFamilyCopies(game: WishlistGame, copies: number): WishlistGame {
+  if (copies === (game.familyCopies ?? 0)) return game;
+  const cached = familyCopyCache.get(game);
+  if (cached && cached.copies === copies) return cached.game;
+  const wrapped = { ...game, familyCopies: copies };
+  familyCopyCache.set(game, { copies, game: wrapped });
+  return wrapped;
+}
+
 export function summarizeWishlist(games: WishlistGame[], now = Date.now() / 1000): {
   total: number;
   onSaleCount: number;

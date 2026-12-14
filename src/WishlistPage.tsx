@@ -72,6 +72,7 @@ import {
   groupWishlistCalendar,
   isUnreleasedGame,
   summarizeWishlist,
+  withFamilyCopies,
   type ActiveFilterKey,
 } from "./utils";
 
@@ -554,7 +555,7 @@ export const WishlistPage: React.FC = () => {
   const gamesWithFamily = useMemo(() => games.map(game => {
     const annotated = heroic.index.annotate(game);
     const copies = familyLibrary.copiesByAppId[game.appId] ?? annotated.familyCopies ?? 0;
-    return copies === (annotated.familyCopies ?? 0) ? annotated : { ...annotated, familyCopies: copies };
+    return withFamilyCopies(annotated, copies);
   }), [games, familyLibrary.copiesByAppId, heroic.index]);
 
   const journal = useJournal(readOnly ? "" : account, metadataReady && !loading && !refreshing,
