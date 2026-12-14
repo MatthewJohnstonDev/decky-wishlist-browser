@@ -1,4 +1,4 @@
-import { emptyJournal, isNotableDeal, normalizeNotifyMode, observe } from "../src/changes.ts";
+import { emptyJournal, isNotableDeal, isPriceDropEvent, normalizeNotifyMode, observe } from "../src/changes.ts";
 import { decodeSteamIgnoreListProtobuf, decodeSteamInterestStateProtobuf, encodeSteamAppIdProtobuf } from "../src/steamProtobuf.ts";
 import { smartPresets, toggleMembership, collectionGames, randomGame, removeItem, storageKey } from "../src/collections.ts";
 import { DAY, historyBoundary, historyStats, rangeStart, rateDeal } from "../src/priceHistory.ts";
@@ -1175,34 +1175,57 @@ test("regional Steam-only quotes resolve NZD currency consistently without false
   assert.equal(computeDealMetrics(explicit, 1800000000).currency, "CHF");
 });
 
-test("unseen changes survive repeat refreshes and include only observed differences", () => {
+test("unseen price drops survive repeat refreshes, ignore non-price changes, and mark historical lows once", () => {
   const now = 1800000000000;
   const itad = { lowest: { priceCents: 999, currency: "USD" }, bundles: [] };
   const initial = makeGame({ isComingSoon: true, deckCategory: 2, itad });
-  const run = (old, g, at = now, complete = true) => observe(old, [g], "US", "scope", complete, true, at);
+  const run = (old, g, at = now, complete = true) => observe(old, [g], "US", "scope", complete, at);
   const base = run(emptyJournal(), initial);
   assert.deepEqual(base.events, []);
-  const sold = makeGame({ priceCents: 999, familyCopies: 1, itad: { ...itad, bundles: [1, 2] } });
+  const sold = makeGame({ priceCents: 999, familyCopies: 1, deckCategory: 3, itad: { ...itad, bundles: [1, 2] } });
   const changes = run(base, sold, now + 10);
-  assert.deepEqual(changes.events.map(e => e.kind), ["Price drops", "Historical lows", "New bundles",
-    "Deck compatibility", "Steam Family", "Released"]);
+  assert.deepEqual(changes.events.map(e => e.kind), ["Price drops"]);
+  assert.equal(changes.events[0].historicalLow, true);
+  assert.equal(changes.events[0].notable, true);
   assert.match(changes.events[0].description, /19\.99 → .*9\.99/);
   assert.deepEqual(run(changes, sold, now + 20), changes);
   assert.equal(run({ ...changes, seen: now + 10 }, sold, now + 20).events.filter(e => e.at > now + 10).length, 0);
   assert.equal(run(changes, sold, now + 31 * DAY * 1000).events.length, 0);
+
+  // Legacy non-price-drop events from older versions are cleaned out on observe
+  const withLegacy = {
+    ...changes,
+    events: [
+      ...changes.events,
+      { at: now + 10, appId: 100, name: "G", kind: "Historical lows", description: "$9.99" },
+      { at: now + 10, appId: 100, name: "G", kind: "Price increases", description: "$9.99 → $19.99" },
+      { at: now + 10, appId: 100, name: "G", kind: "Deck compatibility", description: "Playable → Verified" },
+    ],
+  };
+  assert.equal(isPriceDropEvent(withLegacy.events[1]), false);
+  const cleaned = run(withLegacy, sold, now + 30);
+  assert.equal(cleaned.events.length, 1);
+  assert.equal(cleaned.events[0].kind, "Price drops");
 });
 
-test("journal avoids false price changes after failed lookups, currency or shop changes", () => {
+test("journal avoids false price drops after failed lookups, currency or shop changes, and ignores price increases", () => {
   const now = 1800000000000;
-  const base = observe(emptyJournal(), [makeGame()], "US", "a", true, true, now);
+  const base = observe(emptyJournal(), [makeGame()], "US", "a", true, now);
   const next = (g, region = "US", prices = "a", complete = true) =>
-    observe(base, [makeGame({ priceCents: 49, ...g })], region, prices, complete, true, now + 1);
+    observe(base, [makeGame({ priceCents: 49, ...g })], region, prices, complete, now + 1);
   assert.equal(next({ currency: "EUR" }).events.length, 0);
   assert.equal(next({}, "CA").events.length, 0);
   assert.equal(next({}, "US", "b").events.length, 0);
   assert.equal(next({}, "US", "a", false).previous[100].amount, 1999);
   assert.equal(next({ name: "App 100", deckCategory: 1 }).events.length, 0);
-  assert.equal(next({ priceCents: 3999 }).events[0].kind, "Price increases");
+
+  // Price increases are not recorded as events, but advance the baseline for the next sale
+  const increased = next({ priceCents: 3999 });
+  assert.equal(increased.events.length, 0);
+  assert.equal(increased.previous[100].amount, 3999);
+  const nextSale = observe(increased, [makeGame({ priceCents: 1999 })], "US", "a", true, now + 2);
+  assert.equal(nextSale.events.length, 1);
+  assert.match(nextSale.events[0].description, /39\.99 → .*19\.99/);
 });
 
 test("advanced filters and counts agree for tags, player modes, release scope and custom prices", () => {
@@ -1244,7 +1267,7 @@ test("applyWishlistResponseToCache does not pin all-fallback App ID responses fo
   clearWishlistUiCache();
 });
 
-test("notable deal classification filters tiny wiggles and increases while keeping good deals", () => {
+test("meaningful drop filtering ignores tiny wiggles, preserves anchor price, and classifies notable deals", () => {
   const now = 1_800_000_000_000;
   assert.equal(normalizeNotifyMode(undefined), "off");
   assert.equal(normalizeNotifyMode(false), "off");
@@ -1255,38 +1278,61 @@ test("notable deal classification filters tiny wiggles and increases while keepi
   const base = observe(emptyJournal(), [makeGame({
     priceCents: 2000, originalPriceCents: 4000, discountPct: 50,
     itad: { lowest: { priceCents: 1800, currency: "USD" } },
-  })], "US", "a", true, true, now);
+  })], "US", "a", true, now);
 
-  // Tiny 2.5% keyshop wiggle (even at 50%+ off) is recorded in history but NOT notable
+  // Tiny 2.5% keyshop wiggle (not at historical low) is ignored and keeps the $20 anchor
   const wiggle = observe(base, [makeGame({
     priceCents: 1950, originalPriceCents: 4000, discountPct: 51,
     itad: { lowest: { priceCents: 1800, currency: "USD" } },
-  })], "US", "a", true, true, now + 10);
-  assert.equal(wiggle.events[0].kind, "Price drops");
-  assert.equal(isNotableDeal(wiggle.events[0]), false);
+  })], "US", "a", true, now + 10);
+  assert.equal(wiggle.events.length, 0);
+  assert.equal(wiggle.previous[100].amount, 2000);
 
-  // 7.5% drop on a near-low / 50%+ off game IS notable
-  const goodDrop = observe(base, [makeGame({
+  // Cumulative step-down to $18.50 (7.5% below $20 anchor, near low & 54% off) IS recorded and notable
+  const goodDrop = observe(wiggle, [makeGame({
     priceCents: 1850, originalPriceCents: 4000, discountPct: 54,
     itad: { lowest: { priceCents: 1800, currency: "USD" } },
-  })], "US", "a", true, true, now + 20);
+  })], "US", "a", true, now + 20);
+  assert.equal(goodDrop.events.length, 1);
+  assert.match(goodDrop.events[0].description, /20\.00 → .*18\.50/);
   assert.equal(isNotableDeal(goodDrop.events[0]), true);
 
-  // 20% drop from full price IS notable even without ITAD low or 50%+ discount
-  const fullBase = observe(emptyJournal(), [makeGame({ priceCents: 5000, originalPriceCents: 5000, discountPct: 0 })], "US", "a", true, true, now);
-  const noticeable = observe(fullBase, [makeGame({ priceCents: 4000, originalPriceCents: 5000, discountPct: 20 })], "US", "a", true, true, now + 30);
+  // 20% drop from full price IS recorded and notable even without ITAD low or 50%+ discount
+  const fullBase = observe(emptyJournal(), [makeGame({ priceCents: 5000, originalPriceCents: 5000, discountPct: 0 })], "US", "a", true, now);
+  const noticeable = observe(fullBase, [makeGame({ priceCents: 4000, originalPriceCents: 5000, discountPct: 20 })], "US", "a", true, now + 30);
+  assert.equal(noticeable.events.length, 1);
   assert.equal(isNotableDeal(noticeable.events[0]), true);
 
-  // 10% drop from full price (not near low, < 50% off) is NOT notable
-  const smallSale = observe(fullBase, [makeGame({ priceCents: 4500, originalPriceCents: 5000, discountPct: 10 })], "US", "a", true, true, now + 40);
+  // 10% drop from full price IS recorded in New Deals, but NOT notable for Good deals toast
+  const smallSale = observe(fullBase, [makeGame({ priceCents: 4500, originalPriceCents: 5000, discountPct: 10 })], "US", "a", true, now + 40);
+  assert.equal(smallSale.events.length, 1);
   assert.equal(isNotableDeal(smallSale.events[0]), false);
 
-  // Price increase is never notable
-  const increase = observe(base, [makeGame({ priceCents: 4000, originalPriceCents: 4000, discountPct: 0 })], "US", "a", true, true, now + 50);
-  assert.equal(increase.events[0].kind, "Price increases");
-  assert.equal(isNotableDeal(increase.events[0]), false);
+  // Reaching an all-time low with a 2.5% drop is recorded and notable; a 0.5% penny wiggle is still ignored
+  const lowBase = observe(emptyJournal(), [makeGame({
+    priceCents: 2000, originalPriceCents: 4000, discountPct: 50,
+    itad: { lowest: { priceCents: 1950, currency: "USD" } },
+  })], "US", "a", true, now);
+  const pennyLow = observe(lowBase, [makeGame({
+    priceCents: 1990, originalPriceCents: 4000, discountPct: 50,
+    itad: { lowest: { priceCents: 1990, currency: "USD" } },
+  })], "US", "a", true, now + 45);
+  assert.equal(pennyLow.events.length, 0);
+  const realLow = observe(lowBase, [makeGame({
+    priceCents: 1950, originalPriceCents: 4000, discountPct: 51,
+    itad: { lowest: { priceCents: 1950, currency: "USD" } },
+  })], "US", "a", true, now + 46);
+  assert.equal(realLow.events.length, 1);
+  assert.equal(realLow.events[0].historicalLow, true);
+  assert.equal(isNotableDeal(realLow.events[0]), true);
 
-  // Historical lows and new bundles are always notable
-  assert.equal(isNotableDeal({ at: now, appId: 1, name: "X", kind: "Historical lows", description: "$5" }), true);
-  assert.equal(isNotableDeal({ at: now, appId: 1, name: "X", kind: "New bundles", description: "Bundle" }), true);
+  // Drop to Free is always recorded and notable
+  const freeDrop = observe(fullBase, [makeGame({ priceCents: 0, originalPriceCents: 5000, discountPct: 100 })], "US", "a", true, now + 48);
+  assert.equal(freeDrop.events.length, 1);
+  assert.equal(isNotableDeal(freeDrop.events[0]), true);
+
+  // Price increase is never recorded
+  const increase = observe(base, [makeGame({ priceCents: 4000, originalPriceCents: 4000, discountPct: 0 })], "US", "a", true, now + 50);
+  assert.equal(increase.events.length, 0);
+  assert.equal(increase.previous[100].amount, 4000);
 });

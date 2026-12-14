@@ -1,4 +1,3 @@
-import { observe, type Journal } from "./changes";
 import { BackupPanel } from "./BackupPanel";
 import { WaitlistLink } from "./Waitlist";
 import { heroicChanged, stores, useHeroic } from "./heroic";
@@ -73,24 +72,6 @@ export const QamPanel: React.FC = () => {
   const [busy, setBusy] = useState(false);
 
   const detectedSteamId = detectCurrentSteamId();
-  const [unseen, changeCount] = useState(0);
-  const [previewTick, refreshPreview] = useState(0);
-  useEffect(() => {
-    let current = true;
-    changeCount(0);
-    if (detectedSteamId && (!settings.steamIdOverride || settings.steamIdOverride === detectedSteamId))
-      void call<[string, string], { data?: Journal }>("get_user_data", detectedSteamId, "changes").then(({ data }) => {
-        if (!current || !data || detectedSteamId !== detectCurrentSteamId()) return;
-        const cache = uiStateCache;
-        // Preview fresh changes without advancing the previous visit or acknowledging anything.
-        const preview = cache.games.length && cache.settings && !cache.settings.steamIdOverride
-          ? observe(data, cache.games, cache.country,
-            JSON.stringify([cache.itadConfigured, cache.settings.itadDrmFilter, cache.settings.itadShops]),
-            !cache.itadError, false, Date.now()) : data;
-        changeCount(preview.events.filter(e => e.at > preview.seen).length);
-      }).catch(() => {});
-    return () => { current = false; };
-  }, [detectedSteamId, view, previewTick, settings]);
   const [heroicRefresh, setHeroicRefresh] = useState(0);
   const heroic = useHeroic(view === "settings" ? detectedSteamId : "", settings, heroicRefresh);
   const refreshHeroic = () => {
@@ -154,7 +135,6 @@ export const QamPanel: React.FC = () => {
         const resp = await promise;
         if (steamId === detectCurrentSteamId() && uiStateCache.pendingWishlistPrefetch?.promise === promise && resp?.status === "ok") {
           applyWishlistResponseToCache(resp, requestKey, detectedCountry);
-          refreshPreview(n => n + 1);
         }
       } finally {
         if (uiStateCache.pendingWishlistPrefetch?.promise === promise) {
@@ -225,7 +205,6 @@ export const QamPanel: React.FC = () => {
       );
       if (steamId !== detectCurrentSteamId()) return;
       applyWishlistResponseToCache(res, requestKey, detectedCountry);
-      refreshPreview(n => n + 1);
       toaster.toast({
         title: "Wishlist Browser",
         body:
@@ -781,16 +760,6 @@ export const QamPanel: React.FC = () => {
         <PanelSectionRow>
           <ButtonItem layout="below" onClick={handleOpenWishlist}>
             Open Wishlist Browser
-          </ButtonItem>
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <ButtonItem layout="below" onClick={() => {
-            selectBrowserAccount(detectedSteamId);
-            uiStateCache.activeTab = "changes";
-            handleOpenWishlist();
-          }}>
-            What’s Changed{unseen ? " · " + unseen + " unseen" : ""}
           </ButtonItem>
         </PanelSectionRow>
 

@@ -173,7 +173,7 @@ async function mount(t, {
   };
 }
 
-test("Y opens Settings from the browser and bumper hints flank the four tabs", async (t) => {
+test("Y opens Settings from the browser and bumper hints flank the three tabs", async (t) => {
   const { page } = await mount(t, { ready: true });
   const children = (node) => React.Children.toArray(node.props.children).filter(React.isValidElement);
   const browser = children(page).find(node => node.props.onOptionsButton);
@@ -183,7 +183,7 @@ test("Y opens Settings from the browser and bumper hints flank the four tabs", a
   const bar = children(toolbar.type(toolbar.props)).find(node => node.props.className === "dwb-tab-bar");
   const tabs = children(children(bar)[0]);
   assert.deepEqual(tabs.map(node => node.props.onActivate ? "tab" : node.props.children),
-    ["LB", "tab", "tab", "tab", "tab", "RB"]);
+    ["LB", "tab", "tab", "tab", "RB"]);
 });
 
 for (const first of ["hltb", "metacritic"]) {
@@ -1866,14 +1866,19 @@ test("Calendar triggers switch sections and collection tabs keep All available",
     .props.onButtonDown({ detail: { button }, stopPropagation() {}, preventDefault() {} }));
   const bar = extra => nodes(toolbar().type({ ...toolbar().props, ...extra })).find(n => n.props.className?.includes("dwb-feed-bar"));
   let selected;
-  const items = nodes(bar({ collections: [{ id: "abc", name: "RPGs" }], chooseCollection: id => { selected = id; } })).filter(n => n.props.onActivate);
-  assert.deepEqual(items.map(n => n.props.children), ["All", "RPGs"]);
+  let openedNewDeals = false;
+  const items = nodes(bar({ collections: [{ id: "abc", name: "RPGs" }], chooseCollection: id => { selected = id; }, chooseNewDeals: () => { openedNewDeals = true; } })).filter(n => n.props.onActivate);
+  assert.deepEqual(items.map(n => n.props.children), ["All", "New Deals", "RPGs"]);
   items[1].props.onClick();
+  assert.equal(openedNewDeals, true);
+  items[2].props.onClick();
   assert.equal(selected, "abc");
   items[0].props.onActivate();
   assert.equal(selected, undefined);
-  await press(5);
-  assert.equal(toolbar().props.activeTab, "changes");
+  await press(8);
+  assert.equal(toolbar().props.wishlistSubTab, "new_deals");
+  await press(7);
+  assert.equal(toolbar().props.wishlistSubTab, "all");
   await press(5);
   assert.equal(toolbar().props.activeTab, "calendar");
   assert.deepEqual(nodes(bar()).filter(n => n.props.className === "dwb-bumper").map(n => n.props.children), ["LT","RT"]);
@@ -2846,13 +2851,16 @@ test("Bumper tab switches and Calendar triggers keep focused toolbar controls vi
   assert.equal(cache.calendarSubTab, "recent");
   assert.equal(container.scrollTop, 0);
 
-  // Calendar -> Changes -> Wishlist via RB keeps toolbar visible even with saved scrollTop
+  // Calendar -> Wishlist via RB keeps toolbar visible even with saved scrollTop
   container.scrollTop = 450;
   await press(6);
-  assert.equal(cache.activeTab, "changes");
-  assert.equal(container.scrollTop, 0);
-  await press(6);
   assert.equal(cache.activeTab, "wishlist");
+  assert.equal(container.scrollTop, 0);
+
+  // Wishlist All -> New Deals via RT keeps focused subtab chip visible
+  container.scrollTop = 300;
+  await press(8);
+  assert.equal(cache.wishlistSubTab, "new_deals");
   assert.equal(container.scrollTop, 0);
 });
 

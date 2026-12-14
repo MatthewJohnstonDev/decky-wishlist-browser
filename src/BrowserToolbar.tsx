@@ -2,7 +2,7 @@ import React from "react";
 import { Dropdown, Focusable, NavEntryPositionPreferences } from "@decky/ui";
 import { FaCalendarAlt, FaDice, FaFolder, FaFilter, FaFire, FaHeart, FaSearch, FaTimes } from "react-icons/fa";
 import { DISCOVER_FEEDS, DISCOVER_ORDERS, type HotDealsSummary } from "./HotDealsTab";
-import type { BrowserTab, CalendarSubTab, DiscoverOrder, HotDealsSortMode, SortMode } from "./types";
+import type { BrowserTab, CalendarSubTab, DiscoverOrder, HotDealsSortMode, SortMode, WishlistSubTab } from "./types";
 import { uiStateCache } from "./uiStateCache";
 import type { ActiveFilterKey } from "./utils";
 
@@ -24,6 +24,9 @@ export const SORT_OPTIONS: { data: SortMode; label: string }[] = [
 
 interface Props {
   unseen: number;
+  readOnly?: boolean;
+  wishlistSubTab: WishlistSubTab;
+  chooseNewDeals: () => void;
   waitlist: () => void;
   activeTab: BrowserTab;
   setActiveTab: (tab: BrowserTab) => void;
@@ -58,11 +61,12 @@ interface Props {
 }
 
 export function BrowserToolbar({
-  unseen, waitlist, activeTab, setActiveTab, collections, activeCollection, chooseCollection, calendarSubTab, setCalendarSubTab, releasedCount, recentCount, unreleasedCount,
+  unseen, readOnly, wishlistSubTab, chooseNewDeals, waitlist, activeTab, setActiveTab, collections, activeCollection, chooseCollection, calendarSubTab, setCalendarSubTab, releasedCount, recentCount, unreleasedCount,
   filteredCount, scopedCount, hotDealsSummary, currentSearchQuery, currentModalFilterCount,
   currentHasAnyFilters, currentActiveTags, handleOpenSearch, handleOpenFilters, openCollections,
   pickRandom, handleRemoveFilterTag, reset, clearSearch, sortMode, setSortMode, order, setOrder, hotDealsSort, setHotDealsSort,
 }: Props) {
+  const isNewDeals = activeTab === "wishlist" && !readOnly && wishlistSubTab === "new_deals";
   const subtabs = activeTab === "hot_deals"
     ? DISCOVER_FEEDS.map(({ data, label }) => ({ id: data, label, active: hotDealsSort === data, select: () => setHotDealsSort(data) }))
     : activeTab === "calendar"
@@ -70,9 +74,18 @@ export function BrowserToolbar({
           id, label: id === "upcoming" ? "Upcoming (" + unreleasedCount + ")" : "Recent · Last 30 Days (" + recentCount + ")",
           active: calendarSubTab === id, select: () => setCalendarSubTab(id),
         }))
-      : [{ id: "", name: "All" }, ...collections].map(({ id, name }) => ({
-          id, label: name, active: (activeCollection ?? "") === id, select: () => chooseCollection(id || undefined),
-        }));
+      : [
+          { id: "", label: "All", active: !isNewDeals && (activeCollection ?? "") === "", select: () => chooseCollection(undefined) },
+          ...(!readOnly ? [{
+            id: "__new_deals__",
+            label: "New Deals" + (unseen ? " (" + unseen + ")" : ""),
+            active: isNewDeals,
+            select: chooseNewDeals,
+          }] : []),
+          ...collections.map(({ id, name }) => ({
+            id, label: name, active: !isNewDeals && activeCollection === id, select: () => chooseCollection(id),
+          })),
+        ];
   return (
     <>
       {/* Merged Navigation Tabs + Compact Controls */}
@@ -118,14 +131,10 @@ export function BrowserToolbar({
           >
             <FaCalendarAlt size={11} /> Calendar
           </Focusable>
-          <Focusable className={"dwb-chip" + (activeTab === "changes" ? " dwb-chip-active" : "")}
-            focusClassName="dwb-focused" onActivate={() => setActiveTab("changes")} onClick={() => setActiveTab("changes")}>
-            What’s Changed{unseen ? " (" + unseen + ")" : ""}
-          </Focusable>
           <span className="dwb-bumper" aria-label="Next tab">RB</span>
         </div>
 
-        {(activeTab === "wishlist" || activeTab === "hot_deals" && hotDealsSort !== "bundles") && (
+        {(activeTab === "wishlist" && !isNewDeals || activeTab === "hot_deals" && hotDealsSort !== "bundles") && (
           <div className="dwb-tab-group">
             <Focusable
               className={`dwb-chip ${currentSearchQuery ? "dwb-chip-active" : ""}`}
@@ -202,7 +211,7 @@ export function BrowserToolbar({
         )}
       </Focusable>
 
-      {activeTab !== "changes" && subtabs.length > 1 && (
+      {subtabs.length > 1 && (
         <Focusable className="dwb-subtab-bar dwb-feed-bar" flow-children="row"
           navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
           <span className="dwb-bumper" aria-label="Previous section">LT</span>
@@ -219,7 +228,7 @@ export function BrowserToolbar({
       )}
 
       {/* Slim Active Filters Strip (only visible when at least one filter or search is active) */}
-      {(activeTab === "wishlist" || activeTab === "hot_deals" && hotDealsSort !== "bundles") && currentHasAnyFilters && (
+      {(activeTab === "wishlist" && !isNewDeals || activeTab === "hot_deals" && hotDealsSort !== "bundles") && currentHasAnyFilters && (
         <Focusable
           flow-children="row"
           navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}

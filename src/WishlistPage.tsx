@@ -48,6 +48,7 @@ import {
 import type {
   BrowserTab,
   CalendarSubTab,
+  WishlistSubTab,
   DiscoverDetails,
   HotDealsSortMode,
   SteamFamilyLibrary,
@@ -282,6 +283,7 @@ const PageStyles = React.memo(() => <style>{PAGE_CSS}</style>);
 export const WishlistPage: React.FC = () => {
   const [account] = useState(() => selectBrowserAccount(detectCurrentSteamId()));
   const [activeTab, setActiveTab] = useState<BrowserTab>(() => uiStateCache.activeTab);
+  const [wishlistSubTab, setWishlistSubTab] = useState<WishlistSubTab>(() => uiStateCache.wishlistSubTab);
   const [calendarSubTab, setCalendarSubTab] = useState<CalendarSubTab>(
     () => uiStateCache.calendarSubTab
   );
@@ -297,6 +299,7 @@ export const WishlistPage: React.FC = () => {
   }, [detailsPage]);
   const view = settings.cardView ?? DEFAULT_VIEW;
   const readOnly = !!settings.steamIdOverride && settings.steamIdOverride !== account;
+  const isNewDeals = activeTab === "wishlist" && !readOnly && wishlistSubTab === "new_deals";
   const columns = view.layout === "list" ? 1 : settings.cardsPerRow;
   const [visibleLimit, setVisibleLimit] = useState(() => uiStateCache.visibleLimit);
   const [calendarVisibleLimit, setCalendarVisibleLimit] = useState(() => uiStateCache.calendarVisibleLimit);
@@ -435,6 +438,10 @@ export const WishlistPage: React.FC = () => {
   }, [activeTab]);
 
   useEffect(() => {
+    uiStateCache.wishlistSubTab = wishlistSubTab;
+  }, [wishlistSubTab]);
+
+  useEffect(() => {
     uiStateCache.calendarSubTab = calendarSubTab;
   }, [calendarSubTab]);
 
@@ -502,7 +509,7 @@ export const WishlistPage: React.FC = () => {
     }
     if (loading || !shouldRestoreScrollRef.current) return;
     shouldRestoreScrollRef.current = false;
-    const savedTop = activeTab === "changes" ? 0 :
+    const savedTop = isNewDeals ? 0 :
       activeTab === "calendar"
         ? calendarSubTab === "recent"
           ? uiStateCache.recentScrollTop
@@ -514,7 +521,7 @@ export const WishlistPage: React.FC = () => {
       setScrollTopGuarded(scrollContainerRef.current, savedTop);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [loading, activeTab, calendarSubTab, setScrollTopGuarded]);
+  }, [loading, activeTab, wishlistSubTab, isNewDeals, calendarSubTab, setScrollTopGuarded]);
 
   // Reset pagination only when filters or sort change after mount
   const prevFilterSortKeyRef = useRef(JSON.stringify({ filters, sortMode }));
@@ -552,7 +559,7 @@ export const WishlistPage: React.FC = () => {
 
   const journal = useJournal(readOnly ? "" : account, metadataReady && !loading && !refreshing,
     gamesWithFamily, country, JSON.stringify([itadConfigured, settings.itadDrmFilter, settings.itadShops]),
-    !itadError, !!uiStateCache.familyLibrary);
+    !itadError);
   const familyLibraryRef = useRef(familyLibrary);
   familyLibraryRef.current = familyLibrary;
 
@@ -877,7 +884,7 @@ export const WishlistPage: React.FC = () => {
       }} />);
   };
   const handleOpenSearch = () => {
-    if (activeTab === "calendar" || activeTab === "changes" || activeTab === "hot_deals" && hotDealsSort === "bundles") {
+    if (activeTab === "calendar" || isNewDeals || activeTab === "hot_deals" && hotDealsSort === "bundles") {
       openStoreSearch("");
       return;
     }
@@ -1110,6 +1117,7 @@ export const WishlistPage: React.FC = () => {
     if (selection.mode === "wishlist") {
       uiStateCache.scrollTop = 0;
       uiStateCache.sortCustomized = true;
+      setWishlistSubTab("all");
       setFilters(selection.filters);
       setSortMode(selection.sort);
       setVisibleLimit(PAGE_SIZE);
@@ -1146,13 +1154,14 @@ export const WishlistPage: React.FC = () => {
     account, organizer, country, itadConfigured, saveOrganizer, applySelection]);
 
   const discoverDetails = useRef<DiscoverDetails | null>(null);
+  const newDealsGamesRef = useRef<WishlistGame[]>([]);
   const detailGames = useRef<WishlistGame[]>([]);
   const collectionsAction = useRef(openCollections);
   collectionsAction.current = openCollections;
   const handleOpenCollections = useCallback((game?: WishlistGame) => {
     collectionsAction.current(game);
   }, []);
-  detailGames.current = activeTab === "changes" ? [] : activeTab === "calendar"
+  detailGames.current = isNewDeals ? newDealsGamesRef.current : activeTab === "calendar"
     ? calendarSubTab === "recent" ? recentGames : calendarSections.flatMap(section => section.items)
     : filteredGames;
 
@@ -1166,20 +1175,20 @@ export const WishlistPage: React.FC = () => {
     setActiveTab("hot_deals");
     if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = 0;
   }, []);
-  const returnSection = activeTab === "changes" ? "What’s Changed" : activeTab === "calendar" ? "Release Calendar" : activeTab === "hot_deals" ? "Discover" : "Wishlist";
+  const returnSection = activeTab === "calendar" ? "Release Calendar" : activeTab === "hot_deals" ? "Discover" : "Wishlist";
   const returnTab = activeTab === "calendar" ? (calendarSubTab === "recent" ? "Recent" : "Upcoming")
     : activeTab === "hot_deals"
       ? (hotDealsSort === "for_you" && similar ? "Similar to " + similar.name : DISCOVER_FEEDS.find(feed => feed.data === hotDealsSort)?.label)
-      : activeTab === "changes" ? undefined : group?.name ?? "All";
+      : isNewDeals ? "New Deals" : group?.name ?? "All";
   const handleOpenDetails = useCallback((game: WishlistGame) => {
     const discover = activeTab === "hot_deals" ? discoverDetails.current : null;
-    const results = discover?.games ?? detailGames.current;
+    const results = discover?.games ?? (isNewDeals ? newDealsGamesRef.current : detailGames.current);
     const returnToCard = (appId: number) => {
       setDetailsPage(null);
-      const current = discover ? discoverDetails.current?.games ?? [] : detailGames.current;
+      const current = discover ? discoverDetails.current?.games ?? [] : (isNewDeals ? newDealsGamesRef.current : detailGames.current);
       const index = current.findIndex(item => item.appId === appId);
       if (discover && index >= 0) discoverDetails.current?.reveal(index);
-      else if (activeTab === "wishlist") setVisibleLimit(limit => Math.max(limit, Math.ceil((index + 1) / PAGE_SIZE) * PAGE_SIZE));
+      else if (activeTab === "wishlist" && !isNewDeals) setVisibleLimit(limit => Math.max(limit, Math.ceil((index + 1) / PAGE_SIZE) * PAGE_SIZE));
       else if (activeTab === "calendar" && calendarSubTab === "upcoming" && index >= 0) {
         setCalendarVisibleLimit(limit => Math.max(limit, Math.ceil((index + 1) / PAGE_SIZE) * PAGE_SIZE));
       }
@@ -1213,7 +1222,7 @@ export const WishlistPage: React.FC = () => {
         }}
       />
     );
-  }, [activeTab, readOnly, calendarSubTab, returnSection, returnTab, country, familyLibrary.familyName, handleRequestRemoveFromWishlist,
+  }, [activeTab, isNewDeals, readOnly, calendarSubTab, returnSection, returnTab, country, familyLibrary.familyName, handleRequestRemoveFromWishlist,
     findSimilar, mergeHltbUpdates, mergeMetacriticUpdates]);
 
   const pickRandom = () => {
@@ -1233,7 +1242,13 @@ export const WishlistPage: React.FC = () => {
     activeTab === "hot_deals" ? hotDealsActiveModalCount : wishlistActiveModalCount;
   const currentActiveTags = activeTab === "hot_deals" ? hotDealsActiveTags : wishlistActiveTags;
   const chooseCollection = (collectionId?: string) => {
+    setWishlistSubTab("all");
     setFilters(previous => ({ ...previous, collectionId }));
+  };
+  const chooseNewDeals = () => {
+    shouldRestoreScrollRef.current = false;
+    keepToolbarVisibleRef.current = true;
+    setWishlistSubTab("new_deals");
   };
   const currentHasAnyFilters =
     activeTab === "hot_deals" ? hasActiveHotDealsFilters : hasActiveFilters;
@@ -1274,7 +1289,7 @@ export const WishlistPage: React.FC = () => {
         onOptionsButton={openView}
         onButtonDown={(event) => {
           const { button, is_repeat } = event.detail;
-          const tabs: BrowserTab[] = ["wishlist", "hot_deals", "calendar", "changes"];
+          const tabs: BrowserTab[] = ["wishlist", "hot_deals", "calendar"];
           if (button === GamepadButton.DIR_DOWN || button === GamepadButton.DIR_RIGHT) {
             const browser = scrollContainerRef.current;
             if (!browser) return;
@@ -1296,8 +1311,7 @@ export const WishlistPage: React.FC = () => {
             }
           } else if (button === GamepadButton.TRIGGER_LEFT || button === GamepadButton.TRIGGER_RIGHT) {
             const step = button === GamepadButton.TRIGGER_LEFT ? -1 : 1;
-            if (activeTab === "changes") return;
-            if (activeTab === "wishlist" && !organizer.groups.length) pageCards(step);
+            if (activeTab === "wishlist" && readOnly && !organizer.groups.length) pageCards(step);
             else if (!is_repeat) {
               let next: number;
               if (activeTab === "hot_deals") {
@@ -1310,11 +1324,19 @@ export const WishlistPage: React.FC = () => {
                 keepToolbarVisibleRef.current = true;
                 setCalendarSubTab(next ? "recent" : "upcoming");
               } else {
-                const size = organizer.groups.length + 1;
-                const index = organizer.groups.findIndex(g => g.id === group?.id) + 1;
-                next = (index + step + size) % size;
-                uiStateCache.scrollTop = 0;
-                chooseCollection(organizer.groups[next - 1]?.id);
+                const sections: Array<string | undefined> = readOnly
+                  ? [undefined, ...organizer.groups.map(g => g.id)]
+                  : [undefined, "__new_deals__", ...organizer.groups.map(g => g.id)];
+                const currentId = isNewDeals ? "__new_deals__" : group?.id;
+                const index = Math.max(0, sections.indexOf(currentId));
+                next = (index + step + sections.length) % sections.length;
+                const chosen = sections[next];
+                if (chosen === "__new_deals__") {
+                  chooseNewDeals();
+                } else {
+                  uiStateCache.scrollTop = 0;
+                  chooseCollection(chosen);
+                }
               }
               const bar = scrollContainerRef.current;
               if (bar && !restoreFeed.current) {
@@ -1325,7 +1347,7 @@ export const WishlistPage: React.FC = () => {
             }
           } else if (button === GamepadButton.LSTICK_CLICK) {
             if (!is_repeat) handleOpenSearch();
-          } else if ((activeTab === "wishlist" || activeTab === "hot_deals" && hotDealsSort !== "bundles") && button === GamepadButton.RSTICK_CLICK) {
+          } else if ((activeTab === "wishlist" && !isNewDeals || activeTab === "hot_deals" && hotDealsSort !== "bundles") && button === GamepadButton.RSTICK_CLICK) {
             if (!is_repeat) handleOpenFilters();
           } else return;
           event.stopPropagation();
@@ -1343,7 +1365,7 @@ export const WishlistPage: React.FC = () => {
             } else {
               uiStateCache.calendarScrollTop = top;
             }
-          } else if (activeTab === "wishlist") {
+          } else if (activeTab === "wishlist" && !isNewDeals) {
             uiStateCache.scrollTop = top;
           }
         }}
@@ -1460,7 +1482,8 @@ export const WishlistPage: React.FC = () => {
         </Focusable>
       </Focusable>
 
-      <BrowserToolbar unseen={journal.unseen} waitlist={() => showModal(<Waitlist games={gamesWithFamily}
+      <BrowserToolbar unseen={journal.unseen} readOnly={readOnly} wishlistSubTab={wishlistSubTab} chooseNewDeals={chooseNewDeals}
+        waitlist={() => showModal(<Waitlist games={gamesWithFamily}
           readOnly={readOnly} refresh={() => void loadWishlist(true)} />)}
         collections={organizer.groups} activeCollection={group?.id} chooseCollection={chooseCollection}
         activeTab={activeTab} setActiveTab={handleSelectTab} calendarSubTab={calendarSubTab} setCalendarSubTab={handleSelectCalendarSubTab}
@@ -1476,8 +1499,8 @@ export const WishlistPage: React.FC = () => {
       />
 
       {readOnly && <div style={{ color: "#becedb" }}>Viewing another account’s wishlist · Read only</div>}
-      {activeTab === "changes" ? readOnly ? <p>Changes are available for your own account.</p> :
-        <ChangeLog journal={journal} games={gamesWithFamily} open={handleOpenDetails} />
+      {isNewDeals ?
+        <ChangeLog journal={journal} games={gamesWithFamily} open={handleOpenDetails} gamesRef={newDealsGamesRef} />
         : activeTab === "hot_deals" && hotDealsSort === "bundles" ?
           <Bundles key={hotDealsRefreshNonce} country={country} configured={!!settings.itadApiKey} games={gamesWithFamily} />
         : activeTab === "hot_deals" ? (

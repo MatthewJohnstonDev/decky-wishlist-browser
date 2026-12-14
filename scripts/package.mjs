@@ -8,6 +8,13 @@ const __dirname = path.dirname(__filename);
 const projectRoot = path.resolve(__dirname, "..");
 
 const PLUGIN_SLUG = "decky-wishlist-browser";
+const args = process.argv.slice(2);
+const isTestBuild = args.includes("--test");
+const labelIndex = args.indexOf("--label");
+const rawLabel = labelIndex >= 0 ? args[labelIndex + 1] ?? "" : "";
+const safeLabel = rawLabel.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+const pkg = JSON.parse(fs.readFileSync(path.join(projectRoot, "package.json"), "utf8"));
+const version = pkg.version || "0.0.0";
 const REQUIRED_FILES = [
   "plugin.json",
   "package.json",
@@ -54,9 +61,25 @@ for (const dirName of REQUIRED_DIRS) {
 }
 
 const buildDir = path.join(projectRoot, "build");
+const testBuildsDir = path.join(projectRoot, "test-builds");
 const stageRoot = path.join(buildDir, "_stage");
 const pluginStageDir = path.join(stageRoot, PLUGIN_SLUG);
-const zipPath = path.join(buildDir, `${PLUGIN_SLUG}.zip`);
+
+function nextTestZipPath() {
+  fs.mkdirSync(testBuildsDir, { recursive: true });
+  const prefix = `${PLUGIN_SLUG}-v${version}-`;
+  let maxNum = 0;
+  for (const name of fs.readdirSync(testBuildsDir)) {
+    if (!name.startsWith(prefix) || !name.endsWith(".zip")) continue;
+    const match = name.slice(prefix.length).match(/^(\d+)/);
+    if (match) maxNum = Math.max(maxNum, Number(match[1]));
+  }
+  const seq = String(maxNum + 1).padStart(2, "0");
+  const suffix = safeLabel ? `-${safeLabel}` : "";
+  return path.join(testBuildsDir, `${prefix}${seq}${suffix}.zip`);
+}
+
+const zipPath = isTestBuild ? nextTestZipPath() : path.join(buildDir, `${PLUGIN_SLUG}.zip`);
 
 fs.rmSync(stageRoot, { recursive: true, force: true });
 fs.mkdirSync(pluginStageDir, { recursive: true });

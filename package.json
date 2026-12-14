@@ -1,6 +1,6 @@
 {
   "name": "decky-wishlist-browser",
-  "version": "2.0.2",
+  "version": "2.1.0",
   "description": "Controller-friendly Steam Wishlist browser Decky plugin with HowLongToBeat and IsThereAnyDeal integration.",
   "repository": {
     "type": "git",
@@ -13,7 +13,8 @@
     "watch": "rollup -c -w",
     "typecheck": "tsc --noEmit",
     "test:frontend": "node --test tests/frontend.test.mjs tests/metadata.test.mjs",
-    "package": "node scripts/package.mjs"
+    "package": "node scripts/package.mjs",
+    "package:test": "npm run build && node scripts/package.mjs --test"
   },
   "dependencies": {
     "@decky/api": "^1.1.2",
