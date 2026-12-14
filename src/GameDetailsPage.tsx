@@ -9,6 +9,12 @@ import { FaSteam, FaStore, FaUsers } from "react-icons/fa";
 import { SiEa, SiEpicgames, SiGogdotcom, SiHumblebundle, SiItchdotio, SiUbisoft } from "react-icons/si";
 import { ActionMenu } from "./GameCard";
 import { GameOverview, type MediaControls, type Profile } from "./GameOverview";
+import {
+  MetacriticReviewsPanel,
+  SteamReviewsPanel,
+  type MetacriticReviewsResponse,
+  type SteamReviewsResponse,
+} from "./GameReviews";
 import { DetailCache, useDetailData } from "./detailCache";
 import { HeaderPrice, PriceInsights, usePriceHistory } from "./PriceInsights";
 import { fetchHltb, fetchMetacritic, type Metacritic } from "./metadata";
@@ -19,7 +25,7 @@ import { countdown, detailOffers, formatCalendarDate, formatPrice,
 import { horizontalTarget, revealControl, verticalTarget } from "./detailNavigation";
 import { DETAIL_CSS } from "./detailStyles";
 
-const tabs = ["All Deals", "Price History", "Bundles"] as const;
+const tabs = ["All Deals", "Price History", "Bundles", "Steam Reviews", "Metacritic"] as const;
 const sorts = ["Cheapest first", "Biggest discount", "Ending soon"] as const;
 const CAPSULE_RATIO = 231 / 87;
 
@@ -136,6 +142,8 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   const [family] = useState(() => new DetailCache<number>(48, 120_000));
   const [times] = useState(() => new DetailCache<HltbData>(48, 120_000, r => r.status !== "error"));
   const [ratings] = useState(() => new DetailCache<Metacritic>(48, 120_000, r => r.loaded));
+  const [steamReviews] = useState(() => new DetailCache<SteamReviewsResponse>(32, 180_000, r => r.status === "ok"));
+  const [mcReviews] = useState(() => new DetailCache<MetacriticReviewsResponse>(32, 300_000, r => r.status !== "error"));
   const { appId, name, isComingSoon } = game;
   // Join card lookups immediately on entry. While paging, skip secondary
   // requests for titles passed over in quick succession.
@@ -409,8 +417,28 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
                 ))}
               </Focusable>
               <div className="dwb-price-panel">
-                {tab === "Bundles" ? <Bundles key={appId} country={country} game={game} games={[]} configured={!!dealsResp?.itadConfigured} />
-                  : <PriceInsights key={game.appId} {...prices} history={history} />}
+                {tab === "Bundles" ? (
+                  <Bundles key={appId} country={country} game={game} games={[]} configured={!!dealsResp?.itadConfigured} />
+                ) : tab === "Steam Reviews" ? (
+                  <SteamReviewsPanel
+                    key={appId}
+                    appId={appId}
+                    cache={steamReviews}
+                    reviewPercent={game.reviewPercent}
+                    reviewCount={game.reviewCount}
+                    reviewLabel={game.reviewLabel}
+                  />
+                ) : tab === "Metacritic" ? (
+                  <MetacriticReviewsPanel
+                    key={appId}
+                    appId={appId}
+                    mcScore={mcScore}
+                    mcUrl={mcUrl}
+                    cache={mcReviews}
+                  />
+                ) : (
+                  <PriceInsights key={game.appId} {...prices} history={history} />
+                )}
 
                 {tab === "All Deals" && <>
                   <div className="dwb-deal-sort">

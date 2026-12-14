@@ -122,6 +122,7 @@ async function mount(t, {
   modules["./HotDealsTab"] = load("HotDealsTab.tsx", modules);
   const { HotDealsTab } = modules["./HotDealsTab"];
   modules["./PriceInsights"] = load("PriceInsights.tsx", { ...modules, "./priceHistory": priceHistory });
+  modules["./GameReviews"] = load("GameReviews.tsx", modules);
   modules["./detailArt"] = load("detailArt.ts", modules);
   modules["./GameDetailsPage"] = load("GameDetailsPage.tsx", modules);
   const { GameDetailsPage } = modules["./GameDetailsPage"];
@@ -680,7 +681,7 @@ test("Details gallery, on-screen bumpers and independent trailer preferences", a
   assert.deepEqual(nodes(tree).filter(n => n.props.className?.startsWith("dwb-detail-tab "))
     .map(n => n.props.children), ["All Deals"]);
   assert.deepEqual(nodes(tree).filter(n => n.props.className?.split(" ").includes("dwb-detail-tab"))
-    .map(n => n.props.children), ["All Deals", "Price History", "Bundles"]);
+    .map(n => n.props.children), ["All Deals", "Price History", "Bundles", "Steam Reviews", "Metacritic"]);
   const selectTab = label => act(async () => nodes(tree).find(n => n.props.children === label && n.props.onActivate).props.onActivate());
   await selectTab("Price History");
   assert.equal(find("listing").tab, "Price History");
@@ -2927,4 +2928,120 @@ test("Steam search marks owned and wishlisted games and opens details for DLC on
   await ui.click("DLC · Off");
   await ui.click("Extra");
   assert.equal(opened, 3);
+});
+
+test("Game Details Steam Reviews and Metacritic tabs load, filter, paginate, and reveal spoilers", async (t) => {
+  const calls = [];
+  const openedUrls = [];
+  const detailCacheMod = load("detailCache.ts", { react: React });
+  const api = async (method, ...args) => {
+    calls.push([method, ...args]);
+    if (method === "get_steam_reviews") {
+      const [, sort, sentiment, deckOnly, cursor] = args;
+      if (cursor === "cur-2") {
+        return {
+          status: "ok",
+          summary: { label: "Very Positive", totalPositive: 95, totalNegative: 5, totalReviews: 100, percentPositive: 95 },
+          reviews: [{
+            id: "rev-2", recommended: false, text: "Second page review.", createdAt: 1700000100,
+            playtimeHours: 4.5, playtimeAtReviewHours: 4.5, votesUp: 1, votesFunny: 0,
+            earlyAccess: false, receivedFree: false, steamDeck: deckOnly,
+          }],
+          cursor: null,
+          hasMore: false,
+        };
+      }
+      return {
+        status: "ok",
+        summary: { label: "Very Positive", totalPositive: 95, totalNegative: 5, totalReviews: 100, percentPositive: 95 },
+        reviews: [{
+          id: "rev-1", recommended: true,
+          text: deckOnly ? "Locked 60fps on Steam Deck." : `Steam review (${sort}/${sentiment}).`,
+          createdAt: 1700000000, playtimeHours: 32.4, playtimeAtReviewHours: 20.0,
+          votesUp: 12, votesFunny: 2, earlyAccess: false, receivedFree: false, steamDeck: deckOnly,
+        }],
+        cursor: "cur-2",
+        hasMore: true,
+      };
+    }
+    if (method === "get_metacritic_reviews") {
+      const [, , kind] = args;
+      if (kind === "user") {
+        return {
+          status: "ok",
+          kind: "user",
+          pageUrl: "https://www.metacritic.com/game/hades/user-reviews/?platform=pc",
+          summary: { score: 8.9, sentiment: "Generally favorable", positiveCount: 400, mixedCount: 20, negativeCount: 10, reviewCount: 430 },
+          reviews: [{
+            id: "u1", source: "PlayerOne", author: null, score: 9, quote: "Hidden ending twist!",
+            date: "2026-02-01", url: null, spoiler: true, platform: "PC",
+          }],
+        };
+      }
+      return {
+        status: "ok",
+        kind: "critic",
+        pageUrl: "https://www.metacritic.com/game/hades/critic-reviews/?platform=pc",
+        summary: { score: 93, sentiment: "Universal acclaim", positiveCount: 40, mixedCount: 0, negativeCount: 0, reviewCount: 40 },
+        reviews: [{
+          id: "c1", source: "IGN", author: "Critic Name", score: 90, quote: "An instant roguelike classic.",
+          date: "2020-09-17", url: "https://ign.example/hades", spoiler: false, platform: "PC",
+        }],
+      };
+    }
+    return {};
+  };
+
+  const renderPanel = async (component, props) => {
+    const mods = {
+      react: React,
+      "./utils": utils,
+      "./detailCache": detailCacheMod,
+      "@decky/api": { call: api },
+      "./steamClient": { openWebUrl: (url) => openedUrls.push(url) },
+    };
+    const render = load("GameReviews.tsx", mods)[component];
+    const root = createRoot({ nodeType: 1, tagName: "DIV", addEventListener() {}, ownerDocument: { addEventListener() {} } });
+    t.after(() => act(async () => root.unmount()));
+    let tree;
+    function Host() { tree = render(props); return null; }
+    await act(async () => root.render(React.createElement(Host)));
+    const allNodes = (e) => React.isValidElement(e) ? [e, ...React.Children.toArray(e.props.children).flatMap(allNodes)] : [];
+    const text = (e) => React.isValidElement(e) ? React.Children.toArray(e.props.children).map(text).join("") : String(e ?? "");
+    return {
+      content: () => text(tree),
+      click: async (label) => {
+        const item = allNodes(tree).find((n) => n.props.onClick && text(n).includes(label));
+        assert.ok(item, "Missing " + label + " in " + text(tree));
+        await act(async () => { await item.props.onClick(); });
+      },
+    };
+  };
+
+  // Steam Reviews panel: loads page 1, filters to Steam Deck, paginates page 2
+  const steamCache = new detailCacheMod.DetailCache(8, 60_000, (r) => r.status === "ok");
+  const steamUi = await renderPanel("SteamReviewsPanel", {
+    appId: 1145360, cache: steamCache, reviewPercent: 98, reviewCount: 250000, reviewLabel: "Overwhelmingly Positive",
+  });
+  assert.match(steamUi.content(), /Steam review \(helpful\/all\)/);
+  await steamUi.click("Steam Deck");
+  assert.match(steamUi.content(), /Locked 60fps on Steam Deck/);
+  await steamUi.click("Load more reviews");
+  assert.match(steamUi.content(), /Second page review/);
+
+  // Metacritic panel: shows critic review, opens article URL, switches to Users and reveals spoiler
+  const mcCache = new detailCacheMod.DetailCache(8, 60_000, (r) => r.status !== "error");
+  const mcUi = await renderPanel("MetacriticReviewsPanel", {
+    appId: 1145360, mcScore: 93, mcUrl: "https://www.metacritic.com/game/pc/hades", cache: mcCache,
+  });
+  assert.match(mcUi.content(), /An instant roguelike classic/);
+  await mcUi.click("IGN");
+  assert.equal(openedUrls[0], "https://ign.example/hades");
+  await mcUi.click("Users");
+  assert.match(mcUi.content(), /Spoiler warning/);
+  assert.doesNotMatch(mcUi.content(), /Hidden ending twist/);
+  await mcUi.click("PlayerOne");
+  assert.match(mcUi.content(), /Hidden ending twist/);
+  assert.ok(calls.some(([m]) => m === "get_steam_reviews"));
+  assert.ok(calls.some(([m]) => m === "get_metacritic_reviews"));
 });

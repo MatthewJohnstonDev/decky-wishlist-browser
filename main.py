@@ -56,6 +56,17 @@ from py_modules.user_data import document
 from py_modules.waitlist import Waitlist
 from py_modules.backups import backup
 from py_modules.game_profile import parse_deck, parse_media, parse_proton, parse_tags  # noqa: E402
+from py_modules.reviews import (  # noqa: E402
+    STEAM_REVIEW_FILTERS,
+    STEAM_REVIEW_TYPES,
+    METACRITIC_SENTIMENT_FILTERS,
+    clean_steam_bbcode,
+    extract_metacritic_slug,
+    fetch_metacritic_reviews_sync,
+    fetch_steam_reviews_sync,
+    parse_metacritic_page,
+    parse_steam_reviews,
+)
 from py_modules.hltb import (  # noqa: E402
     HLTB_BATCH_WORKERS,
     HltbClient,
@@ -157,6 +168,7 @@ class Plugin:
         self._steam_rate_limit_state: List[float] = [0.0]
         self._inflight_wishlist: Dict[Tuple[Any, ...], asyncio.Task[Dict[str, Any]]] = {}
         self._profile_cache = BoundedLRUDict(512)
+        self._reviews_cache = BoundedLRUDict(128)
         self._last_error: Optional[str] = None
         self._settings: Dict[str, Any] = dict(DEFAULT_SETTINGS)
 
@@ -872,6 +884,110 @@ class Plugin:
         self._profile_cache[key] = (time.monotonic() + (3600 if data else 120), data)
         return data
 
+    async def get_steam_reviews(
+        self,
+        app_id: int,
+        sort: str = "helpful",
+        sentiment: str = "all",
+        deck_only: bool = False,
+        cursor: str = "",
+    ) -> Dict[str, Any]:
+        if type(app_id) is not int or not 0 < app_id <= 4294967295:
+            raise ValueError("Invalid app ID")
+        clean_sort = sort if sort in STEAM_REVIEW_FILTERS else "helpful"
+        clean_sentiment = sentiment if sentiment in STEAM_REVIEW_TYPES else "all"
+        clean_deck = bool(deck_only)
+        clean_cursor = str(cursor or "").strip()
+        key = ("steam", app_id, clean_sort, clean_sentiment, clean_deck, clean_cursor)
+        cached = self._reviews_cache.get(key)
+        if cached and cached[0] > time.monotonic():
+            return cached[1]
+
+        def _fetch() -> Dict[str, Any]:
+            return fetch_steam_reviews_sync(
+                app_id,
+                sort=clean_sort,
+                sentiment=clean_sentiment,
+                deck_only=clean_deck,
+                cursor=clean_cursor,
+                http_get_json=self._http_get_json,
+            )
+
+        try:
+            data = await asyncio.to_thread(self._store_pool.run, _fetch)
+            result: Dict[str, Any] = {"status": "ok", **data, "message": None}
+            ttl = 600 if result["reviews"] else 60
+            self._reviews_cache[key] = (time.monotonic() + ttl, result)
+            return result
+        except Exception as exc:
+            decky.logger.info(f"Steam reviews fetch failed for app {app_id}: {exc}")
+            return {
+                "status": "error",
+                "summary": None,
+                "reviews": [],
+                "cursor": None,
+                "hasMore": False,
+                "message": "Could not load Steam reviews. Try again later.",
+            }
+
+    async def get_metacritic_reviews(
+        self,
+        app_id: int,
+        mc_url: str = "",
+        kind: str = "critic",
+        sentiment: str = "all",
+    ) -> Dict[str, Any]:
+        if type(app_id) is not int or not 0 < app_id <= 4294967295:
+            raise ValueError("Invalid app ID")
+        clean_kind = "user" if kind == "user" else "critic"
+        clean_sentiment = sentiment if sentiment in METACRITIC_SENTIMENT_FILTERS else "all"
+        raw_url = str(mc_url or "").strip()
+        key = ("mc", app_id, raw_url, clean_kind, clean_sentiment)
+        cached = self._reviews_cache.get(key)
+        if cached and cached[0] > time.monotonic():
+            return cached[1]
+
+        def _fetch() -> Dict[str, Any]:
+            target_url = raw_url
+            if not extract_metacritic_slug(target_url):
+                mc_cached = self._cache.read_metacritic_batch([app_id]).get(app_id)
+                if mc_cached and mc_cached.get("url"):
+                    target_url = str(mc_cached["url"])
+                elif not mc_cached:
+                    parsed_mc, _ = fetch_metacritic_sync(
+                        app_id,
+                        cache=self._cache,
+                        http_get_json=self._http_get_json,
+                        rate_limit_state=self._steam_rate_limit_state,
+                    )
+                    if parsed_mc.get("url"):
+                        target_url = str(parsed_mc["url"])
+            return fetch_metacritic_reviews_sync(
+                target_url,
+                kind=clean_kind,
+                sentiment=clean_sentiment,
+                http_get_text=self._http_get_text,
+            )
+
+        try:
+            result = await asyncio.to_thread(self._store_pool.run, _fetch)
+        except Exception as exc:
+            decky.logger.info(f"Metacritic reviews fetch failed for app {app_id}: {exc}")
+            return {
+                "status": "error",
+                "kind": clean_kind,
+                "pageUrl": None,
+                "summary": None,
+                "reviews": [],
+                "message": "Could not load Metacritic reviews. Try again later.",
+            }
+
+        if result.get("status") == "ok":
+            self._reviews_cache[key] = (time.monotonic() + 1800, result)
+        elif result.get("status") == "unavailable":
+            self._reviews_cache[key] = (time.monotonic() + 300, result)
+        return result
+
     async def get_price_history(self, game_id: str, country: str = "US") -> Dict[str, Any]:
         settings = dict(self._settings)
         region = normalize_country(settings["country"], fallback=country or "US")
@@ -1050,6 +1166,7 @@ class Plugin:
             await asyncio.to_thread(self._cache.clear_caches)
             await asyncio.to_thread(self._hltb.reset_cache)
             self._profile_cache.clear()
+            self._reviews_cache.clear()
             return {"ok": True, "message": "Cleared wishlist, ITAD, HLTB, and Metacritic caches."}
         except Exception as exc:
             decky.logger.error(f"Failed to clear cache: {exc}")

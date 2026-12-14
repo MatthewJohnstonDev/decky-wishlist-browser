@@ -104,7 +104,7 @@ interface Props {
   listing?: WishlistGame;
   id: string | null;
   country: string;
-  tab?: "Overview" | "All Deals" | "Price History" | "Bundles";
+  tab?: "Overview" | "All Deals" | "Price History" | "Bundles" | "Steam Reviews" | "Metacritic";
   best?: StoreOffer;
   now?: number;
   configured?: boolean;

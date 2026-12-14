@@ -353,9 +353,37 @@ export const DETAIL_CSS = `
 .dwb-retail-row small { display:block; color:#a9cee7; }
 .dwb-retail-row b { color:#bcf47a; }
 .dwb-cheapest { margin-left:0.43em; font-size:0.79em; }
-.dwb-details .dwb-highlight,.dwb-details :is(.dwb-detail-tab,.dwb-about,.dwb-retail-row).gpfocus {
+.dwb-details .dwb-highlight,.dwb-details :is(.dwb-detail-tab,.dwb-about,.dwb-retail-row,.dwb-review-card).gpfocus {
   background-color:#395e7d; color:white; outline:2px solid white; border-radius:0.29em;
 }
+.dwb-reviews-panel { display:flex; flex-direction:column; gap:.6em; font-size:.93em; color:#d5e2ed; }
+.dwb-review-summary { display:flex; flex-wrap:wrap; align-items:center; gap:.5em .75em; padding:.55em .8em;
+  background:#ffffff0a; border-radius:.45em; }
+.dwb-review-summary small { color:#a8c1d4; }
+.dwb-review-controls { display:flex !important; flex-wrap:wrap; align-items:center; gap:.4em; }
+.dwb-review-controls button[aria-pressed=true] { background:rgba(var(--dwb-accent),.26) !important; color:white !important;
+  box-shadow:inset 0 0 0 1px rgba(var(--dwb-accent),.55); }
+.dwb-review-list { display:flex; flex-direction:column; gap:.55em; }
+.dwb-review-card { background:#0c1926c4; border:1px solid #ffffff14; border-radius:.48em;
+  padding:.72em .9em; display:flex; flex-direction:column; gap:.45em; cursor:pointer; }
+.dwb-review-head { display:flex; flex-wrap:wrap; align-items:center; gap:.4em .65em; line-height:1.25; }
+.dwb-review-verdict { display:inline-flex; align-items:center; gap:.38em; }
+.dwb-review-verdict[data-positive=true] { color:#66c0f4; }
+.dwb-review-verdict[data-positive=false] { color:#f08070; }
+.dwb-review-source { color:white; font-size:1.02em; }
+.dwb-review-hours { color:#9fb7cb; font-size:.88em; }
+.dwb-review-tag { font-size:.78em; font-weight:700; padding:.14em .48em; border-radius:999px;
+  background:rgba(var(--dwb-accent),.18); color:#b9e2ff; }
+.dwb-review-date { margin-left:auto; color:#9eb5c8; font-size:.86em; white-space:nowrap; }
+.dwb-review-body { white-space:pre-line; overflow-wrap:anywhere; line-height:1.48; color:#e2ecf4; }
+.dwb-review-body.is-spoiler { color:#a8c0d4; font-style:italic; }
+.dwb-review-foot { display:flex; justify-content:space-between; align-items:center; gap:.6em;
+  font-size:.84em; color:#9bb6cc; padding-top:.15em; }
+.dwb-review-more { color:rgb(var(--dwb-accent)); font-weight:600; }
+.dwb-review-status { color:#b2c7d9; padding:.4em 0; }
+.dwb-mc-pill { display:inline-flex; align-items:center; justify-content:center; min-width:2em;
+  padding:.12em .4em; border-radius:.26em; color:#101923; font-weight:800; line-height:1.35;
+  font-variant-numeric:tabular-nums; }
 
 
 .dwb-history { font-size:.92em; color:#c6d5e1; }

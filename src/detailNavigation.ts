@@ -1,7 +1,7 @@
 // DOM order stays stable even while the offers scroll behind the pinned controls.
 // Only compare positions within a horizontal group (history controls can wrap).
-const controls = "button, .DialogButton, [role=button], .dwb-detail-tab, .dwb-about, .dwb-retail-row:not(.dwb-kicker)";
-const groups = ".dwb-media-controls, .dwb-deck-links, .dwb-detail-info, .dwb-detail-tabs, .dwb-history-controls, .dwb-history-cursor";
+const controls = "button, .DialogButton, [role=button], .dwb-detail-tab, .dwb-about, .dwb-retail-row:not(.dwb-kicker), .dwb-review-card";
+const groups = ".dwb-media-controls, .dwb-deck-links, .dwb-detail-info, .dwb-detail-tabs, .dwb-history-controls, .dwb-history-cursor, .dwb-review-controls";
 
 function currentControl(root: HTMLElement, source: EventTarget | null) {
   const origin = (source as Element | null)?.closest?.<HTMLElement>(controls);
