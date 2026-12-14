@@ -1,5 +1,9 @@
 # Wishlist Browser (Decky Loader Plugin)
 
+[![Latest Release](https://img.shields.io/github/v/release/MatthewJohnstonDev/decky-wishlist-browser)](https://github.com/MatthewJohnstonDev/decky-wishlist-browser/releases/latest)
+[![CI and Release](https://github.com/MatthewJohnstonDev/decky-wishlist-browser/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/MatthewJohnstonDev/decky-wishlist-browser/actions/workflows/release.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 Browse your Steam Wishlist, discover new PC game deals, and track upcoming releases in a native, controller-friendly Gaming Mode view — complete with SteamOS-style **Steam Deck compatibility & controller badges**, **Steam Family** library awareness, review scores, **HowLongToBeat (HLTB)** completion times, and **IsThereAnyDeal (ITAD)** historical lows & multi-store price comparisons.
 
 ## Features
@@ -108,3 +112,16 @@ An API key for price data and OAuth access to a personal Waitlist are separate. 
 
 ## Wishlist Privacy Note
 Steam's public wishlist API works when your Steam Profile's **Game details** privacy setting is **Public**. If your profile is private, Wishlist Browser also attempts to read your signed-in client wishlist cache automatically, or you can specify a public **SteamID64 Override** in QAM settings.
+
+## Development
+
+```bash
+npm ci --legacy-peer-deps
+npm run typecheck
+npm run test:frontend
+python3 -m unittest discover -s tests -v
+npm run build
+npm run package
+```
+
+Contributions, bug reports, and feature requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
