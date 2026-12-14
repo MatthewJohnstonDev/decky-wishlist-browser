@@ -798,18 +798,34 @@ export const WishlistPage: React.FC = () => {
 
   const { mergeHltbUpdates, mergeMetacriticUpdates } = useMetadataUpdates(setGames);
 
+  const newDealsMetadataGames = useMemo(() => {
+    if (!isNewDeals || !journal.log?.events?.length) return visibleGames;
+    const byId = new Map(gamesWithFamily.map((g) => [g.appId, g]));
+    const out: WishlistGame[] = [];
+    const seen = new Set<number>();
+    for (const e of journal.log.events) {
+      if (seen.has(e.appId)) continue;
+      const game = byId.get(e.appId);
+      if (!game) continue;
+      seen.add(e.appId);
+      out.push(game);
+      if (out.length >= PAGE_SIZE) break;
+    }
+    return out.length ? out : visibleGames;
+  }, [isNewDeals, journal.log?.events, gamesWithFamily, visibleGames]);
+
   const onWishlist = activeTab === "wishlist";
   const onRecent = activeTab === "calendar" && calendarSubTab === "recent";
-  const scanHltb = onWishlist && (filters.lengthFilter !== "any" || sortMode === "hltb_asc");
-  const scanMc = onWishlist && (filters.minMetacritic > 0 || sortMode === "metacritic");
+  const scanHltb = onWishlist && !isNewDeals && (filters.lengthFilter !== "any" || sortMode === "hltb_asc");
+  const scanMc = onWishlist && !isNewDeals && (filters.minMetacritic > 0 || sortMode === "metacritic");
   const scanScope = useMemo(() => ({ wishlistAppIds, group }), [wishlistAppIds, group]);
   const { hltbRunning, mcRunning } = useCardMetadata({
     scope: scanScope,
     showMc: view.fields.includes("metacritic"),
     generation: loadGenRef,
     enabled: !detailsPage && metadataReady && !loading && !refreshing && (onWishlist || onRecent),
-    visible: onRecent ? recentGames : visibleGames,
-    nextRow: filteredGames.slice(visibleLimit, visibleLimit + columns),
+    visible: onRecent ? recentGames : isNewDeals ? newDealsMetadataGames : visibleGames,
+    nextRow: isNewDeals ? [] : filteredGames.slice(visibleLimit, visibleLimit + columns),
     all: scopedGames,
     autoHltb: settings.autoFetchHltb && (settings.hltbDisplay !== "off" || scanHltb),
     scanHltb,
@@ -1156,6 +1172,7 @@ export const WishlistPage: React.FC = () => {
 
   const discoverDetails = useRef<DiscoverDetails | null>(null);
   const newDealsGamesRef = useRef<WishlistGame[]>([]);
+  const newDealsRevealRef = useRef<((index: number) => void) | null>(null);
   const detailGames = useRef<WishlistGame[]>([]);
   const collectionsAction = useRef(openCollections);
   collectionsAction.current = openCollections;
@@ -1189,6 +1206,7 @@ export const WishlistPage: React.FC = () => {
       const current = discover ? discoverDetails.current?.games ?? [] : (isNewDeals ? newDealsGamesRef.current : detailGames.current);
       const index = current.findIndex(item => item.appId === appId);
       if (discover && index >= 0) discoverDetails.current?.reveal(index);
+      else if (isNewDeals && index >= 0) newDealsRevealRef.current?.(index);
       else if (activeTab === "wishlist" && !isNewDeals) setVisibleLimit(limit => Math.max(limit, Math.ceil((index + 1) / PAGE_SIZE) * PAGE_SIZE));
       else if (activeTab === "calendar" && calendarSubTab === "upcoming" && index >= 0) {
         setCalendarVisibleLimit(limit => Math.max(limit, Math.ceil((index + 1) / PAGE_SIZE) * PAGE_SIZE));
@@ -1501,7 +1519,24 @@ export const WishlistPage: React.FC = () => {
 
       {readOnly && <div style={{ color: "#becedb" }}>Viewing another account’s wishlist · Read only</div>}
       {isNewDeals ?
-        <ChangeLog journal={journal} games={gamesWithFamily} open={handleOpenDetails} gamesRef={newDealsGamesRef} />
+        <ChangeLog
+          journal={journal}
+          games={gamesWithFamily}
+          country={country}
+          hltbDisplay={settings.hltbDisplay}
+          view={view}
+          cardsPerRow={columns}
+          nowEpochSec={nowEpochSec}
+          open={handleOpenDetails}
+          onOpenStore={handleOpenSteamStoreForGame}
+          onSimilar={findSimilar}
+          onCollections={handleOpenCollections}
+          onRemoveOrIgnore={handleRequestRemoveFromWishlist}
+          registerCardElement={registerCardElement}
+          registerCardNav={registerCardNav}
+          gamesRef={newDealsGamesRef}
+          revealRef={newDealsRevealRef}
+        />
         : activeTab === "hot_deals" && hotDealsSort === "bundles" ?
           <Bundles key={hotDealsRefreshNonce} country={country} configured={!!settings.itadApiKey} games={gamesWithFamily} />
         : activeTab === "hot_deals" ? (

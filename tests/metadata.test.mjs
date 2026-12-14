@@ -3045,3 +3045,99 @@ test("Game Details Steam Reviews and Metacritic tabs load, filter, paginate, and
   assert.ok(calls.some(([m]) => m === "get_steam_reviews"));
   assert.ok(calls.some(([m]) => m === "get_metacritic_reviews"));
 });
+
+test("New Deals renders deduplicated wishlisted deals as GameCards in grid rows with filters", async (t) => {
+  const changesMod = load("changes.ts", {});
+  const typesMod = load("types.ts", {});
+  function FakeGameCard(props) {
+    return React.createElement(
+      "div",
+      { "data-testid": `card-${props.game.appId}`, onClick: () => props.onOpenDetails(props.game) },
+      props.game.name
+    );
+  }
+
+  const { ChangeLog } = load("ChangeLog.tsx", {
+    react: React,
+    "./GameCard": { GameCard: FakeGameCard },
+    "./types": typesMod,
+    "./userData": { readDocument: async () => ({ revision: 1, data: changesMod.emptyJournal() }), writeDocument: async () => {} },
+    "./changes": changesMod,
+    "./utils": utils,
+    "@decky/api": { toaster: { toast() {} } },
+  });
+
+  const now = Date.now();
+  const games = [
+    { appId: 10, name: "Hades", priceCents: 999, discountPct: 60, releaseDateEpoch: 1600000000, isReleased: true },
+    { appId: 20, name: "Celeste", priceCents: 499, discountPct: 75, releaseDateEpoch: 1516838400, isReleased: true },
+    { appId: 30, name: "Older Deal", priceCents: 1499, discountPct: 50, releaseDateEpoch: 1500000000, isReleased: true },
+  ];
+  const journal = {
+    log: {
+      seen: now - 3600_000,
+      notify: "deals",
+      previous: {},
+      events: [
+        { appId: 10, name: "Hades", kind: "Price drops", at: now - 1000, description: "New all-time low", historicalLow: true, notable: true },
+        { appId: 10, name: "Hades", kind: "Price drops", at: now - 2000, description: "Older duplicate event", historicalLow: false },
+        { appId: 999, name: "Removed Game", kind: "Price drops", at: now - 1500, description: "No longer wishlisted", historicalLow: false },
+        { appId: 20, name: "Celeste", kind: "Price drops", at: now - 3000, description: "Standard sale", historicalLow: false },
+        { appId: 30, name: "Older Deal", kind: "Releases", at: now - 500, description: "Non-price event ignored" },
+        { appId: 30, name: "Older Deal", kind: "Price drops", at: now - 3 * 86400_000, description: "3 days ago", historicalLow: false },
+      ],
+    },
+    error: false,
+    update: () => {},
+    unseen: 2,
+  };
+
+  const gamesRef = { current: [] };
+  const opened = [];
+  const root = createRoot({ nodeType: 1, tagName: "DIV", addEventListener() {}, ownerDocument: { addEventListener() {} } });
+  t.after(() => act(async () => root.unmount()));
+
+  let captured;
+  function Capture() {
+    captured = ChangeLog({
+      journal,
+      games,
+      country: "GB",
+      hltbDisplay: "main",
+      cardsPerRow: 2,
+      nowEpochSec: Math.floor(now / 1000),
+      open: (g) => opened.push(g.appId),
+      gamesRef,
+    });
+    return null;
+  }
+  await act(async () => root.render(React.createElement(Capture)));
+
+  const allNodes = (e) => React.isValidElement(e) ? [e, ...React.Children.toArray(e.props.children).flatMap(allNodes)] : [];
+  const text = (e) => React.isValidElement(e) ? React.Children.toArray(e.props.children).map(text).join("") : String(e ?? "");
+  const cardProps = () => allNodes(captured).filter((n) => n.type === FakeGameCard).map((n) => n.props);
+  const clickChip = async (label) => {
+    const item = allNodes(captured).find((n) => n.props.onClick && text(n).includes(label));
+    assert.ok(item, "Missing chip " + label + " in " + text(captured));
+    await act(async () => { item.props.onClick(); });
+  };
+
+  // Deduplicates Hades, skips removed appId 999, omits 3-day-old deal from "New"
+  assert.deepEqual(cardProps().map((c) => c.game.appId), [10, 20]);
+  assert.deepEqual(gamesRef.current.map((g) => g.appId), [10, 20]);
+  assert.equal(cardProps()[0].country, "GB");
+  assert.ok(allNodes(captured).some((n) => n.props?.style?.gridTemplateColumns === "repeat(2, minmax(0, 1fr))"));
+
+  // Clicking a card invokes open(game)
+  cardProps()[0].onOpenDetails(cardProps()[0].game);
+  assert.deepEqual(opened, [10]);
+
+  // Filtering to Good deals narrows to notable historical-low Hades
+  await clickChip("Good deals · 1");
+  assert.deepEqual(cardProps().map((c) => c.game.appId), [10]);
+  assert.deepEqual(gamesRef.current.map((g) => g.appId), [10]);
+
+  // Switching to 7 days resets Good deals filter and includes Older Deal
+  await clickChip("7 days");
+  assert.deepEqual(cardProps().map((c) => c.game.appId), [10, 20, 30]);
+});

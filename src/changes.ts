@@ -16,6 +16,7 @@ export interface Change {
   description: string;
   notable?: boolean;
   historicalLow?: boolean;
+  nearLow?: boolean;
 }
 
 export interface Journal {
@@ -38,7 +39,9 @@ export function isPriceDropEvent(change: Change): boolean {
 }
 
 export function isNotableDeal(change: Change): boolean {
-  return isPriceDropEvent(change) && (change.historicalLow === true || change.notable === true);
+  return isPriceDropEvent(change) && (
+    change.historicalLow === true || change.nearLow === true || change.notable === true
+  );
 }
 
 export const emptyJournal = (): Journal => ({ previous: {}, events: [], seen: 0 });
@@ -64,29 +67,35 @@ export function observe(old: Journal, games: WishlistGame[], region: string, pri
       const amount = deal.bestPriceCents;
       const hasLowest = game.itad?.lowest?.priceCents != null &&
         (!game.itad.lowest.currency || deal.currency === game.itad.lowest.currency);
+      const lowCents = hasLowest ? game.itad!.lowest!.priceCents! : null;
       const sameCurrency = row.amount != null && row.currency === deal.currency;
       if (sameCurrency && amount < row.amount!) {
         const dropPct = row.amount! > 0 ? ((row.amount! - amount) * 100) / row.amount! : 0;
         const atLow = hasLowest && deal.isHistoricalLow;
-        const bigEnough = amount === 0 || dropPct >= 5 || (atLow && row.low !== undefined && dropPct >= 2);
+        const nearLow = hasLowest && deal.isNearHistoricalLow;
+        const enteredNearLow = nearLow && lowCents != null && row.amount! * 100 > lowCents * 115;
+        const fallbackDeepDeal = !hasLowest && (dropPct >= 50 || (dropPct >= 5 && deal.bestDiscountPct >= 50));
+        const bigEnough = amount === 0 ||
+          (atLow && (dropPct >= 5 || (row.low !== undefined && dropPct >= 2))) ||
+          (nearLow && (dropPct >= 5 || (enteredNearLow && dropPct >= 2))) ||
+          fallbackDeepDeal;
         if (bigEnough) {
-          const goodDeal = deal.isHistoricalLow || deal.isNearHistoricalLow || deal.bestDiscountPct >= 50;
-          const notable = amount === 0 || atLow || dropPct >= 15 || (dropPct >= 5 && goodDeal);
           events.push({
             at: now,
             appId,
             name,
             kind: "Price drops",
             description: formatPrice(row.amount!, deal.currency) + " → " + formatPrice(amount, deal.currency) + " · " + deal.bestShopName,
-            ...(notable ? { notable: true } : {}),
+            notable: true,
             ...(atLow ? { historicalLow: true } : {}),
+            ...(nearLow ? { nearLow: true } : {}),
           });
           row.amount = amount;
           row.currency = deal.currency;
           if (hasLowest) row.low = deal.isHistoricalLow;
           else delete row.low;
         } else {
-          // Keep the higher anchor price so tiny wiggles don't fire, while cumulative drops still trigger.
+          // Keep the higher anchor price so small sales and tiny wiggles don't fire, while drops into near-low still trigger.
           row.currency = deal.currency;
           if (!hasLowest) delete row.low;
         }

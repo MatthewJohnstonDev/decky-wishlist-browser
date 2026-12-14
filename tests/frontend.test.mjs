@@ -1269,7 +1269,7 @@ test("applyWishlistResponseToCache does not pin all-fallback App ID responses fo
   clearWishlistUiCache();
 });
 
-test("meaningful drop filtering ignores tiny wiggles, preserves anchor price, and classifies notable deals", () => {
+test("near-low drop filtering ignores small discounts and wiggles, preserves anchor price, and classifies deals", () => {
   const now = 1_800_000_000_000;
   assert.equal(normalizeNotifyMode(undefined), "off");
   assert.equal(normalizeNotifyMode(false), "off");
@@ -1282,7 +1282,7 @@ test("meaningful drop filtering ignores tiny wiggles, preserves anchor price, an
     itad: { lowest: { priceCents: 1800, currency: "USD" } },
   })], "US", "a", true, now);
 
-  // Tiny 2.5% keyshop wiggle (not at historical low) is ignored and keeps the $20 anchor
+  // Tiny 2.5% keyshop wiggle (already near low, not at historical low) is ignored and keeps the $20 anchor
   const wiggle = observe(base, [makeGame({
     priceCents: 1950, originalPriceCents: 4000, discountPct: 51,
     itad: { lowest: { priceCents: 1800, currency: "USD" } },
@@ -1290,25 +1290,76 @@ test("meaningful drop filtering ignores tiny wiggles, preserves anchor price, an
   assert.equal(wiggle.events.length, 0);
   assert.equal(wiggle.previous[100].amount, 2000);
 
-  // Cumulative step-down to $18.50 (7.5% below $20 anchor, near low & 54% off) IS recorded and notable
+  // Cumulative step-down to $18.50 (7.5% below $20 anchor, near low) IS recorded and notable
   const goodDrop = observe(wiggle, [makeGame({
     priceCents: 1850, originalPriceCents: 4000, discountPct: 54,
     itad: { lowest: { priceCents: 1800, currency: "USD" } },
   })], "US", "a", true, now + 20);
   assert.equal(goodDrop.events.length, 1);
   assert.match(goodDrop.events[0].description, /20\.00 → .*18\.50/);
+  assert.equal(goodDrop.events[0].nearLow, true);
+  assert.equal(goodDrop.events[0].historicalLow, undefined);
   assert.equal(isNotableDeal(goodDrop.events[0]), true);
 
-  // 20% drop from full price IS recorded and notable even without ITAD low or 50%+ discount
-  const fullBase = observe(emptyJournal(), [makeGame({ priceCents: 5000, originalPriceCents: 5000, discountPct: 0 })], "US", "a", true, now);
-  const noticeable = observe(fullBase, [makeGame({ priceCents: 4000, originalPriceCents: 5000, discountPct: 20 })], "US", "a", true, now + 30);
-  assert.equal(noticeable.events.length, 1);
-  assert.equal(isNotableDeal(noticeable.events[0]), true);
+  // With ITAD low known ($10), even 20% or 50% off ($40 or $25) is ignored because it is not near low,
+  // and keeps the $50 anchor so a later drop into near-low (+15% max -> $11.50) triggers cleanly
+  const lowKnownBase = observe(emptyJournal(), [makeGame({
+    priceCents: 5000, originalPriceCents: 5000, discountPct: 0,
+    itad: { lowest: { priceCents: 1000, currency: "USD" } },
+  })], "US", "a", true, now);
+  const weakSale = observe(lowKnownBase, [makeGame({
+    priceCents: 4000, originalPriceCents: 5000, discountPct: 20,
+    itad: { lowest: { priceCents: 1000, currency: "USD" } },
+  })], "US", "a", true, now + 22);
+  assert.equal(weakSale.events.length, 0);
+  assert.equal(weakSale.previous[100].amount, 5000);
+  const halfOffStillAboveLow = observe(weakSale, [makeGame({
+    priceCents: 2500, originalPriceCents: 5000, discountPct: 50,
+    itad: { lowest: { priceCents: 1000, currency: "USD" } },
+  })], "US", "a", true, now + 24);
+  assert.equal(halfOffStillAboveLow.events.length, 0);
+  assert.equal(halfOffStillAboveLow.previous[100].amount, 5000);
+  const nearLowHit = observe(halfOffStillAboveLow, [makeGame({
+    priceCents: 1150, originalPriceCents: 5000, discountPct: 77,
+    itad: { lowest: { priceCents: 1000, currency: "USD" } },
+  })], "US", "a", true, now + 26);
+  assert.equal(nearLowHit.events.length, 1);
+  assert.match(nearLowHit.events[0].description, /50\.00 → .*11\.50/);
+  assert.equal(nearLowHit.events[0].nearLow, true);
+  assert.equal(isNotableDeal(nearLowHit.events[0]), true);
 
-  // 10% drop from full price IS recorded in New Deals, but NOT notable for Good deals toast
-  const smallSale = observe(fullBase, [makeGame({ priceCents: 4500, originalPriceCents: 5000, discountPct: 10 })], "US", "a", true, now + 40);
-  assert.equal(smallSale.events.length, 1);
-  assert.equal(isNotableDeal(smallSale.events[0]), false);
+  // Crossing into near-low from just above ($12 -> $11.50, 4.17% drop on $10 low) triggers,
+  // while a <2% penny wiggle across the threshold ($11.60 -> $11.50) does not
+  const aboveNearBase = observe(emptyJournal(), [makeGame({
+    priceCents: 1200, originalPriceCents: 4000, discountPct: 70,
+    itad: { lowest: { priceCents: 1000, currency: "USD" } },
+  })], "US", "a", true, now);
+  const crossedNearLow = observe(aboveNearBase, [makeGame({
+    priceCents: 1150, originalPriceCents: 4000, discountPct: 71,
+    itad: { lowest: { priceCents: 1000, currency: "USD" } },
+  })], "US", "a", true, now + 28);
+  assert.equal(crossedNearLow.events.length, 1);
+  assert.equal(crossedNearLow.events[0].nearLow, true);
+  const pennyCrossBase = observe(emptyJournal(), [makeGame({
+    priceCents: 1160, originalPriceCents: 4000, discountPct: 71,
+    itad: { lowest: { priceCents: 1000, currency: "USD" } },
+  })], "US", "a", true, now);
+  const pennyCross = observe(pennyCrossBase, [makeGame({
+    priceCents: 1150, originalPriceCents: 4000, discountPct: 71,
+    itad: { lowest: { priceCents: 1000, currency: "USD" } },
+  })], "US", "a", true, now + 29);
+  assert.equal(pennyCross.events.length, 0);
+
+  // Without ITAD low data, small 10% and 20% discounts are ignored; 50%+ deep discounts fall back and trigger
+  const fullBase = observe(emptyJournal(), [makeGame({ priceCents: 5000, originalPriceCents: 5000, discountPct: 0 })], "US", "a", true, now);
+  const smallSale = observe(fullBase, [makeGame({ priceCents: 4500, originalPriceCents: 5000, discountPct: 10 })], "US", "a", true, now + 30);
+  assert.equal(smallSale.events.length, 0);
+  const moderateSale = observe(smallSale, [makeGame({ priceCents: 4000, originalPriceCents: 5000, discountPct: 20 })], "US", "a", true, now + 35);
+  assert.equal(moderateSale.events.length, 0);
+  assert.equal(moderateSale.previous[100].amount, 5000);
+  const deepFallbackSale = observe(moderateSale, [makeGame({ priceCents: 2500, originalPriceCents: 5000, discountPct: 50 })], "US", "a", true, now + 40);
+  assert.equal(deepFallbackSale.events.length, 1);
+  assert.equal(isNotableDeal(deepFallbackSale.events[0]), true);
 
   // Reaching an all-time low with a 2.5% drop is recorded and notable; a 0.5% penny wiggle is still ignored
   const lowBase = observe(emptyJournal(), [makeGame({
@@ -1326,6 +1377,7 @@ test("meaningful drop filtering ignores tiny wiggles, preserves anchor price, an
   })], "US", "a", true, now + 46);
   assert.equal(realLow.events.length, 1);
   assert.equal(realLow.events[0].historicalLow, true);
+  assert.equal(realLow.events[0].nearLow, undefined);
   assert.equal(isNotableDeal(realLow.events[0]), true);
 
   // Drop to Free is always recorded and notable
