@@ -1,7 +1,34 @@
-import React, { useState } from "react";
-import { DialogBody, DialogButton, DialogFooter, DialogHeader, Dropdown, Focusable, ModalRoot } from "@decky/ui";
-import { FaCheck, FaList, FaThLarge } from "react-icons/fa";
-import { DEFAULT_VIEW, type CardField, type CardView, type WishlistSettings, type SortMode, type HltbDisplayMode, type ItadDrmFilter } from "./types";
+import React, { useMemo, useState } from "react";
+import {
+  DialogBody,
+  DialogButton,
+  DialogButtonPrimary,
+  DialogFooter,
+  Dropdown,
+  Focusable,
+  GamepadButton,
+  ModalRoot,
+  NavEntryPositionPreferences,
+} from "@decky/ui";
+import {
+  FaCheck,
+  FaClock,
+  FaCog,
+  FaEye,
+  FaGlobe,
+  FaList,
+  FaSlidersH,
+  FaThLarge,
+} from "react-icons/fa";
+import {
+  DEFAULT_VIEW,
+  type CardField,
+  type CardView,
+  type HltbDisplayMode,
+  type ItadDrmFilter,
+  type SortMode,
+  type WishlistSettings,
+} from "./types";
 
 const DEFAULT_SORT_OPTIONS: { data: SortMode; label: string }[] = [
   { data: "discount", label: "Biggest Discount" },
@@ -21,22 +48,22 @@ const DEFAULT_SORT_OPTIONS: { data: SortMode; label: string }[] = [
 
 const HLTB_OPTIONS: { data: HltbDisplayMode; label: string }[] = [
   { data: "off", label: "Off" },
-  { data: "main", label: "Main Story" },
+  { data: "main", label: "Main" },
   { data: "main_extra", label: "Main + Extras" },
   { data: "completionist", label: "Completionist" },
   { data: "all", label: "All Styles" },
 ];
 
-const CARDS_PER_ROW_OPTIONS = [
-  { data: 2, label: "2 Columns (Large)" },
-  { data: 3, label: "3 Columns (Balanced)" },
-  { data: 4, label: "4 Columns (Compact)" },
+const CARDS_PER_ROW_OPTIONS: { data: number; label: string; hint: string }[] = [
+  { data: 2, label: "2", hint: "Large" },
+  { data: 3, label: "3", hint: "Balanced" },
+  { data: 4, label: "4", hint: "Compact" },
 ];
 
 const ITAD_DRM_OPTIONS: { data: ItadDrmFilter; label: string }[] = [
-  { data: "all", label: "All Platforms / DRM" },
-  { data: "steam", label: "Steam Keys Only" },
-  { data: "steam_gog", label: "Steam & GOG / DRM-Free" },
+  { data: "all", label: "All Platforms" },
+  { data: "steam", label: "Steam Keys" },
+  { data: "steam_gog", label: "Steam & GOG" },
 ];
 
 const COUNTRY_OPTIONS = [
@@ -52,7 +79,7 @@ const COUNTRY_OPTIONS = [
   { data: "PL", label: "Poland (PL)" },
 ];
 
-const labels: Record<CardField, string> = {
+const FIELD_LABELS: Record<CardField, string> = {
   reviews: "Steam reviews",
   playtime: "Playtime",
   family: "Steam Family",
@@ -61,12 +88,409 @@ const labels: Record<CardField, string> = {
   metacritic: "Metacritic",
   controller: "Controller support",
 };
-const fields = Object.keys(labels) as CardField[];
-const presets: Record<string, CardField[]> = {
+
+const ALL_FIELDS = Object.keys(FIELD_LABELS) as CardField[];
+
+const PRESETS: Record<"Compact" | "Standard" | "Detailed", CardField[]> = {
   Compact: [],
   Standard: DEFAULT_VIEW.fields,
-  Detailed: fields,
+  Detailed: ALL_FIELDS,
 };
+
+const SETTINGS_MODAL_CSS = `
+.dwb-settings-modal {
+  width: min(650px, calc(100vw - 80px)) !important;
+  max-width: min(650px, calc(100vw - 80px)) !important;
+  max-height: calc(100vh - 36px) !important;
+  padding: 14px 18px !important;
+  overflow-y: auto !important;
+  box-sizing: border-box !important;
+}
+.dwb-settings-modal [class*="DialogContent_InnerWidth"] {
+  max-width: 100% !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+}
+.dwb-settings-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  box-sizing: border-box;
+  color: #d5e2ed;
+}
+.dwb-settings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.dwb-settings-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 17px;
+  font-weight: 800;
+  color: #ffffff;
+}
+.dwb-settings-badge {
+  font-size: 11px;
+  font-weight: 700;
+  color: #cfeaff;
+  background: rgba(102, 192, 244, 0.22);
+  border: 1px solid rgba(102, 192, 244, 0.52);
+  border-radius: 999px;
+  padding: 2px 9px;
+}
+.dwb-settings-tabs {
+  display: flex !important;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  margin-bottom: 12px;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 9px;
+}
+.dwb-settings-bumper {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 26px;
+  padding: 2px 6px;
+  border: 1.5px solid rgba(198, 212, 223, 0.72);
+  border-radius: 9px 4px 4px 4px;
+  color: #b7cadb;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.1;
+  user-select: none;
+}
+.dwb-settings-bumper.is-right {
+  border-radius: 4px 9px 4px 4px;
+}
+.dwb-settings-tab {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #a9bfd2;
+  background: transparent;
+  border: 2px solid transparent;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.dwb-settings-tab.is-active {
+  background: rgba(102, 192, 244, 0.22);
+  border-color: rgba(102, 192, 244, 0.58);
+  color: #ffffff;
+}
+.dwb-settings-tab.dwb-focused,
+.dwb-settings-tab.gpfocus {
+  border-color: #ffffff !important;
+  box-shadow: 0 0 0 2px rgba(102, 192, 244, 0.55);
+  outline: none;
+}
+.dwb-settings-body {
+  flex: 0 0 auto !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  overflow: visible !important;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.dwb-settings-card {
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(102, 192, 244, 0.16);
+  border-radius: 9px;
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.dwb-settings-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.dwb-settings-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: #66c0f4;
+}
+.dwb-settings-meta {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #9cb5c9;
+}
+.dwb-settings-divider {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.08);
+  margin: 0;
+}
+.dwb-settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.dwb-settings-row.is-stacked {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
+}
+.dwb-settings-row.is-muted {
+  opacity: 0.48;
+}
+.dwb-settings-label-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.dwb-settings-label {
+  font-size: 13px;
+  font-weight: 700;
+  color: #eaf2f8;
+  line-height: 1.25;
+}
+.dwb-settings-desc {
+  font-size: 11.5px;
+  color: #93abc0;
+  line-height: 1.3;
+}
+.dwb-settings-seg-group {
+  display: flex !important;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.dwb-settings-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  background: rgba(255, 255, 255, 0.07);
+  color: #c6d4df;
+  border: 2px solid transparent;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.dwb-settings-pill.is-active {
+  background: rgba(102, 192, 244, 0.24);
+  color: #ffffff;
+  border-color: rgba(102, 192, 244, 0.72);
+}
+.dwb-settings-pill.is-disabled {
+  pointer-events: none;
+  cursor: default;
+}
+.dwb-settings-pill.dwb-focused,
+.dwb-settings-pill.gpfocus {
+  border-color: #ffffff !important;
+  box-shadow: 0 0 0 2px rgba(102, 192, 244, 0.55);
+  outline: none;
+}
+.dwb-settings-pill small {
+  font-size: 11px;
+  font-weight: 500;
+  opacity: 0.78;
+}
+.dwb-settings-field-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dwb-settings-field-row {
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.dwb-settings-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #c6d4df;
+  background: rgba(255, 255, 255, 0.06);
+  border: 2px solid transparent;
+  cursor: pointer;
+  user-select: none;
+  box-sizing: border-box;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.dwb-settings-check.is-active {
+  background: rgba(102, 192, 244, 0.2);
+  border-color: rgba(102, 192, 244, 0.65);
+  color: #ffffff;
+}
+.dwb-settings-check.dwb-focused,
+.dwb-settings-check.gpfocus {
+  border-color: #ffffff !important;
+  box-shadow: 0 0 0 2px rgba(102, 192, 244, 0.55);
+  outline: none;
+}
+.dwb-settings-check-box {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1.5px solid rgba(198, 212, 223, 0.45);
+  color: #0e1a26;
+}
+.dwb-settings-check.is-active .dwb-settings-check-box {
+  background: #66c0f4;
+  border-color: #66c0f4;
+}
+.dwb-settings-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 2px solid transparent;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+.dwb-settings-toggle-row.is-active {
+  background: rgba(102, 192, 244, 0.11);
+  border-color: rgba(102, 192, 244, 0.35);
+}
+.dwb-settings-toggle-row.dwb-focused,
+.dwb-settings-toggle-row.gpfocus {
+  border-color: #ffffff !important;
+  box-shadow: 0 0 0 2px rgba(102, 192, 244, 0.55);
+  outline: none;
+}
+.dwb-settings-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.dwb-settings-switch-track {
+  width: 38px;
+  height: 21px;
+  border-radius: 999px;
+  padding: 2px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  background: rgba(255, 255, 255, 0.18);
+  transition: background-color 0.14s ease;
+}
+.dwb-settings-toggle-row.is-active .dwb-settings-switch-track {
+  background: #66c0f4;
+  justify-content: flex-end;
+}
+.dwb-settings-switch-thumb {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+.dwb-settings-switch-text {
+  font-size: 11px;
+  font-weight: 800;
+  min-width: 24px;
+  text-align: right;
+  color: #9bb3c7;
+}
+.dwb-settings-toggle-row.is-active .dwb-settings-switch-text {
+  color: #8fd3ff;
+}
+.dwb-settings-dropdown {
+  flex: 0 0 235px;
+  min-width: 0;
+}
+.dwb-settings-dropdown > div,
+.dwb-settings-dropdown button,
+.dwb-settings-dropdown [role="button"] {
+  width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box !important;
+}
+.dwb-settings-note {
+  font-size: 11.5px;
+  color: #8aa3b8;
+  line-height: 1.35;
+  padding: 2px 4px 0;
+}
+.dwb-settings-error {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(217, 83, 79, 0.16);
+  border: 1px solid rgba(217, 83, 79, 0.45);
+  color: #f4b8b6;
+  font-size: 12.5px;
+}
+.dwb-settings-footer {
+  flex-shrink: 0 !important;
+  margin-top: 12px !important;
+  padding-top: 10px !important;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+.dwb-settings-footer-bar {
+  display: flex !important;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+}
+.dwb-settings-summary {
+  font-size: 12px;
+  color: #9ab3c7;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dwb-settings-footer-actions {
+  display: flex !important;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.dwb-settings-footer-actions button {
+  width: auto !important;
+  min-width: 96px !important;
+  padding: 7px 15px !important;
+}
+`;
 
 interface Props {
   initial: CardView;
@@ -75,19 +499,41 @@ interface Props {
   closeModal?: () => void;
 }
 
+type SettingsTab = "display" | "functionality";
+
 export function ViewModal({ initial, settings, onSave, closeModal }: Props) {
-  const [general, setGeneral] = useState(false);
+  const [activeTab, setActiveTab] = useState<SettingsTab>("display");
   const [changes, setChanges] = useState<Partial<WishlistSettings>>({});
   const draft = { ...settings, ...changes };
   const [layout, setLayout] = useState(initial.layout);
-  const [selected, setSelected] = useState(initial.fields);
+  const [selected, setSelected] = useState<CardField[]>(initial.fields);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(false);
-  const toggle = (field: CardField) => setSelected(prev =>
-    prev.includes(field) ? prev.filter(item => item !== field) : [...prev, field]
-  );
+
+  const toggleField = (field: CardField) =>
+    setSelected((prev) =>
+      prev.includes(field) ? prev.filter((item) => item !== field) : [...prev, field]
+    );
+
+  const matchedPreset = useMemo(() => {
+    for (const [name, items] of Object.entries(PRESETS)) {
+      if (items.length === selected.length && items.every((item) => selected.includes(item))) {
+        return name;
+      }
+    }
+    return null;
+  }, [selected]);
+
+  const cardViewChanged =
+    layout !== initial.layout ||
+    selected.length !== initial.fields.length ||
+    selected.some((f) => !initial.fields.includes(f));
+
+  const hasChanges = cardViewChanged || Object.keys(changes).length > 0;
+
   const save = async () => {
     setSaving(true);
+    setError(false);
     try {
       await onSave({ ...changes, cardView: { layout, fields: selected } });
       closeModal?.();
@@ -96,70 +542,387 @@ export function ViewModal({ initial, settings, onSave, closeModal }: Props) {
       setSaving(false);
     }
   };
-  const choice = (label: string, checked: boolean, select: () => void, icon?: React.ReactNode) => (
-    <DialogButton key={label} onClick={select} disabled={saving} aria-pressed={checked}
-      style={{ flex: 1, minWidth: 0, padding: "8px 4px", fontSize: 14 }}>
-      <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-        {icon}
-        {label}
-        <FaCheck size={12} aria-hidden="true" style={{ visibility: checked ? "visible" : "hidden" }} />
-      </span>
-    </DialogButton>
-  );
-  const row = { display: "flex", gap: 8, marginBottom: 8 };
-  const setting = (label: string, key: keyof WishlistSettings, options: { data: string | number; label: string }[]) => (
-    <Focusable flow-children="row" style={{ ...row, alignItems: "center" }}>
-      <span style={{ flex: "0 0 36%", fontSize: 14 }}>{label}</span>
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <Dropdown rgOptions={options} selectedOption={draft[key]} disabled={saving}
-          onChange={option => setChanges(previous => ({ ...previous, [key]: option.data }))} />
-      </div>
-    </Focusable>
-  );
+
+  const handleButtonDown = (event: any) => {
+    const button = event?.detail?.button;
+    const isRepeat = event?.detail?.is_repeat;
+    const lb = typeof GamepadButton?.BUMPER_LEFT === "number" ? GamepadButton.BUMPER_LEFT : 5;
+    const rb = typeof GamepadButton?.BUMPER_RIGHT === "number" ? GamepadButton.BUMPER_RIGHT : 6;
+    if (button !== lb && button !== rb) return;
+    event.stopPropagation?.();
+    event.preventDefault?.();
+    if (isRepeat) return;
+    setActiveTab((prev) => (prev === "display" ? "functionality" : "display"));
+  };
+
+  const layoutSummary =
+    layout === "grid" ? `Grid · ${draft.cardsPerRow} cols` : "List view";
+  const fieldsSummary = matchedPreset
+    ? `${matchedPreset} · ${selected.length} ${selected.length === 1 ? "field" : "fields"}`
+    : `Custom · ${selected.length} ${selected.length === 1 ? "field" : "fields"}`;
+  const playtimeEnabled = selected.includes("playtime");
+
   return (
-    <ModalRoot closeModal={closeModal} onCancel={closeModal}>
-      <DialogHeader>Settings</DialogHeader>
-      <DialogBody>
-        <Focusable flow-children="row" style={row}>
-          {choice("Cards", !general, () => setGeneral(false))}
-          {choice("Browsing", general, () => setGeneral(true))}
-        </Focusable>
-        {general ? <>
-          {setting("Default wishlist sort", "defaultSort", DEFAULT_SORT_OPTIONS)}
-          {setting("HLTB display", "hltbDisplay", HLTB_OPTIONS)}
-          <Focusable flow-children="row" style={row}>
-            {choice("Auto-fetch HLTB times", draft.autoFetchHltb,
-              () => setChanges(prev => ({ ...prev, autoFetchHltb: !draft.autoFetchHltb })))}
+    <ModalRoot className="dwb-settings-modal" closeModal={closeModal} onCancel={closeModal}>
+      <style>{SETTINGS_MODAL_CSS}</style>
+      <Focusable
+        className="dwb-settings-shell"
+        flow-children="column"
+        navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+        onButtonDown={handleButtonDown}
+      >
+        <div className="dwb-settings-header">
+          <div className="dwb-settings-title">
+            <FaSlidersH color="#66c0f4" size={14} aria-hidden="true" />
+            <span>Settings</span>
+            {hasChanges && <span className="dwb-settings-badge">Unsaved changes</span>}
+          </div>
+        </div>
+
+        <Focusable
+          flow-children="row"
+          className="dwb-settings-tabs"
+          navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+        >
+          <span className="dwb-settings-bumper" aria-hidden="true">LB</span>
+          <Focusable
+            className={`dwb-settings-tab${activeTab === "display" ? " is-active" : ""}`}
+            focusClassName="dwb-focused"
+            aria-selected={activeTab === "display"}
+            onActivate={() => setActiveTab("display")}
+            onClick={() => setActiveTab("display")}
+          >
+            <FaEye size={12} aria-hidden="true" />
+            <span>Display</span>
           </Focusable>
-          {setting("DRM platform", "itadDrmFilter", ITAD_DRM_OPTIONS)}
-          {setting("Store country", "country", COUNTRY_OPTIONS)}
-        </> : <>
-        <Focusable flow-children="row" style={row}>
-          {choice("Grid", layout === "grid", () => setLayout("grid"), <FaThLarge />)}
-          {choice("List", layout === "list", () => setLayout("list"), <FaList />)}
-        </Focusable>
-        <Focusable flow-children="row" style={row}>
-          {Object.entries(presets).map(([name, items]) => choice(name,
-            items.length === selected.length && items.every(item => selected.includes(item)),
-            () => setSelected(items)))}
-        </Focusable>
-        <div style={{ margin: "16px 0 8px", fontSize: 14 }}>Show on cards when available</div>
-        {[0, 2, 4, 6].map(start => (
-          <Focusable flow-children="row" key={start} style={row}>
-            {fields.slice(start, start + 2).map(field =>
-              choice(labels[field], selected.includes(field), () => toggle(field)))}
+          <Focusable
+            className={`dwb-settings-tab${activeTab === "functionality" ? " is-active" : ""}`}
+            focusClassName="dwb-focused"
+            aria-selected={activeTab === "functionality"}
+            onActivate={() => setActiveTab("functionality")}
+            onClick={() => setActiveTab("functionality")}
+          >
+            <FaCog size={12} aria-hidden="true" />
+            <span>Functionality</span>
           </Focusable>
-        ))}
-        {setting("Cards per row", "cardsPerRow", CARDS_PER_ROW_OPTIONS)}
-        </>}
-        {error && <div role="alert">Couldn’t save settings. Please try again.</div>}
-      </DialogBody>
-      <DialogFooter>
-        <Focusable flow-children="row" style={{ ...row, width: "100%" }}>
-          <DialogButton onClick={closeModal}>Cancel</DialogButton>
-          <DialogButton disabled={saving} onClick={save}>{saving ? "Saving…" : "Apply"}</DialogButton>
+          <span className="dwb-settings-bumper is-right" aria-hidden="true">RB</span>
         </Focusable>
-      </DialogFooter>
+
+        <DialogBody className="dwb-settings-body">
+          {activeTab === "display" ? (
+            <>
+              <section className="dwb-settings-card">
+                <div className="dwb-settings-card-head">
+                  <span className="dwb-settings-kicker">
+                    <FaThLarge size={10} aria-hidden="true" /> Layout
+                  </span>
+                  <span className="dwb-settings-meta">{layoutSummary}</span>
+                </div>
+
+                <div className="dwb-settings-row">
+                  <div className="dwb-settings-label-col">
+                    <span className="dwb-settings-label">View mode</span>
+                    <span className="dwb-settings-desc">Choose visual cover cards or dense single-line rows.</span>
+                  </div>
+                  <Focusable flow-children="row" className="dwb-settings-seg-group">
+                    <Focusable
+                      className={`dwb-settings-pill${layout === "grid" ? " is-active" : ""}`}
+                      focusClassName="dwb-focused"
+                      aria-pressed={layout === "grid"}
+                      onActivate={() => !saving && setLayout("grid")}
+                      onClick={() => !saving && setLayout("grid")}
+                    >
+                      <FaThLarge size={11} aria-hidden="true" />
+                      <span>Grid</span>
+                    </Focusable>
+                    <Focusable
+                      className={`dwb-settings-pill${layout === "list" ? " is-active" : ""}`}
+                      focusClassName="dwb-focused"
+                      aria-pressed={layout === "list"}
+                      onActivate={() => !saving && setLayout("list")}
+                      onClick={() => !saving && setLayout("list")}
+                    >
+                      <FaList size={11} aria-hidden="true" />
+                      <span>List</span>
+                    </Focusable>
+                  </Focusable>
+                </div>
+
+                <div className="dwb-settings-divider" />
+
+                <div className={`dwb-settings-row${layout === "list" ? " is-muted" : ""}`}>
+                  <div className="dwb-settings-label-col">
+                    <span className="dwb-settings-label">Cards per row</span>
+                    <span className="dwb-settings-desc">
+                      {layout === "list"
+                        ? "Applies when Grid view is selected."
+                        : "Adjust card size and density across all tabs."}
+                    </span>
+                  </div>
+                  <Focusable flow-children="row" className="dwb-settings-seg-group">
+                    {CARDS_PER_ROW_OPTIONS.map((opt) => {
+                      const active = draft.cardsPerRow === opt.data;
+                      const disabled = saving || layout === "list";
+                      return (
+                        <Focusable
+                          key={opt.data}
+                          className={`dwb-settings-pill${active ? " is-active" : ""}${disabled ? " is-disabled" : ""}`}
+                          focusClassName="dwb-focused"
+                          aria-pressed={active}
+                          aria-disabled={disabled}
+                          onActivate={() => !disabled && setChanges((prev) => ({ ...prev, cardsPerRow: opt.data }))}
+                          onClick={() => !disabled && setChanges((prev) => ({ ...prev, cardsPerRow: opt.data }))}
+                        >
+                          <span>{opt.label}</span>
+                          <small>{opt.hint}</small>
+                        </Focusable>
+                      );
+                    })}
+                  </Focusable>
+                </div>
+              </section>
+
+              <section className="dwb-settings-card">
+                <div className="dwb-settings-card-head">
+                  <span className="dwb-settings-kicker">
+                    <FaEye size={10} aria-hidden="true" /> Card Information
+                  </span>
+                  <span className="dwb-settings-meta">{fieldsSummary}</span>
+                </div>
+
+                <div className="dwb-settings-row">
+                  <div className="dwb-settings-label-col">
+                    <span className="dwb-settings-label">Detail preset</span>
+                    <span className="dwb-settings-desc">Quickly fill card badges below, then customize freely.</span>
+                  </div>
+                  <Focusable flow-children="row" className="dwb-settings-seg-group">
+                    {(Object.entries(PRESETS) as [keyof typeof PRESETS, CardField[]][]).map(([name, items]) => {
+                      const active = matchedPreset === name;
+                      return (
+                        <Focusable
+                          key={name}
+                          className={`dwb-settings-pill${active ? " is-active" : ""}`}
+                          focusClassName="dwb-focused"
+                          aria-pressed={active}
+                          onActivate={() => !saving && setSelected(items)}
+                          onClick={() => !saving && setSelected(items)}
+                        >
+                          <span>{name}</span>
+                        </Focusable>
+                      );
+                    })}
+                  </Focusable>
+                </div>
+
+                <div className="dwb-settings-divider" />
+
+                <div className="dwb-settings-row is-stacked">
+                  <span className="dwb-settings-desc">Show on cards when available</span>
+                  <div className="dwb-settings-field-grid">
+                    {[0, 2, 4, 6].map((start) => (
+                      <Focusable
+                        key={start}
+                        flow-children="row"
+                        className="dwb-settings-field-row"
+                        navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+                      >
+                        {ALL_FIELDS.slice(start, start + 2).map((field) => {
+                          const checked = selected.includes(field);
+                          return (
+                            <Focusable
+                              key={field}
+                              className={`dwb-settings-check${checked ? " is-active" : ""}`}
+                              focusClassName="dwb-focused"
+                              aria-pressed={checked}
+                              onActivate={() => !saving && toggleField(field)}
+                              onClick={() => !saving && toggleField(field)}
+                            >
+                              <span className="dwb-settings-check-box" aria-hidden="true">
+                                {checked && <FaCheck size={10} />}
+                              </span>
+                              <span>{FIELD_LABELS[field]}</span>
+                            </Focusable>
+                          );
+                        })}
+                      </Focusable>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="dwb-settings-divider" />
+
+                <div className={`dwb-settings-row is-stacked${!playtimeEnabled ? " is-muted" : ""}`}>
+                  <div className="dwb-settings-label-col">
+                    <span className="dwb-settings-label">
+                      <FaClock size={11} style={{ marginRight: 6, color: "#66c0f4", verticalAlign: "-1px" }} aria-hidden="true" />
+                      HowLongToBeat display
+                    </span>
+                    <span className="dwb-settings-desc">
+                      {playtimeEnabled
+                        ? "Choose which playtime metric appears on game cards."
+                        : "Enable the Playtime card badge above to show HLTB estimates on cards."}
+                    </span>
+                  </div>
+                  <Focusable flow-children="row" className="dwb-settings-seg-group">
+                    {HLTB_OPTIONS.map((opt) => {
+                      const active = draft.hltbDisplay === opt.data;
+                      return (
+                        <Focusable
+                          key={opt.data}
+                          className={`dwb-settings-pill${active ? " is-active" : ""}`}
+                          focusClassName="dwb-focused"
+                          aria-pressed={active}
+                          onActivate={() => !saving && setChanges((prev) => ({ ...prev, hltbDisplay: opt.data }))}
+                          onClick={() => !saving && setChanges((prev) => ({ ...prev, hltbDisplay: opt.data }))}
+                        >
+                          <span>{opt.label}</span>
+                        </Focusable>
+                      );
+                    })}
+                  </Focusable>
+                </div>
+              </section>
+            </>
+          ) : (
+            <>
+              <section className="dwb-settings-card">
+                <div className="dwb-settings-card-head">
+                  <span className="dwb-settings-kicker">
+                    <FaCog size={10} aria-hidden="true" /> Browsing Defaults
+                  </span>
+                </div>
+
+                <Focusable flow-children="row" className="dwb-settings-row">
+                  <div className="dwb-settings-label-col">
+                    <span className="dwb-settings-label">Default wishlist sort</span>
+                    <span className="dwb-settings-desc">Initial sort order whenever Wishlist opens.</span>
+                  </div>
+                  <div className="dwb-settings-dropdown">
+                    <Dropdown
+                      rgOptions={DEFAULT_SORT_OPTIONS}
+                      selectedOption={draft.defaultSort}
+                      disabled={saving}
+                      onChange={(option) =>
+                        setChanges((previous) => ({ ...previous, defaultSort: option.data }))
+                      }
+                    />
+                  </div>
+                </Focusable>
+              </section>
+
+              <section className="dwb-settings-card">
+                <div className="dwb-settings-card-head">
+                  <span className="dwb-settings-kicker">
+                    <FaClock size={10} aria-hidden="true" /> Metadata &amp; Fetching
+                  </span>
+                </div>
+
+                <Focusable
+                  className={`dwb-settings-toggle-row${draft.autoFetchHltb ? " is-active" : ""}`}
+                  focusClassName="dwb-focused"
+                  aria-pressed={draft.autoFetchHltb}
+                  onActivate={() =>
+                    !saving && setChanges((prev) => ({ ...prev, autoFetchHltb: !draft.autoFetchHltb }))
+                  }
+                  onClick={() =>
+                    !saving && setChanges((prev) => ({ ...prev, autoFetchHltb: !draft.autoFetchHltb }))
+                  }
+                >
+                  <div className="dwb-settings-label-col">
+                    <span className="dwb-settings-label">Auto-fetch HLTB times</span>
+                    <span className="dwb-settings-desc">
+                      Fetch HowLongToBeat durations automatically in the background while browsing.
+                    </span>
+                  </div>
+                  <span className="dwb-settings-switch" aria-hidden="true">
+                    <span className="dwb-settings-switch-text">{draft.autoFetchHltb ? "ON" : "OFF"}</span>
+                    <span className="dwb-settings-switch-track">
+                      <span className="dwb-settings-switch-thumb" />
+                    </span>
+                  </span>
+                </Focusable>
+              </section>
+
+              <section className="dwb-settings-card">
+                <div className="dwb-settings-card-head">
+                  <span className="dwb-settings-kicker">
+                    <FaGlobe size={10} aria-hidden="true" /> Deals &amp; Store Region
+                  </span>
+                </div>
+
+                <div className="dwb-settings-row is-stacked">
+                  <div className="dwb-settings-label-col">
+                    <span className="dwb-settings-label">DRM platform</span>
+                    <span className="dwb-settings-desc">
+                      Filter third-party IsThereAnyDeal offers by store key type.
+                    </span>
+                  </div>
+                  <Focusable flow-children="row" className="dwb-settings-seg-group">
+                    {ITAD_DRM_OPTIONS.map((opt) => {
+                      const active = draft.itadDrmFilter === opt.data;
+                      return (
+                        <Focusable
+                          key={opt.data}
+                          className={`dwb-settings-pill${active ? " is-active" : ""}`}
+                          focusClassName="dwb-focused"
+                          aria-pressed={active}
+                          onActivate={() => !saving && setChanges((prev) => ({ ...prev, itadDrmFilter: opt.data }))}
+                          onClick={() => !saving && setChanges((prev) => ({ ...prev, itadDrmFilter: opt.data }))}
+                        >
+                          <span>{opt.label}</span>
+                        </Focusable>
+                      );
+                    })}
+                  </Focusable>
+                </div>
+
+                <div className="dwb-settings-divider" />
+
+                <Focusable flow-children="row" className="dwb-settings-row">
+                  <div className="dwb-settings-label-col">
+                    <span className="dwb-settings-label">Store country</span>
+                    <span className="dwb-settings-desc">Sets regional pricing and currency across tabs.</span>
+                  </div>
+                  <div className="dwb-settings-dropdown">
+                    <Dropdown
+                      rgOptions={COUNTRY_OPTIONS}
+                      selectedOption={draft.country}
+                      disabled={saving}
+                      onChange={(option) =>
+                        setChanges((previous) => ({ ...previous, country: option.data }))
+                      }
+                    />
+                  </div>
+                </Focusable>
+              </section>
+
+              <div className="dwb-settings-note">
+                ITAD API key, storefronts, Heroic libraries, and backups are managed in Decky&rsquo;s Quick Access Menu.
+              </div>
+            </>
+          )}
+
+          {error && (
+            <div className="dwb-settings-error" role="alert">
+              Couldn&rsquo;t save settings. Please try again.
+            </div>
+          )}
+        </DialogBody>
+
+        <DialogFooter className="dwb-settings-footer">
+          <Focusable flow-children="row" className="dwb-settings-footer-bar">
+            <span className="dwb-settings-summary">
+              {layoutSummary} · {selected.length} {selected.length === 1 ? "field" : "fields"}
+            </span>
+            <Focusable flow-children="row" className="dwb-settings-footer-actions">
+              <DialogButton onClick={closeModal}>Cancel</DialogButton>
+              <DialogButtonPrimary disabled={saving} onClick={save}>
+                {saving ? "Saving…" : "Apply"}
+              </DialogButtonPrimary>
+            </Focusable>
+          </Focusable>
+        </DialogFooter>
+      </Focusable>
     </ModalRoot>
   );
 }

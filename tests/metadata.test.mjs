@@ -1905,7 +1905,7 @@ test("Calendar triggers switch sections and collection tabs keep All available",
   assert.equal(upcoming().visibleLimit, visibleLimit + 30);
 });
 
-test("Settings applies card and browsing choices together without overwriting unrelated settings", async t => {
+test("Settings applies display and functionality choices together, supports LB/RB tabs, and guards List columns", async t => {
   const view = await mount(t, { ready:true });
   const { ViewModal } = load("ViewModal.tsx", { react:React });
   const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
@@ -1917,11 +1917,24 @@ test("Settings applies card and browsing choices together without overwriting un
   await view.render(React.createElement(Settings));
   const choose = data => act(async () => nodes(tree).find(n => n.props.rgOptions?.some(opt => opt.data === data)).props.onChange({data}));
   const click = name => act(async () => nodes(tree).find(n => n.props.onClick && nodes(n).some(c => React.Children.toArray(c.props.children).includes(name))).props.onClick());
-  await choose(4);
-  await click("Browsing");
+  const shell = () => nodes(tree).find(n => n.props.className === "dwb-settings-shell");
+
+  // Display tab: select 4 columns and Main + Extras HLTB style
+  await click("4");
+  await click("Main + Extras");
+
+  // Switching to List disables Cards per row pills, switching back re-enables them
+  await click("List");
+  const col4InList = nodes(tree).find(n => n.props.onClick && nodes(n).some(c => React.Children.toArray(c.props.children).includes("4")));
+  assert.equal(col4InList.props["aria-disabled"], true);
+  await click("Grid");
+
+  // Switch to Functionality tab via RB bumper
+  await act(async () => {
+    shell().props.onButtonDown({ detail: { button: 6, is_repeat: false }, preventDefault() {}, stopPropagation() {} });
+  });
   await choose("GB");
-  await choose("steam_gog");
-  await choose("main_extra");
+  await click("Steam & GOG");
   await choose("priority");
   await click("Auto-fetch HLTB times");
   assert.equal(saved, undefined);

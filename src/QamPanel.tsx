@@ -587,8 +587,6 @@ export const QamPanel: React.FC = () => {
     return (
       <div>
         <PanelSection title="Wishlist Browser Settings">
-          <PanelSectionRow><ButtonItem layout="below" onClick={() => showModal(<WaitlistLink />)}>Connect ITAD Waitlist</ButtonItem></PanelSectionRow>
-          <PanelSectionRow><ButtonItem layout="below" onClick={() => showModal(<BackupPanel onRestore={reloadSettingsFromBackend} />)}>Backup & restore</ButtonItem></PanelSectionRow>
           <PanelSectionRow>
             <ButtonItem layout="below" onClick={() => setView("main")}>
               ← Back
@@ -647,6 +645,15 @@ export const QamPanel: React.FC = () => {
             </ButtonItem>
           </PanelSectionRow>
 
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              description="Link your IsThereAnyDeal account to view and sync your Waitlist."
+              onClick={() => showModal(<WaitlistLink />)}
+            >
+              Connect ITAD Waitlist
+            </ButtonItem>
+          </PanelSectionRow>
         </PanelSection>
 
         <PanelSection title="Account">
@@ -702,13 +709,22 @@ export const QamPanel: React.FC = () => {
                 description="Also applies to similar games. Other editions stay visible."
                 onChange={heroicHideRecommendations => updateSettings({ heroicHideRecommendations })} />
             </PanelSectionRow>
-            <PanelSectionRow>
-            </PanelSectionRow>
           </>}
         </PanelSection>
 
-        {/* Section: Maintenance */}
-        <PanelSection title="Maintenance">
+        {/* Section: Data & Maintenance */}
+        <PanelSection title="Data & Maintenance">
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              disabled={busy}
+              description="Export or restore collections, presets, feedback, and browser preferences."
+              onClick={() => showModal(<BackupPanel onRestore={reloadSettingsFromBackend} />)}
+            >
+              Backup &amp; restore
+            </ButtonItem>
+          </PanelSectionRow>
+
           <PanelSectionRow>
             <ButtonItem
               layout="below"
