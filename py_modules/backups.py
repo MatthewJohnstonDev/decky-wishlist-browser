@@ -9,7 +9,8 @@ from .user_data import document
 from .steam import validate_settings
 
 PREFERENCES = ("country", "hltbDisplay", "autoFetchHltb", "cardsPerRow", "cardView",
-               "defaultSort", "itadShops", "itadDrmFilter", "heroicHideRecommendations")
+               "defaultSort", "itadShops", "itadDrmFilter", "heroicHideRecommendations",
+               "newDealsFilter", "newDealsNotify")
 
 
 def strings(values):

@@ -1,6 +1,7 @@
 import { StoreSearch } from "./StoreSearch";
 import { addAppToSteamWishlist, ownedSteamIds } from "./steamClient";
 import { ChangeLog, useJournal } from "./ChangeLog";
+import { isDealStillActive, matchesDealThreshold, normalizeNewDealsFilter } from "./changes";
 import { Bundles } from "./Bundles";
 import { Waitlist, autoPush } from "./Waitlist";
 import { heroicChanged, useHeroic } from "./heroic";
@@ -256,6 +257,55 @@ const PAGE_CSS = `
   @media (max-width: 800px) {
     .dwb-feed-bar .dwb-chip { padding: 5px 6px; }
     .dwb-feed-bar { gap: 3px; }
+  }
+  .dwb-deals-tabs {
+    display: flex !important;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 8px;
+    background: rgba(0, 0, 0, 0.24);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+  }
+  .dwb-deals-tab-list {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 2px;
+  }
+  .dwb-deals-tab {
+    flex: 1 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 7px 12px;
+    border-radius: 6px;
+    font-size: 12.5px;
+    font-weight: 700;
+    line-height: 1.2;
+    white-space: nowrap;
+    color: #a9bfd2;
+    background: transparent;
+    border: 2px solid transparent;
+    cursor: pointer;
+    user-select: none;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+  .dwb-deals-tab.is-active {
+    background: rgba(102, 192, 244, 0.22);
+    border-color: rgba(102, 192, 244, 0.6);
+    color: #ffffff;
+  }
+  .dwb-deals-tab.dwb-focused,
+  .dwb-deals-tab.gpfocus {
+    border-color: #ffffff !important;
+    box-shadow: 0 0 0 2px rgba(102, 192, 244, 0.5);
+    outline: none;
   }
   .dwb-sort-dropdown {
     width: 185px;
@@ -565,9 +615,17 @@ export const WishlistPage: React.FC = () => {
     return withFamilyCopies(annotated, copies);
   }), [games, familyLibrary.copiesByAppId, heroic.index]);
 
-  const journal = useJournal(readOnly ? "" : account, metadataReady && !loading && !refreshing,
-    gamesWithFamily, country, JSON.stringify([itadConfigured, settings.itadDrmFilter, settings.itadShops]),
-    !itadError);
+  const journal = useJournal(
+    readOnly ? "" : account,
+    metadataReady && !loading && !refreshing,
+    gamesWithFamily,
+    country,
+    JSON.stringify([itadConfigured, settings.itadDrmFilter, settings.itadShops]),
+    !itadError,
+    settings.newDealsFilter,
+    settings.newDealsNotify,
+    nowEpochSec
+  );
   const familyLibraryRef = useRef(familyLibrary);
   familyLibraryRef.current = familyLibrary;
 
@@ -808,18 +866,19 @@ export const WishlistPage: React.FC = () => {
   const newDealsMetadataGames = useMemo(() => {
     if (!isNewDeals || !journal.log?.events?.length) return visibleGames;
     const byId = new Map(gamesWithFamily.map((g) => [g.appId, g]));
+    const mode = normalizeNewDealsFilter(settings.newDealsFilter);
     const out: WishlistGame[] = [];
     const seen = new Set<number>();
     for (const e of journal.log.events) {
-      if (seen.has(e.appId)) continue;
+      if (seen.has(e.appId) || !matchesDealThreshold(e, mode)) continue;
       const game = byId.get(e.appId);
-      if (!game) continue;
+      if (!game || !isDealStillActive(e, game, nowEpochSec)) continue;
       seen.add(e.appId);
       out.push(game);
       if (out.length >= PAGE_SIZE) break;
     }
     return out.length ? out : visibleGames;
-  }, [isNewDeals, journal.log?.events, gamesWithFamily, visibleGames]);
+  }, [isNewDeals, journal.log?.events, gamesWithFamily, visibleGames, settings.newDealsFilter, nowEpochSec]);
 
   const onWishlist = activeTab === "wishlist";
   const onRecent = activeTab === "calendar" && calendarSubTab === "recent";
@@ -1314,6 +1373,7 @@ export const WishlistPage: React.FC = () => {
         onOptionsActionDescription={<span className="dwb-display-hint">Settings</span>}
         onOptionsButton={openView}
         onButtonDown={(event) => {
+          if (event.defaultPrevented) return;
           const { button, is_repeat } = event.detail;
           const tabs: BrowserTab[] = ["wishlist", "hot_deals", "calendar"];
           if (button === GamepadButton.DIR_DOWN || button === GamepadButton.DIR_RIGHT) {
@@ -1529,6 +1589,7 @@ export const WishlistPage: React.FC = () => {
         <ChangeLog
           journal={journal}
           games={gamesWithFamily}
+          filterMode={settings.newDealsFilter}
           country={country}
           hltbDisplay={settings.hltbDisplay}
           view={view}

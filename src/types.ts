@@ -34,6 +34,10 @@ export interface SteamFamilyLibrary {
 
 export type ItadDrmFilter = "all" | "steam" | "steam_gog";
 
+export type NewDealsFilterMode = "any" | "near_low" | "all_time_low";
+
+export type NewDealsNotifyMode = "off" | NewDealsFilterMode;
+
 export interface ItadShop {
   id: number;
   title: string;
@@ -58,6 +62,8 @@ export interface WishlistSettings {
   defaultSort: SortMode;
   itadShops: number[];
   itadDrmFilter: ItadDrmFilter;
+  newDealsFilter?: NewDealsFilterMode;
+  newDealsNotify?: NewDealsNotifyMode;
 }
 
 export const DEFAULT_VIEW: CardView = { layout: "grid", fields: ["reviews", "playtime", "family", "low"] };
@@ -73,6 +79,8 @@ export const DEFAULT_SETTINGS: WishlistSettings = {
   defaultSort: "discount",
   itadShops: [],
   itadDrmFilter: "all",
+  newDealsFilter: "near_low",
+  newDealsNotify: "off",
 };
 
 export interface HltbData {

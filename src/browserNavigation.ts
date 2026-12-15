@@ -14,6 +14,9 @@ export function browserDownOrRight(browser: HTMLElement, source: EventTarget | n
     return down ? browser.querySelector<HTMLElement>(".dwb-tab-bar .dwb-tab-group:first-child .dwb-chip-active")
       : buttons[1] ?? null;
   }
+  if (down && current.matches(".dwb-subtab-bar .dwb-chip")) {
+    return browser.querySelector<HTMLElement>(".dwb-deals-tabs .dwb-deals-tab.is-active");
+  }
   if (!down || !current.matches(".dwb-tab-bar .dwb-tab-group:first-child .dwb-chip")) return null;
   return browser.querySelector<HTMLElement>(".dwb-subtab-bar .dwb-chip-active") ??
     browser.querySelector<HTMLElement>(".dwb-active-tag") ??

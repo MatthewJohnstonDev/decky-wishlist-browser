@@ -20,6 +20,8 @@ MC_BATCH_WORKERS = 5
 
 ALLOWED_HLTB_MODES = ("off", "main", "main_extra", "completionist", "all")
 ALLOWED_ITAD_DRM_FILTERS = ("all", "steam", "steam_gog")
+ALLOWED_NEW_DEALS_FILTERS = ("any", "near_low", "all_time_low")
+ALLOWED_NEW_DEALS_NOTIFY_MODES = ("off", "any", "near_low", "all_time_low")
 ALLOWED_SORTS = (
     "priority",
     "discount",
@@ -49,6 +51,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "defaultSort": "discount",
     "itadShops": [],
     "itadDrmFilter": "all",
+    "newDealsFilter": "near_low",
+    "newDealsNotify": "off",
 }
 
 BLOCK_TAG_RE = re.compile(r"<(?:br\s*/?|/?(?:p|div|li|ul|ol|h[1-6]|tr)[^>]*)>", re.IGNORECASE)
@@ -187,6 +191,14 @@ def validate_settings(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     if drm_filter not in ALLOWED_ITAD_DRM_FILTERS:
         drm_filter = "all"
 
+    new_deals_filter = str(merged.get("newDealsFilter") or "near_low").strip().lower()
+    if new_deals_filter not in ALLOWED_NEW_DEALS_FILTERS:
+        new_deals_filter = "near_low"
+
+    new_deals_notify = str(merged.get("newDealsNotify") or "off").strip().lower()
+    if new_deals_notify not in ALLOWED_NEW_DEALS_NOTIFY_MODES:
+        new_deals_notify = "off"
+
     return {
         "itadApiKey": itad_key,
         "country": country,
@@ -200,6 +212,8 @@ def validate_settings(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "defaultSort": default_sort,
         "itadShops": clean_shops,
         "itadDrmFilter": drm_filter,
+        "newDealsFilter": new_deals_filter,
+        "newDealsNotify": new_deals_notify,
     }
 
 

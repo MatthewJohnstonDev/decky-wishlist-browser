@@ -1025,14 +1025,27 @@ class PluginEndToEndTest(unittest.TestCase):
             {
                 "itadShops": [36, 61, "6", -1, 99999, 61],
                 "itadDrmFilter": "steam",
+                "newDealsFilter": "any",
+                "newDealsNotify": "all_time_low",
             }
         )
         self.assertEqual(cleaned["itadShops"], [6, 36, 61])
         self.assertEqual(cleaned["itadDrmFilter"], "steam")
+        self.assertEqual(cleaned["newDealsFilter"], "any")
+        self.assertEqual(cleaned["newDealsNotify"], "all_time_low")
 
-        invalid = main.validate_settings({"itadShops": "bad", "itadDrmFilter": "epic"})
+        invalid = main.validate_settings(
+            {
+                "itadShops": "bad",
+                "itadDrmFilter": "epic",
+                "newDealsFilter": "bogus",
+                "newDealsNotify": "invalid",
+            }
+        )
         self.assertEqual(invalid["itadShops"], [])
         self.assertEqual(invalid["itadDrmFilter"], "all")
+        self.assertEqual(invalid["newDealsFilter"], "near_low")
+        self.assertEqual(invalid["newDealsNotify"], "off")
 
         steam_key_offer = {"shopId": 6, "shopName": "Fanatical", "drm": ["Steam"]}
         epic_key_offer = {"shopId": 6, "shopName": "Fanatical", "drm": ["Epic Games"]}

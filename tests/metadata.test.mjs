@@ -129,6 +129,7 @@ async function mount(t, {
   const { GameDetailsPage } = modules["./GameDetailsPage"];
   modules["./BrowserToolbar"] = load("BrowserToolbar.tsx", modules);
   modules["./useWishlistData"] = load("useWishlistData.ts", modules);
+  modules["./changes"] = load("changes.ts", { "./utils.ts": utils });
   modules["./ChangeLog"] = { ChangeLog: "div", useJournal: () => ({ unseen: 0 }) };
   const { WishlistPage } = load("WishlistPage.tsx", modules);
   const props = {
@@ -1937,10 +1938,20 @@ test("Settings applies display and functionality choices together, supports LB/R
   await click("Steam & GOG");
   await choose("priority");
   await click("Auto-fetch HLTB times");
+  const clickInGroup = (groupLabel, optionLabel) => act(async () => {
+    const group = nodes(tree).find(n => n.props["aria-label"] === groupLabel);
+    assert.ok(group, "Missing settings group " + groupLabel);
+    const pill = nodes(group).find(n => n.props.onClick && nodes(n).some(c => React.Children.toArray(c.props.children).includes(optionLabel)));
+    assert.ok(pill, "Missing pill " + optionLabel + " in " + groupLabel);
+    pill.props.onClick();
+  });
+  await clickInGroup("Show in New Deals", "Any price drop");
+  await clickInGroup("Notify on open", "All-time low");
   assert.equal(saved, undefined);
   await click("Apply");
   assert.deepEqual(saved, { cardView:types.DEFAULT_VIEW, cardsPerRow:4, country:"GB", itadDrmFilter:"steam_gog",
-    hltbDisplay:"main_extra", defaultSort:"priority", autoFetchHltb:false });
+    hltbDisplay:"main_extra", defaultSort:"priority", autoFetchHltb:false,
+    newDealsFilter:"any", newDealsNotify:"all_time_low" });
 });
 
 test("skips hidden Metacritic requests on Wishlist and Discover when field and filter are off", async (t) => {
@@ -3069,8 +3080,8 @@ test("Game Details Steam Reviews and Metacritic tabs load, filter, paginate, and
   assert.ok(calls.some(([m]) => m === "get_metacritic_reviews"));
 });
 
-test("New Deals renders deduplicated wishlisted deals as GameCards in grid rows with filters", async (t) => {
-  const changesMod = load("changes.ts", {});
+test("New Deals uses Unseen/24h/7d/30d LB/RB tabs, auto-marks seen on Unseen, filters by setting, and hides ended deals", async (t) => {
+  const changesMod = load("changes.ts", { "./utils.ts": utils });
   const typesMod = load("types.ts", {});
   function FakeGameCard(props) {
     return React.createElement(
@@ -3080,51 +3091,67 @@ test("New Deals renders deduplicated wishlisted deals as GameCards in grid rows 
     );
   }
 
-  const { ChangeLog } = load("ChangeLog.tsx", {
+  const toasts = [];
+  const { ChangeLog, useJournal } = load("ChangeLog.tsx", {
     react: React,
     "./GameCard": { GameCard: FakeGameCard },
+    "./gamepadFocus": { focusGamepadElement() {} },
     "./types": typesMod,
     "./userData": { readDocument: async () => ({ revision: 1, data: changesMod.emptyJournal() }), writeDocument: async () => {} },
     "./changes": changesMod,
     "./utils": utils,
-    "@decky/api": { toaster: { toast() {} } },
+    "@decky/api": { toaster: { toast(msg) { toasts.push(msg); } } },
   });
 
   const now = Date.now();
+  const DAY_MS = 86400_000;
   const games = [
-    { appId: 10, name: "Hades", priceCents: 999, discountPct: 60, releaseDateEpoch: 1600000000, isReleased: true },
-    { appId: 20, name: "Celeste", priceCents: 499, discountPct: 75, releaseDateEpoch: 1516838400, isReleased: true },
-    { appId: 30, name: "Older Deal", priceCents: 1499, discountPct: 50, releaseDateEpoch: 1500000000, isReleased: true },
+    { appId: 10, name: "Hades", country: "US", priceCents: 999, discountPct: 60, releaseDate: 1600000000, isComingSoon: false },
+    { appId: 20, name: "Celeste", country: "US", priceCents: 499, discountPct: 75, releaseDate: 1516838400, isComingSoon: false },
+    { appId: 30, name: "Last 7d Deal", country: "US", priceCents: 1499, discountPct: 50, releaseDate: 1500000000, isComingSoon: false },
+    { appId: 40, name: "Last 30d Deal", country: "US", priceCents: 1999, discountPct: 50, releaseDate: 1500000000, isComingSoon: false },
+    { appId: 50, name: "Ended Sale", country: "US", priceCents: 2999, discountPct: 0, releaseDate: 1500000000, isComingSoon: false },
   ];
-  const journal = {
-    log: {
-      seen: now - 3600_000,
-      notify: "deals",
-      previous: {},
-      events: [
-        { appId: 10, name: "Hades", kind: "Price drops", at: now - 1000, description: "New all-time low", historicalLow: true, notable: true },
-        { appId: 10, name: "Hades", kind: "Price drops", at: now - 2000, description: "Older duplicate event", historicalLow: false },
-        { appId: 999, name: "Removed Game", kind: "Price drops", at: now - 1500, description: "No longer wishlisted", historicalLow: false },
-        { appId: 20, name: "Celeste", kind: "Price drops", at: now - 3000, description: "Standard sale", historicalLow: false },
-        { appId: 30, name: "Older Deal", kind: "Releases", at: now - 500, description: "Non-price event ignored" },
-        { appId: 30, name: "Older Deal", kind: "Price drops", at: now - 3 * 86400_000, description: "3 days ago", historicalLow: false },
-      ],
-    },
-    error: false,
-    update: () => {},
-    unseen: 2,
+  let logState = {
+    seen: now - 3600_000,
+    previous: {},
+    events: [
+      { appId: 10, name: "Hades", kind: "Price drops", at: now - 1000, description: "$19.99 → $9.99 · Steam", priceCents: 999, currency: "USD", historicalLow: true, notable: true },
+      { appId: 10, name: "Hades", kind: "Price drops", at: now - 2000, description: "Older duplicate event", priceCents: 1199, currency: "USD" },
+      { appId: 999, name: "Removed Game", kind: "Price drops", at: now - 1500, description: "No longer wishlisted", priceCents: 999, currency: "USD", historicalLow: true, notable: true },
+      { appId: 50, name: "Ended Sale", kind: "Price drops", at: now - 1800, description: "$29.99 → $14.99 · Steam", priceCents: 1499, currency: "USD", historicalLow: true, notable: true },
+      { appId: 20, name: "Celeste", kind: "Price drops", at: now - 3000, description: "$19.99 → $4.99 · Steam", priceCents: 499, currency: "USD" },
+      { appId: 30, name: "Last 7d Deal", kind: "Releases", at: now - 500, description: "Non-price event ignored" },
+      { appId: 30, name: "Last 7d Deal", kind: "Price drops", at: now - 3 * DAY_MS, description: "3 days ago", priceCents: 1499, currency: "USD", nearLow: true, notable: true },
+      { appId: 40, name: "Last 30d Deal", kind: "Price drops", at: now - 15 * DAY_MS, description: "15 days ago", priceCents: 1999, currency: "USD", nearLow: true, notable: true },
+    ],
   };
 
+  let seenUpdates = 0;
+  let rerender;
   const gamesRef = { current: [] };
   const opened = [];
   const root = createRoot({ nodeType: 1, tagName: "DIV", addEventListener() {}, ownerDocument: { addEventListener() {} } });
   t.after(() => act(async () => root.unmount()));
 
   let captured;
-  function Capture() {
+  function Capture({ filterMode = "any" }) {
+    const [, bump] = React.useState(0);
+    rerender = () => bump(n => n + 1);
+    const journal = {
+      log: logState,
+      error: false,
+      update: (fn) => {
+        seenUpdates += 1;
+        logState = fn(logState);
+        bump(n => n + 1);
+      },
+      unseen: 0,
+    };
     captured = ChangeLog({
       journal,
       games,
+      filterMode,
       country: "GB",
       hltbDisplay: "main",
       cardsPerRow: 2,
@@ -3134,35 +3161,100 @@ test("New Deals renders deduplicated wishlisted deals as GameCards in grid rows 
     });
     return null;
   }
-  await act(async () => root.render(React.createElement(Capture)));
+  await act(async () => root.render(React.createElement(Capture, { filterMode: "any" })));
 
   const allNodes = (e) => React.isValidElement(e) ? [e, ...React.Children.toArray(e.props.children).flatMap(allNodes)] : [];
   const text = (e) => React.isValidElement(e) ? React.Children.toArray(e.props.children).map(text).join("") : String(e ?? "");
   const cardProps = () => allNodes(captured).filter((n) => n.type === FakeGameCard).map((n) => n.props);
-  const clickChip = async (label) => {
-    const item = allNodes(captured).find((n) => n.props.onClick && text(n).includes(label));
-    assert.ok(item, "Missing chip " + label + " in " + text(captured));
-    await act(async () => { item.props.onClick(); });
-  };
+  const tabLabels = () => allNodes(captured).filter((n) => typeof n.props?.className === "string" && n.props.className.includes("dwb-deals-tab") && !n.props.className.includes("dwb-deals-tabs") && !n.props.className.includes("dwb-deals-tab-list")).map((n) => text(n));
+  const shellNode = () => allNodes(captured).find((n) => n.props?.className === "dwb-new-deals-shell");
 
-  // Deduplicates Hades, skips removed appId 999, omits 3-day-old deal from "New"
+  // Opening Unseen automatically marks everything as seen once while keeping unseen deals visible for this visit
+  assert.equal(seenUpdates, 1);
+  assert.equal(logState.seen, now - 1000);
+  // Deduplicates Hades, skips removed appId 999 and ended sale appId 50, omits 3-day/15-day deals from Unseen
   assert.deepEqual(cardProps().map((c) => c.game.appId), [10, 20]);
   assert.deepEqual(gamesRef.current.map((g) => g.appId), [10, 20]);
   assert.equal(cardProps()[0].country, "GB");
   assert.ok(allNodes(captured).some((n) => n.props?.style?.gridTemplateColumns === "repeat(2, minmax(0, 1fr))"));
+  assert.deepEqual(tabLabels(), ["Unseen (2)", "Last 24 hours (2)", "Last 7 days (3)", "Last 30 days (4)"]);
+  // Notify, Good deals, and Mark all as seen chips are gone from New Deals
+  assert.equal(text(captured).includes("Notify on open"), false);
+  assert.equal(text(captured).includes("Mark all as seen"), false);
+  assert.equal(text(captured).includes("Good deals"), false);
 
   // Clicking a card invokes open(game)
   cardProps()[0].onOpenDetails(cardProps()[0].game);
   assert.deepEqual(opened, [10]);
 
-  // Filtering to Good deals narrows to notable historical-low Hades
-  await clickChip("Good deals · 1");
-  assert.deepEqual(cardProps().map((c) => c.game.appId), [10]);
-  assert.deepEqual(gamesRef.current.map((g) => g.appId), [10]);
+  // Pressing RB cycles Unseen -> Last 24 hours -> Last 7 days -> Last 30 days and stops propagation
+  let stopped = 0;
+  const pressBumper = async (button) => {
+    await act(async () => {
+      shellNode().props.onButtonDown({
+        detail: { button, is_repeat: false },
+        stopPropagation() { stopped += 1; },
+        preventDefault() {},
+      });
+    });
+  };
+  await pressBumper(6); // -> Last 24 hours
+  assert.equal(stopped, 1);
+  assert.deepEqual(cardProps().map((c) => c.game.appId), [10, 20]);
 
-  // Switching to 7 days resets Good deals filter and includes Older Deal
-  await clickChip("7 days");
+  await pressBumper(6); // -> Last 7 days
   assert.deepEqual(cardProps().map((c) => c.game.appId), [10, 20, 30]);
+
+  await pressBumper(6); // -> Last 30 days
+  assert.deepEqual(cardProps().map((c) => c.game.appId), [10, 20, 30, 40]);
+
+  // Wrapping back to Unseen via RB now shows 0 unseen deals because opening Unseen already marked everything seen
+  await pressBumper(6); // -> Unseen
+  assert.deepEqual(cardProps().map((c) => c.game.appId), []);
+
+  // Pressing LB wraps from Unseen -> Last 30 days, and changing filterMode to all_time_low narrows to Hades only
+  await pressBumper(5); // -> Last 30 days
+  await act(async () => root.render(React.createElement(Capture, { filterMode: "all_time_low" })));
+  assert.deepEqual(cardProps().map((c) => c.game.appId), [10]);
+  await act(async () => root.render(React.createElement(Capture, { filterMode: "near_low" })));
+  assert.deepEqual(cardProps().map((c) => c.game.appId), [10, 30, 40]);
+
+  // Verify useJournal counts unseen with filterMode independently of notifyMode
+  let journalHook;
+  const docs = {
+    data: {
+      seen: now - 3600_000,
+      region: "US",
+      prices: "scope",
+      previous: { 20: { amount: 1999, currency: "USD" } },
+      events: [
+        { appId: 20, name: "Celeste", kind: "Price drops", at: now - 1000, description: "$19.99 → $9.99 · Steam", priceCents: 999, currency: "USD" },
+      ],
+    },
+  };
+  const { useJournal: useIsolatedJournal } = load("ChangeLog.tsx", {
+    react: React,
+    "./GameCard": { GameCard: FakeGameCard },
+    "./gamepadFocus": { focusGamepadElement() {} },
+    "./types": typesMod,
+    "./userData": { readDocument: async () => ({ revision: 1, data: docs.data }), writeDocument: async (_a, _k, _r, next) => { docs.data = next; } },
+    "./changes": changesMod,
+    "./utils": utils,
+    "@decky/api": { toaster: { toast(msg) { toasts.push(msg); } } },
+  });
+  function HookHarness({ filterMode, notifyMode }) {
+    journalHook = useIsolatedJournal("76561198000000001", true, [
+      { appId: 20, name: "Celeste", country: "US", priceCents: 999, discountPct: 50 },
+    ], "US", "scope", true, filterMode, notifyMode, Math.floor(now / 1000));
+    return null;
+  }
+  const hookRoot = createRoot({ nodeType: 1, tagName: "DIV", addEventListener() {}, ownerDocument: { addEventListener() {} } });
+  t.after(() => act(async () => hookRoot.unmount()));
+  await act(async () => hookRoot.render(React.createElement(HookHarness, { filterMode: "any", notifyMode: "all_time_low" })));
+  await act(async () => new Promise(r => setTimeout(r, 20)));
+  // Regular price drop appears in New Deals unseen count ("any"), while all_time_low notify does NOT toast
+  assert.equal(journalHook.unseen, 1);
+  assert.equal(toasts.length, 0);
 });
 
 test("Game Details highlights Steam green when discounted and tied or solo lowest price", async (t) => {

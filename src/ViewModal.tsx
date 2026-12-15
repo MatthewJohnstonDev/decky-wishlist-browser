@@ -11,6 +11,7 @@ import {
   NavEntryPositionPreferences,
 } from "@decky/ui";
 import {
+  FaBell,
   FaCheck,
   FaClock,
   FaCog,
@@ -26,6 +27,8 @@ import {
   type CardView,
   type HltbDisplayMode,
   type ItadDrmFilter,
+  type NewDealsFilterMode,
+  type NewDealsNotifyMode,
   type SortMode,
   type WishlistSettings,
 } from "./types";
@@ -64,6 +67,19 @@ const ITAD_DRM_OPTIONS: { data: ItadDrmFilter; label: string }[] = [
   { data: "all", label: "All Platforms" },
   { data: "steam", label: "Steam Keys" },
   { data: "steam_gog", label: "Steam & GOG" },
+];
+
+const NEW_DEALS_FILTER_OPTIONS: { data: NewDealsFilterMode; label: string }[] = [
+  { data: "any", label: "Any price drop" },
+  { data: "near_low", label: "Near low" },
+  { data: "all_time_low", label: "All-time low" },
+];
+
+const NEW_DEALS_NOTIFY_OPTIONS: { data: NewDealsNotifyMode; label: string }[] = [
+  { data: "off", label: "Off" },
+  { data: "any", label: "Any price drop" },
+  { data: "near_low", label: "Near low" },
+  { data: "all_time_low", label: "All-time low" },
 ];
 
 const COUNTRY_OPTIONS = [
@@ -808,6 +824,78 @@ export function ViewModal({ initial, settings, onSave, closeModal }: Props) {
                     />
                   </div>
                 </Focusable>
+              </section>
+
+              <section className="dwb-settings-card">
+                <div className="dwb-settings-card-head">
+                  <span className="dwb-settings-kicker">
+                    <FaBell size={10} aria-hidden="true" /> New Deals
+                  </span>
+                </div>
+
+                <div className="dwb-settings-row is-stacked">
+                  <div className="dwb-settings-label-col">
+                    <span className="dwb-settings-label">Show in New Deals</span>
+                    <span className="dwb-settings-desc">
+                      Choose which wishlist price drops appear in the New Deals tab.
+                    </span>
+                  </div>
+                  <Focusable
+                    flow-children="row"
+                    className="dwb-settings-seg-group"
+                    role="group"
+                    aria-label="Show in New Deals"
+                  >
+                    {NEW_DEALS_FILTER_OPTIONS.map((opt) => {
+                      const active = (draft.newDealsFilter ?? "near_low") === opt.data;
+                      return (
+                        <Focusable
+                          key={opt.data}
+                          className={`dwb-settings-pill${active ? " is-active" : ""}`}
+                          focusClassName="dwb-focused"
+                          aria-pressed={active}
+                          onActivate={() => !saving && setChanges((prev) => ({ ...prev, newDealsFilter: opt.data }))}
+                          onClick={() => !saving && setChanges((prev) => ({ ...prev, newDealsFilter: opt.data }))}
+                        >
+                          <span>{opt.label}</span>
+                        </Focusable>
+                      );
+                    })}
+                  </Focusable>
+                </div>
+
+                <div className="dwb-settings-divider" />
+
+                <div className="dwb-settings-row is-stacked">
+                  <div className="dwb-settings-label-col">
+                    <span className="dwb-settings-label">Notify on open</span>
+                    <span className="dwb-settings-desc">
+                      Toast alert for unseen deals on open, configured independently from the New Deals tab.
+                    </span>
+                  </div>
+                  <Focusable
+                    flow-children="row"
+                    className="dwb-settings-seg-group"
+                    role="group"
+                    aria-label="Notify on open"
+                  >
+                    {NEW_DEALS_NOTIFY_OPTIONS.map((opt) => {
+                      const active = (draft.newDealsNotify ?? "off") === opt.data;
+                      return (
+                        <Focusable
+                          key={opt.data}
+                          className={`dwb-settings-pill${active ? " is-active" : ""}`}
+                          focusClassName="dwb-focused"
+                          aria-pressed={active}
+                          onActivate={() => !saving && setChanges((prev) => ({ ...prev, newDealsNotify: opt.data }))}
+                          onClick={() => !saving && setChanges((prev) => ({ ...prev, newDealsNotify: opt.data }))}
+                        >
+                          <span>{opt.label}</span>
+                        </Focusable>
+                      );
+                    })}
+                  </Focusable>
+                </div>
               </section>
 
               <section className="dwb-settings-card">
