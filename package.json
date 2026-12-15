@@ -13,7 +13,7 @@
     "build": "rollup -c",
     "watch": "rollup -c -w",
     "typecheck": "tsc --noEmit",
-    "test:frontend": "node --test tests/frontend.test.mjs tests/metadata.test.mjs",
+    "test:frontend": "node --test \"tests/*.test.mjs\"",
     "package": "node scripts/package.mjs",
     "package:test": "npm run build && node scripts/package.mjs --test"
   },

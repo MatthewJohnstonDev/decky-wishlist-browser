@@ -21,6 +21,8 @@ const REQUIRED_FILES = [
   "main.py",
   "dist/index.js",
   "README.md",
+  "docs/browser.md",
+  "docs/setup.md",
   "LICENSE",
 ];
 const REQUIRED_DIRS = ["py_modules"];

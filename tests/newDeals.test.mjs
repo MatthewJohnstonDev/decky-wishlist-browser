@@ -1,0 +1,329 @@
+import * as types from "../src/types.ts";
+import assert from "node:assert/strict";
+import test from "node:test";
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+import * as ui from "../src/uiStateCache.ts";
+import * as utils from "../src/utils.ts";
+import { defaults, load } from "./harness.mjs";
+
+test("boundary clock catches up after Details and wake, then reschedules for Discover", async (t) => {
+  let clock = new Date(2026, 11, 13, 10).getTime();
+  t.mock.method(Date, "now", () => clock);
+  let wake;
+  const original = globalThis.SteamClient;
+  globalThis.SteamClient = { System: { RegisterForOnResumeFromSuspend(fn) {
+    wake = fn;
+    return { unregister() { wake = undefined; } };
+  } } };
+  t.after(() => { globalThis.SteamClient = original; });
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const scheduled = [];
+  let nextId = 1;
+  globalThis.setTimeout = (fn, ms) => {
+    const id = nextId++;
+    scheduled.push({ id, ms, cleared: false });
+    return id;
+  };
+  globalThis.clearTimeout = (id) => {
+    const entry = scheduled.find((e) => e.id === id);
+    if (entry) entry.cleared = true;
+  };
+  t.after(() => {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  });
+
+  Object.assign(ui.uiStateCache, structuredClone(defaults));
+  const { useWishlistData } = load("useWishlistData.ts", {
+    react: React,
+    "@decky/api": { call: async () => ({ status: "ok", items: [], country: "US" }) },
+    "./steamClient": {
+      clearSteamClientCaches: () => {},
+      detectCountryCode: async () => "US",
+      detectCurrentSteamId: () => "",
+      fetchSteamFamilyLibrary: async () => ({ inFamily: false, familyGroupId: "", familyName: "", copiesByAppId: {} }),
+      readClientFamilyLibrary: () => ({ inFamily: false, familyGroupId: "", familyName: "", copiesByAppId: {} }),
+      readClientWishlistAppIds: () => [],
+    },
+    "./uiStateCache": ui,
+    "./utils": utils,
+  });
+
+  const root = createRoot({ nodeType: 1, tagName: "DIV", addEventListener() {}, ownerDocument: { addEventListener() {} } });
+  t.after(async () => { await act(async () => root.unmount()); });
+  let pageTime;
+  const Probe = ({ paused }) => { pageTime = useWishlistData(paused).nowEpochSec; return null; };
+  const render = paused => act(async () => root.render(React.createElement(Probe, { paused })));
+  await render(false);
+  await render(true);
+  assert.equal(wake, undefined);
+  clock += 7200000;
+  await render(false);
+  assert.equal(pageTime, clock / 1000);
+  clock += 7200000;
+  await act(async () => wake());
+  assert.equal(pageTime, clock / 1000);
+
+  const activeBefore = scheduled.filter((e) => !e.cleared);
+  assert.ok(activeBefore.length >= 1);
+  assert.ok(activeBefore.at(-1).ms > 10 * 60 * 1000);
+
+  // Discover loads a deal expiring in 2 minutes -> timer reschedules immediately
+  const soon = Math.floor(Date.now() / 1000) + 120;
+  ui.uiStateCache.hotDealsItems = [{
+    appId: 777, name: "Flash Deal", discountPct: 50, discountEndDate: soon,
+  }];
+  ui.notifyHotDealsItemsChanged();
+
+  const activeAfter = scheduled.filter((e) => !e.cleared);
+  assert.equal(activeAfter.length, 1);
+  assert.ok(activeAfter[0].ms <= 125_000 && activeAfter[0].ms >= 100_000);
+
+  // A newly discovered expiry may already be behind wall time without a pause.
+  clock += 60000;
+  ui.uiStateCache.hotDealsItems = [{ discountPct: 50, discountEndDate: pageTime + 30 }];
+  await act(async () => ui.notifyHotDealsItemsChanged());
+  assert.equal(pageTime, clock / 1000);
+  assert.ok(scheduled.filter(e => !e.cleared).at(-1).ms > 1000);
+});
+
+test("boundary clock schedules 30-, 90-, and 365-day release-date filter thresholds", async (t) => {
+  let clock = new Date(2026, 11, 13, 10, 0, 0).getTime();
+  t.mock.method(Date, "now", () => clock);
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const scheduled = [];
+  let nextId = 1;
+  globalThis.setTimeout = (fn, ms) => {
+    const id = nextId++;
+    scheduled.push({ id, ms, cleared: false });
+    return id;
+  };
+  globalThis.clearTimeout = (id) => {
+    const entry = scheduled.find((e) => e.id === id);
+    if (entry) entry.cleared = true;
+  };
+  t.after(() => {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  });
+
+  const nowSec = clock / 1000;
+  const DAY = 86400;
+  const leavingRecentGame = { appId: 1, name: "Leaving Recent", discountPct: 0, releaseDate: nowSec - (30 * DAY - 61) };
+
+  Object.assign(ui.uiStateCache, structuredClone(defaults));
+  const { computeNextClockBoundary, useWishlistData } = load("useWishlistData.ts", {
+    react: React,
+    "@decky/api": {
+      call: async (method) =>
+        method === "get_settings"
+          ? types.DEFAULT_SETTINGS
+          : { status: "ok", items: [leavingRecentGame], country: "US" },
+    },
+    "./steamClient": {
+      clearSteamClientCaches: () => {},
+      detectCountryCode: async () => "US",
+      detectCurrentSteamId: () => "",
+      fetchSteamFamilyLibrary: async () => ({ inFamily: false, familyGroupId: "", familyName: "", copiesByAppId: {} }),
+      readClientFamilyLibrary: () => ({ inFamily: false, familyGroupId: "", familyName: "", copiesByAppId: {} }),
+      readClientWishlistAppIds: () => [],
+    },
+    "./uiStateCache": ui,
+    "./utils": utils,
+  });
+
+  // Direct checks for 30-, 90-, and 365-day release-age boundaries
+  assert.equal(computeNextClockBoundary([leavingRecentGame], [], nowSec), nowSec + 61);
+  assert.equal(computeNextClockBoundary([{ appId: 2, releaseDate: nowSec - (90 * DAY - 120) }], [], nowSec), nowSec + 120);
+  assert.equal(computeNextClockBoundary([{ appId: 3, releaseDate: nowSec - (365 * DAY - 180) }], [], nowSec), nowSec + 180);
+
+  // Hook schedules ~61.25s instead of waiting an hour for a game leaving the 30-day Recent window
+  const root = createRoot({ nodeType: 1, tagName: "DIV", addEventListener() {}, ownerDocument: { addEventListener() {} } });
+  t.after(async () => { await act(async () => root.unmount()); });
+  const Probe = () => { useWishlistData(false); return null; };
+  await act(async () => root.render(React.createElement(Probe)));
+
+  const active = scheduled.filter((e) => !e.cleared);
+  assert.equal(active.length, 1);
+  assert.ok(active[0].ms >= 61_000 && active[0].ms <= 62_000, `expected ~61.25s delay, got ${active[0].ms}ms`);
+});
+
+test("New Deals uses Unseen/24h/7d/30d LB/RB tabs, auto-marks seen on Unseen, filters by setting, and hides ended deals", async (t) => {
+  const changesMod = load("changes.ts", { "./utils.ts": utils });
+  const typesMod = load("types.ts", {});
+  function FakeGameCard(props) {
+    return React.createElement(
+      "div",
+      { "data-testid": `card-${props.game.appId}`, onClick: () => props.onOpenDetails(props.game) },
+      props.game.name
+    );
+  }
+
+  const toasts = [];
+  const { ChangeLog, useJournal } = load("ChangeLog.tsx", {
+    react: React,
+    "./GameCard": { GameCard: FakeGameCard },
+    "./gamepadFocus": { focusGamepadElement() {} },
+    "./types": typesMod,
+    "./userData": { readDocument: async () => ({ revision: 1, data: changesMod.emptyJournal() }), writeDocument: async () => {} },
+    "./changes": changesMod,
+    "./utils": utils,
+    "@decky/api": { toaster: { toast(msg) { toasts.push(msg); } } },
+  });
+
+  const now = Date.now();
+  const DAY_MS = 86400_000;
+  const games = [
+    { appId: 10, name: "Hades", country: "US", priceCents: 999, discountPct: 60, releaseDate: 1600000000, isComingSoon: false },
+    { appId: 20, name: "Celeste", country: "US", priceCents: 499, discountPct: 75, releaseDate: 1516838400, isComingSoon: false },
+    { appId: 30, name: "Last 7d Deal", country: "US", priceCents: 1499, discountPct: 50, releaseDate: 1500000000, isComingSoon: false },
+    { appId: 40, name: "Last 30d Deal", country: "US", priceCents: 1999, discountPct: 50, releaseDate: 1500000000, isComingSoon: false },
+    { appId: 50, name: "Ended Sale", country: "US", priceCents: 2999, discountPct: 0, releaseDate: 1500000000, isComingSoon: false },
+  ];
+  let logState = {
+    seen: now - 3600_000,
+    previous: {},
+    events: [
+      { appId: 10, name: "Hades", kind: "Price drops", at: now - 1000, description: "$19.99 → $9.99 · Steam", priceCents: 999, currency: "USD", historicalLow: true, notable: true },
+      { appId: 10, name: "Hades", kind: "Price drops", at: now - 2000, description: "Older duplicate event", priceCents: 1199, currency: "USD" },
+      { appId: 999, name: "Removed Game", kind: "Price drops", at: now - 1500, description: "No longer wishlisted", priceCents: 999, currency: "USD", historicalLow: true, notable: true },
+      { appId: 50, name: "Ended Sale", kind: "Price drops", at: now - 1800, description: "$29.99 → $14.99 · Steam", priceCents: 1499, currency: "USD", historicalLow: true, notable: true },
+      { appId: 20, name: "Celeste", kind: "Price drops", at: now - 3000, description: "$19.99 → $4.99 · Steam", priceCents: 499, currency: "USD" },
+      { appId: 30, name: "Last 7d Deal", kind: "Releases", at: now - 500, description: "Non-price event ignored" },
+      { appId: 30, name: "Last 7d Deal", kind: "Price drops", at: now - 3 * DAY_MS, description: "3 days ago", priceCents: 1499, currency: "USD", nearLow: true, notable: true },
+      { appId: 40, name: "Last 30d Deal", kind: "Price drops", at: now - 15 * DAY_MS, description: "15 days ago", priceCents: 1999, currency: "USD", nearLow: true, notable: true },
+    ],
+  };
+
+  let seenUpdates = 0;
+  let rerender;
+  const gamesRef = { current: [] };
+  const opened = [];
+  const root = createRoot({ nodeType: 1, tagName: "DIV", addEventListener() {}, ownerDocument: { addEventListener() {} } });
+  t.after(() => act(async () => root.unmount()));
+
+  let captured;
+  function Capture({ filterMode = "any" }) {
+    const [, bump] = React.useState(0);
+    rerender = () => bump(n => n + 1);
+    const journal = {
+      log: logState,
+      error: false,
+      update: (fn) => {
+        seenUpdates += 1;
+        logState = fn(logState);
+        bump(n => n + 1);
+      },
+      unseen: 0,
+    };
+    captured = ChangeLog({
+      journal,
+      games,
+      filterMode,
+      country: "GB",
+      hltbDisplay: "main",
+      cardsPerRow: 2,
+      nowEpochSec: Math.floor(now / 1000),
+      open: (g) => opened.push(g.appId),
+      gamesRef,
+    });
+    return null;
+  }
+  await act(async () => root.render(React.createElement(Capture, { filterMode: "any" })));
+
+  const allNodes = (e) => React.isValidElement(e) ? [e, ...React.Children.toArray(e.props.children).flatMap(allNodes)] : [];
+  const text = (e) => React.isValidElement(e) ? React.Children.toArray(e.props.children).map(text).join("") : String(e ?? "");
+  const cardProps = () => allNodes(captured).filter((n) => n.type === FakeGameCard).map((n) => n.props);
+  const tabLabels = () => allNodes(captured).filter((n) => typeof n.props?.className === "string" && n.props.className.includes("dwb-deals-tab") && !n.props.className.includes("dwb-deals-tabs") && !n.props.className.includes("dwb-deals-tab-list")).map((n) => text(n));
+  const shellNode = () => allNodes(captured).find((n) => n.props?.className === "dwb-new-deals-shell");
+
+  // Opening Unseen automatically marks everything as seen once while keeping unseen deals visible for this visit
+  assert.equal(seenUpdates, 1);
+  assert.equal(logState.seen, now - 1000);
+  // Deduplicates Hades, skips removed appId 999 and ended sale appId 50, omits 3-day/15-day deals from Unseen
+  assert.deepEqual(cardProps().map((c) => c.game.appId), [10, 20]);
+  assert.deepEqual(gamesRef.current.map((g) => g.appId), [10, 20]);
+  assert.equal(cardProps()[0].country, "GB");
+  assert.ok(allNodes(captured).some((n) => n.props?.style?.gridTemplateColumns === "repeat(2, minmax(0, 1fr))"));
+  assert.deepEqual(tabLabels(), ["Unseen (2)", "Last 24 hours (2)", "Last 7 days (3)", "Last 30 days (4)"]);
+  // Notify, Good deals, and Mark all as seen chips are gone from New Deals
+  assert.equal(text(captured).includes("Notify on open"), false);
+  assert.equal(text(captured).includes("Mark all as seen"), false);
+  assert.equal(text(captured).includes("Good deals"), false);
+
+  // Clicking a card invokes open(game)
+  cardProps()[0].onOpenDetails(cardProps()[0].game);
+  assert.deepEqual(opened, [10]);
+
+  // Pressing RB cycles Unseen -> Last 24 hours -> Last 7 days -> Last 30 days and stops propagation
+  let stopped = 0;
+  const pressBumper = async (button) => {
+    await act(async () => {
+      shellNode().props.onButtonDown({
+        detail: { button, is_repeat: false },
+        stopPropagation() { stopped += 1; },
+        preventDefault() {},
+      });
+    });
+  };
+  await pressBumper(6); // -> Last 24 hours
+  assert.equal(stopped, 1);
+  assert.deepEqual(cardProps().map((c) => c.game.appId), [10, 20]);
+
+  await pressBumper(6); // -> Last 7 days
+  assert.deepEqual(cardProps().map((c) => c.game.appId), [10, 20, 30]);
+
+  await pressBumper(6); // -> Last 30 days
+  assert.deepEqual(cardProps().map((c) => c.game.appId), [10, 20, 30, 40]);
+
+  // Wrapping back to Unseen via RB now shows 0 unseen deals because opening Unseen already marked everything seen
+  await pressBumper(6); // -> Unseen
+  assert.deepEqual(cardProps().map((c) => c.game.appId), []);
+
+  // Pressing LB wraps from Unseen -> Last 30 days, and changing filterMode to all_time_low narrows to Hades only
+  await pressBumper(5); // -> Last 30 days
+  await act(async () => root.render(React.createElement(Capture, { filterMode: "all_time_low" })));
+  assert.deepEqual(cardProps().map((c) => c.game.appId), [10]);
+  await act(async () => root.render(React.createElement(Capture, { filterMode: "near_low" })));
+  assert.deepEqual(cardProps().map((c) => c.game.appId), [10, 30, 40]);
+
+  // Verify useJournal counts unseen with filterMode independently of notifyMode
+  let journalHook;
+  const docs = {
+    data: {
+      seen: now - 3600_000,
+      region: "US",
+      prices: "scope",
+      previous: { 20: { amount: 1999, currency: "USD" } },
+      events: [
+        { appId: 20, name: "Celeste", kind: "Price drops", at: now - 1000, description: "$19.99 → $9.99 · Steam", priceCents: 999, currency: "USD" },
+      ],
+    },
+  };
+  const { useJournal: useIsolatedJournal } = load("ChangeLog.tsx", {
+    react: React,
+    "./GameCard": { GameCard: FakeGameCard },
+    "./gamepadFocus": { focusGamepadElement() {} },
+    "./types": typesMod,
+    "./userData": { readDocument: async () => ({ revision: 1, data: docs.data }), writeDocument: async (_a, _k, _r, next) => { docs.data = next; } },
+    "./changes": changesMod,
+    "./utils": utils,
+    "@decky/api": { toaster: { toast(msg) { toasts.push(msg); } } },
+  });
+  function HookHarness({ filterMode, notifyMode }) {
+    journalHook = useIsolatedJournal("76561198000000001", true, [
+      { appId: 20, name: "Celeste", country: "US", priceCents: 999, discountPct: 50 },
+    ], "US", "scope", true, filterMode, notifyMode, Math.floor(now / 1000));
+    return null;
+  }
+  const hookRoot = createRoot({ nodeType: 1, tagName: "DIV", addEventListener() {}, ownerDocument: { addEventListener() {} } });
+  t.after(() => act(async () => hookRoot.unmount()));
+  await act(async () => hookRoot.render(React.createElement(HookHarness, { filterMode: "any", notifyMode: "all_time_low" })));
+  await act(async () => new Promise(r => setTimeout(r, 20)));
+  // Regular price drop appears in New Deals unseen count ("any"), while all_time_low notify does NOT toast
+  assert.equal(journalHook.unseen, 1);
+  assert.equal(toasts.length, 0);
+});
