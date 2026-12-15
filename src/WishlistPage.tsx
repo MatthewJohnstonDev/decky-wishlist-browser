@@ -193,6 +193,8 @@ const PAGE_CSS = `
     align-items: center;
     flex-wrap: wrap;
     gap: 8px;
+    padding-inline: 9px;
+    box-sizing: border-box;
   }
   .dwb-tab-group {
     display: flex;
@@ -202,8 +204,13 @@ const PAGE_CSS = `
     min-width: 0;
   }
   .dwb-bumper {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     flex: none;
-    padding: 2px 7px;
+    min-width: 2.35em;
+    box-sizing: border-box;
+    padding: 2px 6px;
     border: 1.5px solid currentColor;
     border-radius: 10px 4px 4px 4px;
     color: #c6d4df;

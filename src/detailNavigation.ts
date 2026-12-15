@@ -75,17 +75,55 @@ export function verticalTarget(root: HTMLElement, source: EventTarget | null, st
   return adjacent.reduce((a, b) => Math.abs(center(b) - x) < Math.abs(center(a) - x) ? b : a);
 }
 
-export function revealControl(root: HTMLElement, target: HTMLElement, activateTab = false) {
+export function isInDetailTabs(root: HTMLElement, source: EventTarget | null): boolean {
+  const current = currentControl(root, source);
+  return !!current?.closest?.(".dwb-detail-tabs, .dwb-price-panel");
+}
+
+export function scrollLongControl(root: HTMLElement, source: EventTarget | null, step: -1 | 1): boolean {
+  const current = currentControl(root, source);
+  if (!current || !current.matches?.(".dwb-review-card")) return false;
+  const content = root.querySelector?.<HTMLElement>(".dwb-details-content");
+  if (!content || typeof content.getBoundingClientRect !== "function" || typeof current.getBoundingClientRect !== "function") {
+    return false;
+  }
+  const maxScroll = (content.scrollHeight ?? 0) - (content.clientHeight ?? 0);
+  if (maxScroll <= 1) return false;
+  const box = content.getBoundingClientRect();
+  const rect = current.getBoundingClientRect();
+  const stride = Math.max(80, Math.round((content.clientHeight || box.height || 300) * 0.65));
+  if (step === 1 && rect.bottom > box.bottom + 8 && content.scrollTop < maxScroll - 1) {
+    const remaining = rect.bottom - box.bottom + 12;
+    content.scrollTop = Math.min(maxScroll, content.scrollTop + Math.min(remaining, stride));
+    return true;
+  }
+  if (step === -1 && rect.top < box.top - 8 && content.scrollTop > 1) {
+    const remaining = box.top - rect.top + 12;
+    content.scrollTop = Math.max(0, content.scrollTop - Math.min(remaining, stride));
+    return true;
+  }
+  return false;
+}
+
+export function revealControl(root: HTMLElement, target: HTMLElement, _activateTab = false) {
   const content = root.querySelector<HTMLElement>(".dwb-details-content");
   const tabs = target.closest(".dwb-detail-tabs");
   if (tabs) {
-    tabs.scrollIntoView({ block: activateTab ? "start" : "nearest", inline: "nearest" });
+    if (content && typeof content.getBoundingClientRect === "function" && typeof tabs.getBoundingClientRect === "function") {
+      const box = content.getBoundingClientRect();
+      const rect = tabs.getBoundingClientRect();
+      if (rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1) return;
+    }
+    tabs.scrollIntoView({ block: "nearest", inline: "nearest" });
   } else if (target.closest(".dwb-detail-nav, .dwb-detail-actions")) {
     root.scrollTop = 0;
     if (content) content.scrollTop = 0;
   } else {
     const overview = target.closest(".dwb-showcase");
     if (content && overview && overview.clientHeight <= content.clientHeight) content.scrollTop = 0;
-    target.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const tallCard = target.matches?.(".dwb-review-card") && content &&
+      typeof target.getBoundingClientRect === "function" && content.clientHeight > 0 &&
+      target.getBoundingClientRect().height > content.clientHeight;
+    target.scrollIntoView({ block: tallCard ? "start" : "nearest", inline: "nearest" });
   }
 }

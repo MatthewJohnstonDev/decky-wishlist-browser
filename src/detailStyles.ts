@@ -151,6 +151,9 @@ export const DETAIL_CSS = `
     .dwb-detail-page:not(.dwb-cinema) .dwb-showcase {
       grid-template-columns:minmax(0,min(68%, 100% - 19em, (100cqh - var(--controls) - 5.5em) * 16 / 9)) minmax(0,1fr);
     }
+    .dwb-detail-page:not(.dwb-cinema) .dwb-price-panel {
+      min-height:calc(100cqh - 3.8em);
+    }
   }
 }
 .dwb-gallery,.dwb-synopsis { min-width:0; }
@@ -201,11 +204,41 @@ export const DETAIL_CSS = `
 .dwb-synopsis > * { flex:none; }
 .dwb-synopsis > .dwb-description {
   flex:1 0 0; min-height:2.8em; overflow:hidden; font-size:.94em; line-height:1.4;
+  display:flex; flex-direction:column;
 }
 .dwb-synopsis.is-expanded > .dwb-description { flex:none; overflow:visible; }
-.dwb-copy-clip { overflow:hidden; }
+.dwb-copy-clip { overflow:hidden; flex:none; }
 .dwb-copy-clip span { display:block; overflow-wrap:anywhere; }
 .dwb-about { width:fit-content; color:rgb(var(--dwb-accent)); font-weight:600; cursor:pointer; }
+.dwb-review-spotlight {
+  flex:0 1 auto; min-height:0; overflow:hidden; margin-top:auto;
+  padding-top:.5em; border-top:1px solid rgba(255,255,255,.11); cursor:pointer;
+}
+.dwb-spotlight-slide {
+  display:flex; flex-direction:column; gap:.26em;
+  animation:dwb-spotlight-in .45s ease-out;
+}
+@keyframes dwb-spotlight-in { from { opacity:0; transform:translateY(3px); } to { opacity:1; transform:translateY(0); } }
+.dwb-spotlight-head {
+  display:flex; align-items:center; gap:.38em; font-size:.84em; color:#b8cde0;
+  min-width:0; white-space:nowrap;
+}
+.dwb-spotlight-head svg { flex:none; font-size:.95em; }
+.dwb-spotlight-verdict { display:inline-flex; align-items:center; gap:.3em; min-width:0; }
+.dwb-spotlight-verdict[data-positive=true] { color:#66c0f4; }
+.dwb-spotlight-verdict[data-positive=false] { color:#f08070; }
+.dwb-spotlight-outlet { color:#eef5fb; overflow:hidden; text-overflow:ellipsis; }
+.dwb-spotlight-mc { font-size:.88em; min-width:1.7em; padding:.06em .32em; line-height:1.25; }
+.dwb-spotlight-head small { color:#90a9bf; overflow:hidden; text-overflow:ellipsis; }
+.dwb-spotlight-dots { margin-left:auto; display:inline-flex; align-items:center; gap:.24em; flex:none; }
+.dwb-spotlight-dots i { display:block; width:.32em; height:.32em; border-radius:50%; background:rgba(255,255,255,.26); }
+.dwb-spotlight-dots i.is-active { background:rgb(var(--dwb-accent)); }
+.dwb-spotlight-quote {
+  margin:0; font-size:.88em; line-height:1.36; color:#cfe0ee; font-style:italic;
+  display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:var(--spotlight-lines, 2);
+  overflow:hidden; overflow-wrap:anywhere;
+}
+.dwb-price-panel { min-height:56vh; }
 .dwb-game-info {
   display:flex; gap:1em; align-items:start; margin-top:.5em; padding:.5em .75em;
   border-radius:.45em; background:#ffffff09; font-size:.9em; line-height:1.45;
@@ -223,7 +256,7 @@ export const DETAIL_CSS = `
 .dwb-features span { margin-right:.35em; }
 .dwb-features svg,.dwb-hltb svg { color:rgb(var(--dwb-accent)); vertical-align:-.08em; font-size:.86em; }
 @media (prefers-reduced-motion:reduce) {
-  .dwb-backdrop img:last-child { animation:none; }
+  .dwb-backdrop img:last-child, .dwb-spotlight-slide { animation:none; }
   .dwb-strip :is(.dwb-strip-tile,.dwb-strip-selection),.dwb-details .dwb-detail-nav button.dwb-hero { transition:none; }
 }
 .dwb-details .dwb-game-info button { flex:none; align-self:center; font-size:.92em !important; }
@@ -365,7 +398,8 @@ export const DETAIL_CSS = `
   box-shadow:inset 0 0 0 1px rgba(var(--dwb-accent),.55); }
 .dwb-review-list { display:flex; flex-direction:column; gap:.55em; }
 .dwb-review-card { background:#0c1926c4; border:1px solid #ffffff14; border-radius:.48em;
-  padding:.72em .9em; display:flex; flex-direction:column; gap:.45em; cursor:pointer; }
+  padding:.72em .9em; display:flex; flex-direction:column; gap:.45em; }
+.dwb-review-card[data-interactive=true] { cursor:pointer; }
 .dwb-review-head { display:flex; flex-wrap:wrap; align-items:center; gap:.4em .65em; line-height:1.25; }
 .dwb-review-verdict { display:inline-flex; align-items:center; gap:.38em; }
 .dwb-review-verdict[data-positive=true] { color:#66c0f4; }

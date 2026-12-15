@@ -67,6 +67,83 @@ export interface MetacriticReviewsResponse {
   message?: string | null;
 }
 
+export interface ReviewSpotlightQuote {
+  id: string;
+  source: "steam" | "metacritic";
+  text: string;
+  attribution: string;
+  recommended?: boolean;
+  score?: number | null;
+  scoreColor?: string;
+  meta?: string;
+}
+
+const SPOTLIGHT_MAX_CHARS = 190;
+
+function clipSpotlightText(raw: string): string {
+  const clean = raw.replace(/\s+/g, " ").trim();
+  if (clean.length <= SPOTLIGHT_MAX_CHARS) return clean;
+  const slice = clean.slice(0, SPOTLIGHT_MAX_CHARS);
+  const boundary = slice.lastIndexOf(" ");
+  const cut = boundary > SPOTLIGHT_MAX_CHARS * 0.6 ? slice.slice(0, boundary) : slice;
+  return cut.replace(/[,;:\-–—]+$/, "").trimEnd() + "…";
+}
+
+function isReadableSpotlightSteamReview(raw: string): boolean {
+  const clean = raw.replace(/\s+/g, " ").trim();
+  if (clean.length < 25) return false;
+  if (/(.)\1{5,}/.test(clean)) return false;
+  const words = clean.split(" ").filter((w) => /[A-Za-z0-9]/.test(w));
+  if (words.length < 5) return false;
+  const nonSpace = clean.replace(/\s/g, "");
+  const alphaNum = nonSpace.replace(/[^A-Za-z0-9.,!?'":;\-()]/g, "");
+  return alphaNum.length / Math.max(1, nonSpace.length) >= 0.72;
+}
+
+export function buildSpotlightQuotes(
+  steam: SteamReviewsResponse | null | undefined,
+  metacritic: MetacriticReviewsResponse | null | undefined,
+  maxPerSource = 3
+): ReviewSpotlightQuote[] {
+  const steamCandidates = (steam?.status === "ok" ? steam.reviews : []).filter((r) =>
+    isReadableSpotlightSteamReview(r.text)
+  );
+  // Prefer concise reviews first so quotes read cleanly without heavy truncation.
+  const orderedSteam = [
+    ...steamCandidates.filter((r) => r.text.replace(/\s+/g, " ").trim().length <= 260),
+    ...steamCandidates.filter((r) => r.text.replace(/\s+/g, " ").trim().length > 260),
+  ].slice(0, maxPerSource);
+
+  const steamQuotes: ReviewSpotlightQuote[] = orderedSteam.map((r) => ({
+    id: `steam:${r.id}`,
+    source: "steam",
+    text: clipSpotlightText(r.text),
+    attribution: r.recommended ? "Recommended" : "Not Recommended",
+    recommended: r.recommended,
+    meta: formatHours(r.playtimeHours),
+  }));
+
+  const mcQuotes: ReviewSpotlightQuote[] = (metacritic?.status === "ok" ? metacritic.reviews : [])
+    .filter((r) => !r.spoiler && r.quote && r.quote.trim().length >= 15)
+    .slice(0, maxPerSource)
+    .map((r) => ({
+      id: `mc:${r.id}`,
+      source: "metacritic",
+      text: clipSpotlightText(r.quote),
+      attribution: r.source,
+      score: r.score,
+      scoreColor: r.score != null ? getMetacriticColor(r.score) : undefined,
+    }));
+
+  const result: ReviewSpotlightQuote[] = [];
+  const count = Math.max(steamQuotes.length, mcQuotes.length);
+  for (let i = 0; i < count; i += 1) {
+    if (steamQuotes[i]) result.push(steamQuotes[i]);
+    if (mcQuotes[i]) result.push(mcQuotes[i]);
+  }
+  return result;
+}
+
 type SteamSort = "helpful" | "top" | "recent";
 type SteamSentiment = "all" | "positive" | "negative";
 type McKind = "critic" | "user";
@@ -309,7 +386,7 @@ export function SteamReviewsPanel({
           No matching English Steam reviews found{deckOnly ? " for Steam Deck" : ""}.
         </p>
       ) : (
-        <div className="dwb-review-list">
+        <Focusable flow-children="column" className="dwb-review-list">
           {allReviews.map((review) => {
             const expandable = isLongReview(review.text);
             const isOpen = expanded.has(review.id);
@@ -325,9 +402,13 @@ export function SteamReviewsPanel({
             return (
               <Focusable
                 key={review.id}
+                tabIndex={-1}
                 className="dwb-review-card"
                 focusClassName="dwb-highlight"
-                onActivate={expandable ? () => toggleExpand(review.id) : undefined}
+                data-interactive={expandable || undefined}
+                onActivate={() => {
+                  if (expandable) toggleExpand(review.id);
+                }}
                 onClick={expandable ? () => toggleExpand(review.id) : undefined}
                 onOKActionDescription={expandable ? (isOpen ? "Show less" : "Show full review") : undefined}
               >
@@ -365,7 +446,7 @@ export function SteamReviewsPanel({
               </Focusable>
             );
           })}
-        </div>
+        </Focusable>
       )}
 
       {loadMoreError && <p className="dwb-review-status">{loadMoreError}</p>}
@@ -507,7 +588,7 @@ export function MetacriticReviewsPanel({
           {kind === "critic" ? "critic" : "user"} reviews available for PC.
         </p>
       ) : (
-        <div className="dwb-review-list">
+        <Focusable flow-children="column" className="dwb-review-list">
           {visibleReviews.map((review) => {
             const hiddenSpoiler = review.spoiler && !revealedSpoilers.has(review.id);
             const expandable = !hiddenSpoiler && isLongReview(review.quote);
@@ -544,9 +625,13 @@ export function MetacriticReviewsPanel({
             return (
               <Focusable
                 key={review.id}
+                tabIndex={-1}
                 className="dwb-review-card"
                 focusClassName="dwb-highlight"
-                onActivate={hasAction ? handleActivate : undefined}
+                data-interactive={hasAction || undefined}
+                onActivate={() => {
+                  if (hasAction) handleActivate();
+                }}
                 onClick={hasAction ? handleActivate : undefined}
                 onOKActionDescription={okDesc}
               >
@@ -584,7 +669,7 @@ export function MetacriticReviewsPanel({
               </Focusable>
             );
           })}
-        </div>
+        </Focusable>
       )}
 
       <Focusable flow-children="row" className="dwb-review-controls">

@@ -136,10 +136,12 @@ function GameActionsHint() {
   return <span ref={label}>Game actions</span>;
 }
 
+export type ActionMenuItem = [label: string, run: () => void, group?: string];
+
 interface ActionMenuProps {
   reason?: string;
   title: string;
-  actions: [string, () => void][];
+  actions: ActionMenuItem[];
   closeModal?: () => void;
 }
 
@@ -147,16 +149,26 @@ export function ActionMenu({ title, actions, reason, closeModal }: ActionMenuPro
   return (
     <ModalRoot className="dwb-action-menu" closeModal={closeModal} onCancel={closeModal}>
       <style>{`.dwb-action-menu { width:min(360px,86vw) !important; min-width:0 !important; box-sizing:border-box; overflow-wrap:anywhere; }
-        .dwb-action-menu button { width:100% !important; min-width:0 !important; text-align:left; white-space:normal; }`}</style>
-      <DialogHeader>{title}</DialogHeader>
+        .dwb-action-menu .dwb-action-title,
+        .dwb-action-menu .DialogHeader { font-size:17px !important; line-height:1.25 !important; letter-spacing:normal !important; text-transform:none !important; margin-bottom:10px !important; }
+        .dwb-action-menu button { width:100% !important; min-width:0 !important; text-align:left; white-space:normal; }
+        .dwb-action-divider { height:1px; flex-shrink:0; background:rgba(255,255,255,0.14); margin:4px 2px; }`}</style>
+      <DialogHeader className="dwb-action-title">{title}</DialogHeader>
       <DialogBody>
         {reason && <div style={{ color: "#a5d9fa", fontSize: 14, marginBottom: 10, whiteSpace: "normal", overflowWrap: "anywhere" }}>{reason}</div>}
         <Focusable flow-children="column" style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: "54vh", overflowY: "auto" }}>
-          {actions.map(([label, run]) => (
-            <DialogButton key={label} style={{ flexShrink: 0 }} onClick={() => { closeModal?.(); run(); }}>
-              {label}
-            </DialogButton>
-          ))}
+          {actions.map(([label, run, group], index) => {
+            const prevGroup = index > 0 ? actions[index - 1][2] : undefined;
+            const showDivider = Boolean(index > 0 && group && prevGroup && group !== prevGroup);
+            return (
+              <React.Fragment key={label}>
+                {showDivider && <div className="dwb-action-divider" role="separator" />}
+                <DialogButton style={{ flexShrink: 0 }} onClick={() => { closeModal?.(); run(); }}>
+                  {label}
+                </DialogButton>
+              </React.Fragment>
+            );
+          })}
         </Focusable>
       </DialogBody>
     </ModalRoot>
@@ -204,23 +216,23 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
     }, [onOpenDetails, game]);
 
     const openActions = () => {
-      const actions: ActionMenuProps["actions"] = [];
-      if (onAdd) actions.push(["Add to Wishlist", () => onAdd(game)]);
-      actions.push(["Deals & Details", handleActivate], ["Open Steam Store", () => onOpenStore(game)]);
-      if (onAdd || !discover && onRemoveOrIgnore) actions.push(["ITAD Waitlist…", () => openWaitlistGame(game, onAdd)]);
+      const actions: ActionMenuItem[] = [];
+      actions.push(["Deals & Details", handleActivate, "open"], ["Open Steam Store", () => onOpenStore(game), "open"]);
+      if (onAdd) actions.push(["Add to Wishlist", () => onAdd(game), "wishlist"]);
+      if (onAdd || !discover && onRemoveOrIgnore) actions.push(["ITAD Waitlist…", () => openWaitlistGame(game, onAdd), "wishlist"]);
+      if (onCollections) actions.push(["Manage collections…", () => onCollections(game), "wishlist"]);
+      if (onRemoveOrIgnore) {
+        actions.push([discover || onAdd ? "Ignore…" : "Remove from Wishlist…", () => onRemoveOrIgnore(game), "wishlist"]);
+      }
       if (onRate && game.tags?.length) {
-        const choices: ActionMenuProps["actions"] = [];
+        const choices: ActionMenuItem[] = [];
         if (rating !== 1) choices.push(["More like this", () => onRate(game, 1)]);
         if (rating !== -1) choices.push(["Less like this", () => onRate(game, -1)]);
         if (rating) choices.push(["Remove feedback", () => onRate(game, 0)]);
-        actions.push(["Tune For You…", () => showModal(<ActionMenu title={game.name} actions={choices} />)]);
+        actions.push(["Tune For You…", () => showModal(<ActionMenu title={game.name} actions={choices} />), "discover"]);
       }
-      if (onDismiss) actions.push(["Hide from For You", () => onDismiss(game)]);
-      if (onSimilar) actions.push(["Find similar games", () => onSimilar(game)]);
-      if (onCollections) actions.push(["Manage collections…", () => onCollections(game)]);
-      if (onRemoveOrIgnore) {
-        actions.push([discover || onAdd ? "Ignore…" : "Remove from Wishlist…", () => onRemoveOrIgnore(game)]);
-      }
+      if (onDismiss) actions.push(["Hide from For You", () => onDismiss(game), "discover"]);
+      if (onSimilar) actions.push(["Find similar games", () => onSimilar(game), "discover"]);
       showModal(<ActionMenu title={game.name} reason={reason} actions={actions} />);
     };
 

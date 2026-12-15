@@ -29,16 +29,13 @@ export function focusGamepadElement(navHandle: any, element: HTMLElement | null)
 
   try {
     if (typeof navHandle?.TakeFocus === "function") {
-      navHandle.TakeFocus(FOCUS_SOURCE_BROWSER);
-      focused = true;
+      focused = navHandle.TakeFocus(FOCUS_SOURCE_BROWSER) !== false;
     } else if (typeof navHandle?.BTakeFocus === "function") {
-      navHandle.BTakeFocus(FOCUS_SOURCE_BROWSER);
-      focused = true;
+      focused = navHandle.BTakeFocus(FOCUS_SOURCE_BROWSER) !== false;
     } else if (typeof navHandle?.Node === "function") {
       const node = navHandle.Node();
       if (typeof node?.BTakeFocus === "function") {
-        node.BTakeFocus(FOCUS_SOURCE_BROWSER);
-        focused = true;
+        focused = node.BTakeFocus(FOCUS_SOURCE_BROWSER) !== false;
       }
     }
   } catch {
@@ -59,8 +56,7 @@ export function focusGamepadElement(navHandle: any, element: HTMLElement | null)
       const root = activeTree?.Root || activeTree?.m_Root;
       const navNode = findNavNodeByElement(root, element);
       if (typeof navNode?.BTakeFocus === "function") {
-        navNode.BTakeFocus(FOCUS_SOURCE_BROWSER);
-        focused = true;
+        focused = navNode.BTakeFocus(FOCUS_SOURCE_BROWSER) !== false;
       }
     } catch {
       // Fall back to DOM focus
@@ -70,7 +66,9 @@ export function focusGamepadElement(navHandle: any, element: HTMLElement | null)
   if (element && typeof element.focus === "function") {
     try {
       element.focus({ preventScroll: true });
-      focused = true;
+      if (!focused && (!element.ownerDocument || element.ownerDocument.activeElement === element)) {
+        focused = true;
+      }
     } catch {
       // Ignore DOM focus errors
     }

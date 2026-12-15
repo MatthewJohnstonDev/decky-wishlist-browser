@@ -1,5 +1,5 @@
 import * as discovery from "../src/discovery.ts";
-import { horizontalTarget, verticalTarget, revealControl } from "../src/detailNavigation.ts";
+import { horizontalTarget, isInDetailTabs, verticalTarget, revealControl, scrollLongControl } from "../src/detailNavigation.ts";
 import { browserDownOrRight } from "../src/browserNavigation.ts";
 import * as types from "../src/types.ts";
 import assert from "node:assert/strict";
@@ -124,6 +124,7 @@ async function mount(t, {
   modules["./PriceInsights"] = load("PriceInsights.tsx", { ...modules, "./priceHistory": priceHistory });
   modules["./GameReviews"] = load("GameReviews.tsx", modules);
   modules["./detailArt"] = load("detailArt.ts", modules);
+  modules["./detailNavigation"] = { horizontalTarget, isInDetailTabs, verticalTarget, revealControl, scrollLongControl };
   modules["./GameDetailsPage"] = load("GameDetailsPage.tsx", modules);
   const { GameDetailsPage } = modules["./GameDetailsPage"];
   modules["./BrowserToolbar"] = load("BrowserToolbar.tsx", modules);
@@ -856,7 +857,16 @@ test("Details moves one visible row at a time and returns to the active tab acro
   revealControl(root, tabButton);
   assert.equal(alignment, "nearest");
   revealControl(root, tabButton, true);
-  assert.equal(alignment, "start");
+  assert.equal(alignment, "nearest");
+  // When tabs are already within the visible scroller bounds, do not scroll at all.
+  alignment = null;
+  const visibleContent = { scrollTop: 550, getBoundingClientRect: () => ({ top: 100, bottom: 600 }) };
+  const visibleTabs = {
+    getBoundingClientRect: () => ({ top: 200, bottom: 240 }),
+    scrollIntoView: opts => { alignment = opts.block; },
+  };
+  revealControl({ querySelector: () => visibleContent }, { closest: selector => selector === ".dwb-detail-tabs" ? visibleTabs : null }, true);
+  assert.equal(alignment, null);
   assert.equal(content.scrollTop, 550);
   content.clientHeight = 450;
   revealControl(root, { closest: selector => selector === ".dwb-showcase" ? { clientHeight: 400 } : null,
@@ -3140,4 +3150,218 @@ test("New Deals renders deduplicated wishlisted deals as GameCards in grid rows 
   // Switching to 7 days resets Good deals filter and includes Older Deal
   await clickChip("7 days");
   assert.deepEqual(cardProps().map((c) => c.game.appId), [10, 20, 30]);
+});
+
+test("Game Details highlights Steam green when discounted and tied or solo lowest price", async (t) => {
+  const view = await mount(t, { ready: true, count: 1 });
+  let tree;
+  function Details({ price, discountPct, retailerPrice }) {
+    const game = {
+      ...view.games[0],
+      priceCents: price,
+      originalPriceCents: discountPct > 0 ? Math.round(price / (1 - discountPct / 100)) : price,
+      discountPct,
+      country: "GB",
+      itad: retailerPrice == null ? null : {
+        current: { shopId: 6, shopName: "Fanatical", priceCents: retailerPrice, currency: "GBP", url: "https://example.org/" },
+      },
+    };
+    tree = view.GameDetailsPage({ game, country: "GB", returnSection: "Wishlist" });
+    return null;
+  }
+  const allNodes = (el) => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(allNodes)] : [];
+  const greenLabels = () => allNodes(allNodes(tree).find((n) => n.props.className === "dwb-detail-actions"))
+    .filter((n) => n.props.className === "dwb-best-store")
+    .map((n) => n.props.onOKActionDescription);
+
+  // Discounted tie with retailer -> Steam highlighted green
+  await view.render(React.createElement(Details, { key: "tie-disc", price: 1000, discountPct: 50, retailerPrice: 1000 }));
+  assert.deepEqual(greenLabels(), ["Open Steam Store"]);
+
+  // Discounted Steam-only -> Steam highlighted green
+  await view.render(React.createElement(Details, { key: "solo-disc", price: 1000, discountPct: 50, retailerPrice: null }));
+  assert.deepEqual(greenLabels(), ["Open Steam Store"]);
+
+  // Full-price Steam-only -> not highlighted green
+  await view.render(React.createElement(Details, { key: "solo-full", price: 2000, discountPct: 0, retailerPrice: null }));
+  assert.deepEqual(greenLabels(), []);
+
+  // Discounted Steam beaten by cheaper retailer -> retailer highlighted green
+  await view.render(React.createElement(Details, { key: "beaten", price: 1200, discountPct: 40, retailerPrice: 900 }));
+  assert.deepEqual(greenLabels(), ["Open Fanatical"]);
+});
+
+test("Game Details LB/RB switches tabs when focused on tabs or tab content, and steps media otherwise", async (t) => {
+  const view = await mount(t, { ready: true, count: 1 });
+  let tree;
+  const mediaSteps = [];
+  function Details() {
+    tree = view.GameDetailsPage({ game: view.games[0], games: view.games, country: "US" });
+    return null;
+  }
+  await view.render(React.createElement(Details));
+  const allNodes = (el) => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(allNodes)] : [];
+  const panelNode = () => allNodes(tree).find((n) => n.props.onButtonDown);
+  const overviewProps = () => allNodes(tree).find((n) => n.props.mediaRef).props;
+  overviewProps().mediaRef.current = { step: (dir) => mediaSteps.push(dir), togglePlayback() {} };
+
+  const selectedTab = () => allNodes(tree).find((n) => n.props.className === "dwb-detail-tab is-selected")?.props.children;
+  assert.equal(selectedTab(), "All Deals");
+
+  const makeTarget = (inTabs) => ({
+    closest: (sel) => {
+      if (sel.includes(".dwb-detail-tab") && inTabs) return { closest: () => (inTabs ? {} : null) };
+      if (sel.includes(".dwb-detail-tabs") && inTabs) return {};
+      return null;
+    },
+  });
+  const tabEl = { closest: (sel) => (sel.includes(".dwb-detail-tabs") ? {} : null) };
+  tabEl.closest = (sel) => (sel.includes(".dwb-detail-tab") || sel.includes(".dwb-price-panel") ? tabEl : null);
+  const mediaEl = { closest: (sel) => (sel.includes("button") ? mediaEl : null) };
+  panelNode().ref.current = {
+    contains: (el) => el === tabEl || el === mediaEl,
+    querySelector: () => null,
+    ownerDocument: { activeElement: null },
+  };
+  assert.equal(isInDetailTabs(panelNode().ref.current, tabEl), true);
+  assert.equal(isInDetailTabs(panelNode().ref.current, mediaEl), false);
+
+  // Press RB while on tab -> switches from All Deals to Price History (does not step media)
+  await act(async () => {
+    panelNode().props.onButtonDown({ target: tabEl, detail: { button: 6, is_repeat: false }, preventDefault() {}, stopPropagation() {} });
+  });
+  assert.equal(selectedTab(), "Price History");
+  assert.deepEqual(mediaSteps, []);
+
+  // Press LB while on tab -> returns to All Deals
+  await act(async () => {
+    panelNode().props.onButtonDown({ target: tabEl, detail: { button: 5, is_repeat: false }, preventDefault() {}, stopPropagation() {} });
+  });
+  assert.equal(selectedTab(), "All Deals");
+  assert.deepEqual(mediaSteps, []);
+
+  // Press RB while outside tabs -> steps media instead of changing tabs
+  await act(async () => {
+    panelNode().props.onButtonDown({ target: mediaEl, detail: { button: 6, is_repeat: false }, preventDefault() {}, stopPropagation() {} });
+  });
+  assert.equal(selectedTab(), "All Deals");
+  assert.deepEqual(mediaSteps, [1]);
+});
+
+test("Review cards remain focusable when short and tall cards scroll smoothly before advancing", async (t) => {
+  const mods = {
+    react: React,
+    "./utils": utils,
+    "./detailCache": detailCache,
+    "@decky/api": {
+      call: async () => ({
+        status: "ok",
+        summary: { label: "Very Positive", totalPositive: 90, totalNegative: 10, totalReviews: 100, percentPositive: 90 },
+        reviews: [
+          {
+            id: "short-1",
+            recommended: true,
+            text: "Short great game.",
+            createdAt: 1700000000,
+            playtimeHours: 12,
+            playtimeAtReviewHours: 10,
+            votesUp: 5,
+            votesFunny: 0,
+            earlyAccess: false,
+            receivedFree: false,
+            steamDeck: true,
+          },
+        ],
+        cursor: null,
+        hasMore: false,
+      }),
+    },
+    "./steamClient": { openWebUrl() {} },
+  };
+  const { SteamReviewsPanel, buildSpotlightQuotes } = load("GameReviews.tsx", mods);
+  const root = createRoot({ nodeType: 1, tagName: "DIV", addEventListener() {}, ownerDocument: { addEventListener() {} } });
+  t.after(() => act(async () => root.unmount()));
+  const cache = new detailCache.DetailCache(4, 60_000, (r) => r.status === "ok");
+  let tree;
+  function Host() {
+    tree = SteamReviewsPanel({ appId: 42, cache, reviewPercent: 90, reviewCount: 100, reviewLabel: "Very Positive" });
+    return null;
+  }
+  await act(async () => root.render(React.createElement(Host)));
+  const allNodes = (e) => React.isValidElement(e) ? [e, ...React.Children.toArray(e.props.children).flatMap(allNodes)] : [];
+  const card = allNodes(tree).find((n) => n.props.className === "dwb-review-card");
+  assert.ok(card);
+  assert.equal(typeof card.props.onActivate, "function");
+  assert.equal(card.props.tabIndex, -1);
+  assert.equal(card.props.onOKActionDescription, undefined);
+
+  // Tall review card scrolls inside content before moving to the next card
+  const content = {
+    scrollTop: 100,
+    scrollHeight: 1200,
+    clientHeight: 400,
+    getBoundingClientRect: () => ({ top: 0, bottom: 400, height: 400 }),
+  };
+  const tallCard = {
+    matches: (s) => s.includes(".dwb-review-card"),
+    closest: (s) => (s.includes(".dwb-review-card") ? tallCard : null),
+    getBoundingClientRect: () => ({ top: 0, bottom: 720, height: 720 }),
+  };
+  const navRoot = {
+    contains: (el) => el === tallCard,
+    querySelector: (s) => (s === ".dwb-details-content" ? content : null),
+    ownerDocument: { activeElement: null },
+  };
+  assert.equal(scrollLongControl(navRoot, tallCard, 1), true);
+  assert.ok(content.scrollTop > 100);
+
+  // Spotlight quotes filter spam/short noise and interleave Steam & Metacritic
+  const quotes = buildSpotlightQuotes(
+    {
+      status: "ok",
+      summary: null,
+      cursor: null,
+      hasMore: false,
+      reviews: [
+        { id: "ascii", recommended: true, text: "███████████████████████", createdAt: 1, playtimeHours: 5, playtimeAtReviewHours: null, votesUp: 99, votesFunny: 0, earlyAccess: false, receivedFree: false, steamDeck: false },
+        { id: "s1", recommended: true, text: "Tight combat loop and crisp 60fps performance throughout the whole campaign.", createdAt: 1, playtimeHours: 34.5, playtimeAtReviewHours: null, votesUp: 40, votesFunny: 0, earlyAccess: false, receivedFree: false, steamDeck: true },
+        { id: "s2", recommended: false, text: "Great art direction, though the pacing slows down noticeably in the final third.", createdAt: 1, playtimeHours: 18, playtimeAtReviewHours: null, votesUp: 12, votesFunny: 0, earlyAccess: false, receivedFree: false, steamDeck: false },
+      ],
+    },
+    {
+      status: "ok",
+      kind: "critic",
+      pageUrl: "https://www.metacritic.com/game/example",
+      summary: null,
+      reviews: [
+        { id: "m1", source: "PC Gamer", author: null, score: 92, quote: "A benchmark action roguelike with relentless style.", date: null, url: null, spoiler: false, platform: "PC" },
+        { id: "m2", source: "IGN", author: null, score: 90, quote: "Impossible to put down on handheld or desktop.", date: null, url: null, spoiler: false, platform: "PC" },
+      ],
+    }
+  );
+  assert.deepEqual(quotes.map((q) => q.id), ["steam:s1", "mc:m1", "steam:s2", "mc:m2"]);
+});
+
+test("ActionMenu uses compact title styling and inserts dividers between distinct action groups", async () => {
+  const { ActionMenu } = load("GameCard.tsx", {
+    react: React,
+    "./utils": utils,
+    "./DeckCompatIcon": { DeckCompatBadge: "span" },
+    "./Waitlist": { openWaitlistGame() {} },
+  });
+  const tree = ActionMenu({
+    title: "Long Game Title Example",
+    actions: [
+      ["Deals & Details", () => {}, "open"],
+      ["Open Steam Store", () => {}, "open"],
+      ["Add to Wishlist", () => {}, "wishlist"],
+      ["Ignore…", () => {}, "wishlist"],
+      ["Find similar games", () => {}, "discover"],
+    ],
+  });
+  const allNodes = (e) => React.isValidElement(e) ? [e, ...React.Children.toArray(e.props.children).flatMap(allNodes)] : [];
+  const header = allNodes(tree).find((n) => n.props.className === "dwb-action-title");
+  assert.ok(header);
+  const dividers = allNodes(tree).filter((n) => n.props.className === "dwb-action-divider");
+  assert.equal(dividers.length, 2);
 });

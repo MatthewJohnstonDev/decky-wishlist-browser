@@ -1,15 +1,16 @@
 import { focusGamepadElement } from "./gamepadFocus";
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { call } from "@decky/api";
 import { DialogButton, Focusable } from "@decky/ui";
 import { MediaPlayer, type MediaPlayerClass } from "dashjs";
-import { FaCloud, FaTrophy, FaGamepad, FaUsers, FaUser, FaGlobe, FaTools, FaRegClock, FaCheckCircle, FaTv, FaExpand, FaCompress, FaPlay, FaPause, FaVolumeMute, FaVolumeUp } from "react-icons/fa";
+import { FaCloud, FaTrophy, FaGamepad, FaUsers, FaUser, FaGlobe, FaTools, FaRegClock, FaCheckCircle, FaTv, FaExpand, FaCompress, FaPlay, FaPause, FaVolumeMute, FaVolumeUp, FaSteam, FaThumbsUp, FaThumbsDown } from "react-icons/fa";
 import { SiProtondb } from "react-icons/si";
 import { DeckCompatIcon } from "./DeckCompatIcon";
 import type { WishlistGame, HltbData } from "./types";
 import { formatHltbHours, getDeckCompatInfo } from "./utils";
 import { openWebUrl } from "./steamClient";
 import { DetailCache, useDetailData } from "./detailCache";
+import { buildSpotlightQuotes, type MetacriticReviewsResponse, type SteamReviewsResponse } from "./GameReviews";
 
 interface Trailer { name: string; poster?: string; sources: string[] }
 export interface Profile {
@@ -46,6 +47,11 @@ interface Props {
   autoplay: boolean;
   sound: boolean;
   toggleSound: () => void;
+  steamReviews?: DetailCache<SteamReviewsResponse>;
+  mcReviews?: DetailCache<MetacriticReviewsResponse>;
+  mcScore?: number | null;
+  mcUrl?: string | null;
+  onOpenReviews?: (source: "steam" | "metacritic") => void;
 }
 
 type Source = "media" | "deck" | "tags" | "proton";
@@ -291,7 +297,7 @@ function Gallery({ data, game, mediaRef, onPlayAction, cinema, toggleCinema, aut
 function useDescriptionFit(description: string | undefined, expanded: boolean) {
   const space = useRef<HTMLDivElement>(null);
   const copy = useRef<HTMLSpanElement>(null);
-  const [limit, setLimit] = useState<number | null>(null);
+  const [fit, setFit] = useState<{ limit: number | null; spareLines: number }>({ limit: null, spareLines: 0 });
   useLayoutEffect(() => {
     const area = space.current;
     const text = copy.current;
@@ -300,8 +306,12 @@ function useDescriptionFit(description: string | undefined, expanded: boolean) {
       const available = area.getBoundingClientRect().height;
       if (!available) return; // Hidden during fullscreen playback.
       const height = text.getBoundingClientRect().height;
-      const line = parseFloat(window.getComputedStyle(text).lineHeight);
-      setLimit(height <= available + .5 ? null : line * Math.max(1, Math.floor((available + .5) / line) - 1));
+      const line = parseFloat(window.getComputedStyle(text).lineHeight) || 20;
+      if (height <= available + 0.5) {
+        setFit({ limit: null, spareLines: Math.max(0, (available - height) / line) });
+      } else {
+        setFit({ limit: line * Math.max(1, Math.floor((available + 0.5) / line) - 1), spareLines: 0 });
+      }
     };
     measure();
     const observer = new window.ResizeObserver(measure);
@@ -309,7 +319,113 @@ function useDescriptionFit(description: string | undefined, expanded: boolean) {
     observer.observe(text);
     return () => observer.disconnect();
   }, [description, expanded]);
-  return { space, copy, limit };
+  return { space, copy, limit: fit.limit, spareLines: fit.spareLines };
+}
+
+function ReviewSpotlight({
+  appId,
+  steamReviews,
+  mcReviews,
+  mcScore,
+  mcUrl,
+  spareLines,
+  onOpenReviews,
+}: {
+  appId: number;
+  steamReviews?: DetailCache<SteamReviewsResponse>;
+  mcReviews?: DetailCache<MetacriticReviewsResponse>;
+  mcScore?: number | null;
+  mcUrl?: string | null;
+  spareLines: number;
+  onOpenReviews?: (source: "steam" | "metacritic") => void;
+}) {
+  const [fallbackSteamCache] = useState(() => new DetailCache<SteamReviewsResponse>(2, 180_000, r => r.status === "ok"));
+  const [fallbackMcCache] = useState(() => new DetailCache<MetacriticReviewsResponse>(2, 300_000, r => r.status !== "error"));
+  const fetchSteam = useCallback(
+    () => call<[number, string, string, boolean, string], SteamReviewsResponse>("get_steam_reviews", appId, "helpful", "all", false, ""),
+    [appId]
+  );
+  const fetchMc = useCallback(
+    () => call<[number, string, string, string], MetacriticReviewsResponse>("get_metacritic_reviews", appId, mcUrl || "", "critic", "all"),
+    [appId, mcUrl]
+  );
+  const steamResp = useDetailData(
+    steamReviews ?? fallbackSteamCache,
+    steamReviews ? `${appId}:helpful:all:0:0` : null,
+    fetchSteam,
+    700
+  );
+  const mcResp = useDetailData(
+    mcReviews ?? fallbackMcCache,
+    mcReviews && (mcUrl || mcScore != null) ? `${appId}:${mcUrl || ""}:critic:all:0` : null,
+    fetchMc,
+    850
+  );
+
+  const quotes = useMemo(
+    () => (typeof buildSpotlightQuotes === "function" ? buildSpotlightQuotes(steamResp, mcResp) : []),
+    [steamResp, mcResp]
+  );
+  const [quoteIndex, setQuoteIndex] = useState(0);
+  useEffect(() => {
+    setQuoteIndex(0);
+  }, [appId]);
+
+  useEffect(() => {
+    if (quotes.length <= 1 || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      setQuoteIndex(i => (i + 1) % quotes.length);
+    }, 7500);
+    return () => window.clearInterval(timer);
+  }, [quotes.length]);
+
+  if (!quotes.length) return null;
+  const activeIndex = quoteIndex % quotes.length;
+  const active = quotes[activeIndex];
+  const clampLines = spareLines >= 6.2 ? 3 : 2;
+
+  return (
+    <div
+      className="dwb-review-spotlight"
+      style={{ "--spotlight-lines": clampLines } as React.CSSProperties}
+      onClick={onOpenReviews ? () => onOpenReviews(active.source) : undefined}
+      title={active.source === "metacritic" ? "Open Metacritic reviews" : "Open Steam reviews"}
+    >
+      <div key={active.id} className="dwb-spotlight-slide">
+        <div className="dwb-spotlight-head">
+          {active.source === "steam" ? (
+            <>
+              <FaSteam aria-hidden="true" />
+              <span className="dwb-spotlight-verdict" data-positive={active.recommended}>
+                {active.recommended ? <FaThumbsUp aria-hidden="true" /> : <FaThumbsDown aria-hidden="true" />}
+                <strong>{active.attribution}</strong>
+              </span>
+              {active.meta && <small>{active.meta}</small>}
+            </>
+          ) : (
+            <>
+              {active.score != null && (
+                <strong className="dwb-mc-pill dwb-spotlight-mc" style={{ backgroundColor: active.scoreColor }}>
+                  {active.score}
+                </strong>
+              )}
+              <strong className="dwb-spotlight-outlet">{active.attribution}</strong>
+              <small>Metacritic</small>
+            </>
+          )}
+          {quotes.length > 1 && (
+            <span className="dwb-spotlight-dots" aria-hidden="true">
+              {quotes.map((q, i) => (
+                <i key={q.id} className={i === activeIndex ? "is-active" : undefined} />
+              ))}
+            </span>
+          )}
+        </div>
+        <p className="dwb-spotlight-quote">&ldquo;{active.text}&rdquo;</p>
+      </div>
+    </div>
+  );
 }
 
 function featureIcon(label: string) {
@@ -338,7 +454,9 @@ export const GameOverview = React.memo(function GameOverview(props: Props) {
   const box = useRef<HTMLDivElement>(null);
   const hasMedia = !!(data.trailers?.length || data.screenshots?.length);
   const description = data.description || game.shortDescription;
-  const { space, copy, limit } = useDescriptionFit(description, expanded);
+  const { space, copy, limit, spareLines } = useDescriptionFit(description, expanded);
+  const showSpotlight = !expanded && !game.isComingSoon && limit === null && spareLines >= 4.5 &&
+    Boolean(props.steamReviews || props.mcReviews);
   const clip = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const box = clip.current;
@@ -390,6 +508,17 @@ export const GameOverview = React.memo(function GameOverview(props: Props) {
               onOKActionDescription={expanded ? "Collapse" : "Read more"}>
               {expanded ? "Show less" : "Read more"}
             </Focusable>}
+            {showSpotlight && (
+              <ReviewSpotlight
+                appId={game.appId}
+                steamReviews={props.steamReviews}
+                mcReviews={props.mcReviews}
+                mcScore={props.mcScore}
+                mcUrl={props.mcUrl}
+                spareLines={spareLines}
+                onOpenReviews={props.onOpenReviews}
+              />
+            )}
           </div>
         </>}
         {props.facts}

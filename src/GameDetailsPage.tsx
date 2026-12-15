@@ -7,7 +7,7 @@ import { call, toaster } from "@decky/api";
 import { DialogButton, Focusable, GamepadButton, showModal } from "@decky/ui";
 import { FaSteam, FaStore, FaUsers } from "react-icons/fa";
 import { SiEa, SiEpicgames, SiGogdotcom, SiHumblebundle, SiItchdotio, SiUbisoft } from "react-icons/si";
-import { ActionMenu } from "./GameCard";
+import { ActionMenu, type ActionMenuItem } from "./GameCard";
 import { GameOverview, type MediaControls, type Profile } from "./GameOverview";
 import {
   MetacriticReviewsPanel,
@@ -22,7 +22,7 @@ import type { GameDealsResponse, HltbData, WishlistGame } from "./types";
 import { fetchAppFamilyCopyCount, openSteamStorePage, openWebUrl } from "./steamClient";
 import { countdown, detailOffers, formatCalendarDate, formatPrice,
   formatReviewCount, getMetacriticColor, getReviewColor, type StoreOffer } from "./utils";
-import { horizontalTarget, revealControl, verticalTarget } from "./detailNavigation";
+import { horizontalTarget, isInDetailTabs, revealControl, scrollLongControl, verticalTarget } from "./detailNavigation";
 import { DETAIL_CSS } from "./detailStyles";
 
 const tabs = ["All Deals", "Price History", "Bundles", "Steam Reviews", "Metacritic"] as const;
@@ -201,7 +201,10 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   const steamPrice = metrics.steamCents != null ? money(metrics.steamCents)
     : game.isComingSoon ? "Price TBA" : loading ? "…" : "";
   const retailer = rows.find(offer => !offer.steam);
-  const steamWins = !!retailer && metrics.steamCents != null && metrics.steamCents < retailer.price;
+  const steamDiscounted = snapshot.discountPct > 0;
+  const steamCheapest = metrics.steamCents != null && (!retailer || metrics.steamCents <= retailer.price);
+  const steamWins = metrics.steamCents != null &&
+    ((!!retailer && metrics.steamCents < retailer.price) || (steamDiscounted && steamCheapest));
   const retailerWins = !!retailer && metrics.steamCents != null && retailer.price < metrics.steamCents;
   const overviewFacts = useMemo(() => (
     <>
@@ -239,26 +242,27 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     }
   };
   const actions = () => {
-    const list: [string, () => void][] = [];
+    const list: ActionMenuItem[] = [];
     const leave = (run: () => void) => () => { onLeave(); run(); };
-    if (onAdd) list.push(["Add to Wishlist", leave(() => onAdd(game))]);
-    if (!readOnly) list.push(["ITAD Waitlist…", () => openWaitlistGame(game, onAdd ? leave(() => onAdd(game)) : undefined)]);
-    list.push([autoplay ? "Turn off trailer autoplay" : "Turn on trailer autoplay", toggleAutoplay]);
-    list.push([sound ? "Turn off trailer sound" : "Turn on trailer sound", toggleSound]);
-    if (onSimilar) list.push(["Find similar games", leave(() => onSimilar(game))]);
-    if (onCollections) list.push(["Manage collections…", leave(() => onCollections(game))]);
-    list.push(["Open IsThereAnyDeal", () => { close(); openWebUrl(itadUrl); }]);
-    if (mcUrl) list.push(["Open Metacritic", () => { close(); openWebUrl(mcUrl); }]);
+    if (onAdd) list.push(["Add to Wishlist", leave(() => onAdd(game)), "wishlist"]);
+    if (!readOnly) list.push(["ITAD Waitlist…", () => openWaitlistGame(game, onAdd ? leave(() => onAdd(game)) : undefined), "wishlist"]);
+    if (onCollections) list.push(["Manage collections…", leave(() => onCollections(game)), "wishlist"]);
+    if (onIgnore) list.push(["Ignore…", leave(() => onIgnore(game)), "wishlist"]);
+    if (onRequestRemoveFromWishlist) list.push(["Remove from Wishlist…", leave(() => onRequestRemoveFromWishlist(game)), "wishlist"]);
+    list.push([autoplay ? "Turn off trailer autoplay" : "Turn on trailer autoplay", toggleAutoplay, "playback"]);
+    list.push([sound ? "Turn off trailer sound" : "Turn on trailer sound", toggleSound, "playback"]);
+    if (onSimilar) list.push(["Find similar games", leave(() => onSimilar(game)), "links"]);
+    list.push(["Open IsThereAnyDeal", () => { close(); openWebUrl(itadUrl); }, "links"]);
+    if (mcUrl) list.push(["Open Metacritic", () => { close(); openWebUrl(mcUrl); }, "links"]);
     for (const code of new Set(rows.map(r => r.voucher))) {
-      if (code) list.push(["Copy voucher · " + code, () => void copyVoucher(code)]);
+      if (code) list.push(["Copy voucher · " + code, () => void copyVoucher(code), "links"]);
     }
-    if (onIgnore) list.push(["Ignore…", leave(() => onIgnore(game))]);
-    if (onRequestRemoveFromWishlist) list.push(["Remove from Wishlist…", leave(() => onRequestRemoveFromWishlist(game))]);
     showModal(<ActionMenu title={game.name} actions={list} />);
   };
   const moveFocus = (source: EventTarget | null, step: -1 | 1, horizontal = false) => {
     const root = panel.current;
     if (!root) return false;
+    if (!horizontal && scrollLongControl(root, source, step)) return true;
     const target = (horizontal ? horizontalTarget : verticalTarget)(root, source, step);
     if (!target) return false;
     if (!target.matches(".gpfocus, .dwb-highlight, :focus") && !focusGamepadElement(null, target)) return false;
@@ -288,10 +292,13 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     return () => window.cancelAnimationFrame(frame);
   }, [index, tabRequest]);
 
-  const selectTab = (i: number) => {
+  const selectTab = useCallback((i: number) => {
     setTabIndex(i);
     setTabRequest(n => n + 1);
-  };
+  }, []);
+  const openReviewTab = useCallback((source: "steam" | "metacritic") => {
+    selectTab(source === "metacritic" ? 4 : 3);
+  }, [selectTab]);
   const move = (step: number) => {
     const next = sequence[index + step];
     if (!next || !step) return;
@@ -348,7 +355,10 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
           event.preventDefault();
           if (is_repeat) return;
           if (button === TRIGGER_LEFT || button === TRIGGER_RIGHT) move(button === TRIGGER_LEFT ? -1 : 1);
-          else media.current?.step(button === BUMPER_LEFT ? -1 : 1);
+          else if (!cinema && panel.current && isInDetailTabs(panel.current, event.target)) {
+            const step = button === BUMPER_LEFT ? -1 : 1;
+            selectTab((tabIndex + step + tabs.length) % tabs.length);
+          } else media.current?.step(button === BUMPER_LEFT ? -1 : 1);
         }}>
         <div className="dwb-detail-layout">
           <div className="dwb-header-frame">
@@ -406,7 +416,8 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
                 profiles={profiles} nextId={sequence[index + 1]?.appId} previousId={sequence[index - 1]?.appId}
                 hltb={hltb} cinema={cinema} toggleCinema={toggleCinema} autoplay={autoplay} sound={sound} toggleSound={toggleSound}
                 mediaRef={media} onPlayAction={setPlayAction} release={release}
-                facts={overviewFacts} />
+                facts={overviewFacts} steamReviews={steamReviews} mcReviews={mcReviews}
+                mcScore={mcScore} mcUrl={mcUrl} onOpenReviews={openReviewTab} />
               <Focusable className="dwb-detail-tabs" flow-children="row">
                 {tabs.map((label, i) => (
                   <Focusable key={label} focusClassName="dwb-highlight"
