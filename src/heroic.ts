@@ -5,7 +5,6 @@ import type { WishlistGame, WishlistSettings } from "./types";
 
 export type Libraries = Record<string, { status: "ready" | "missing" | "error"; updated?: number; titles: string[] }>;
 export const stores = ["Epic", "GOG", "Amazon"];
-export const heroicChanged = "dwb-heroic-changed";
 
 export function readHeroic(account: string) {
   return call<[string], Libraries>("get_heroic_library", account);

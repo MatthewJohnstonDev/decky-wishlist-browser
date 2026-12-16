@@ -5,9 +5,10 @@ import asyncio
 import json
 import time
 import urllib.error
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from .cache import ITAD_HOT_DEALS_TTL_SECONDS
+from .cache import CacheStore, ITAD_HOT_DEALS_TTL_SECONDS
+from .workers import ServicePool
 from .itad import (
     HOT_DEALS_SORT_MAP, build_itad_hot_deals_request, itad_headers,
     matches_itad_drm_filter, parse_itad_deals_response,
@@ -21,7 +22,11 @@ from .steam import (
 CHART_METHODS = {"steam_popular": "GetGamesByConcurrentPlayers", "trending": "GetMostPlayedGames"}
 
 
-def chart_rows(payload, mode):
+StoreLookup = Callable[[List[int], str, bool], Dict[int, Dict[str, Any]]]
+ChartLookup = Callable[[str], Dict[str, Any]]
+
+
+def chart_rows(payload: Dict[str, Any], mode: str) -> List[Tuple[int, Dict[str, int]]]:
     ranks = payload["response"]["ranks"]
     if not isinstance(ranks, list) or not ranks:
         raise ValueError("Missing Steam chart")
@@ -30,8 +35,8 @@ def chart_rows(payload, mode):
     for row in ranks[:100]:
         if not isinstance(row, dict):
             continue
-        aid, rank = to_int(row.get("appid")), to_int(row.get("rank"))
-        if not aid or not 0 < aid <= 4294967295 or not rank or rank <= 0 or aid in rows:
+        app_id, rank = to_int(row.get("appid")), to_int(row.get("rank"))
+        if not app_id or not 0 < app_id <= 4294967295 or not rank or rank <= 0 or app_id in rows:
             continue
         if mode == "trending":
             previous = to_int(row.get("last_week_rank"))
@@ -40,19 +45,22 @@ def chart_rows(payload, mode):
             valid = True
             if previous <= rank:
                 continue
-            rows[aid] = {"chartRank": rank, "rankGain": previous - rank}
+            rows[app_id] = {"chartRank": rank, "rankGain": previous - rank}
         else:
             players = to_int(row.get("concurrent_in_game"))
             if players is None or players < 0:
                 continue
             valid = True
-            rows[aid] = {"chartRank": rank, "playersNow": players}
+            rows[app_id] = {"chartRank": rank, "playersNow": players}
     if not valid:
         raise ValueError("Unrecognized Steam chart")
     return sorted(rows.items(), key=lambda pair: (-pair[1].get("rankGain", 0), pair[1]["chartRank"]))
 
 
-async def steam_chart(mode, region, excluded, force, cache, get_chart, resolve_store, configured):
+async def steam_chart(
+    mode: str, region: str, excluded: set[int], force: bool, cache: CacheStore,
+    get_chart: ChartLookup, resolve_store: StoreLookup, configured: bool,
+) -> Dict[str, Any]:
     now = time.time()
     result = {"status": "ok", "items": [], "country": region, "fetchedAt": now,
               "itadConfigured": configured, "itadError": None, "hasMore": False,
@@ -70,7 +78,7 @@ async def steam_chart(mode, region, excluded, force, cache, get_chart, resolve_s
         except Exception:
             return {**result, "status": "error", "message": "Steam charts are unavailable. Try again shortly."}
 
-    ids = [aid for aid, _ in rows if aid not in excluded]
+    ids = [app_id for app_id, _ in rows if app_id not in excluded]
     result["excludedCount"] = len(rows) - len(ids)
     if not ids:
         return result
@@ -79,13 +87,13 @@ async def steam_chart(mode, region, excluded, force, cache, get_chart, resolve_s
         asyncio.to_thread(cache.read_hltb_batch, ids),
         asyncio.to_thread(cache.read_metacritic_batch, ids),
     )
-    for aid, stats in rows:
-        store = stores.get(aid)
-        if (aid in excluded or not store_has_real_name(store, aid) or store.get("isDlc")
+    for app_id, stats in rows:
+        store = stores.get(app_id)
+        if (app_id in excluded or not store_has_real_name(store, app_id) or store.get("isDlc")
                 or store.get("isVisible") is False or store.get("appType") not in (None, 0)):
             continue
-        hours, fresh = times.get(aid, (None, False))
-        mc = scores.get(aid) or {}
+        hours, fresh = times.get(app_id, (None, False))
+        mc = scores.get(app_id) or {}
         result["items"].append({
             **store, **stats, "priority": 0, "wishlistOrder": len(result["items"]), "dateAdded": 0,
             "itad": None, "itadId": None, "hltb": {**hours, "stale": True} if hours and not fresh else hours,
@@ -95,8 +103,40 @@ async def steam_chart(mode, region, excluded, force, cache, get_chart, resolve_s
     return result
 
 
-async def discover(settings, country, excluded_app_ids, sort_mode, offset, limit, force_refresh,
-                   *, cache, itad_pool, post_json, lookup_ids, resolve_store, get_chart) -> Dict[str, Any]:
+def _lowest_offer(item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    deal = item["deal"]
+    history = item.get("historyLow")
+    if history and history.get("priceCents") is not None:
+        price = history
+        timestamp = None
+    elif str(deal.get("flag") or "").upper() in ("H", "N") and deal.get("priceCents") is not None:
+        price = deal
+        timestamp = deal.get("timestamp")
+    else:
+        return None
+    return {
+        "shopId": deal.get("shopId"),
+        "shopName": deal.get("shopName") or "Store",
+        "priceAmount": price.get("priceAmount"),
+        "priceCents": price.get("priceCents"),
+        "regularAmount": deal.get("regularAmount"),
+        "regularCents": deal.get("regularCents"),
+        "currency": price.get("currency") or deal.get("currency") or "USD",
+        "cut": deal.get("cut") or 0,
+        "url": None,
+        "timestamp": timestamp,
+        "expiry": None,
+        "voucher": None,
+    }
+
+
+async def discover(
+    settings: Dict[str, Any], country: str, excluded_app_ids: Optional[List[int]],
+    sort_mode: str, offset: int, limit: int, force_refresh: bool, *,
+    cache: CacheStore, itad_pool: ServicePool, post_json: Callable[..., Any],
+    lookup_ids: Callable[[List[str]], Dict[str, List[int]]],
+    resolve_store: StoreLookup, get_chart: ChartLookup,
+) -> Dict[str, Any]:
     effective_country = normalize_country(settings["country"], fallback=country or "US")
     itad_key = settings["itadApiKey"]
     itad_shops = sorted(
@@ -127,9 +167,9 @@ async def discover(settings, country, excluded_app_ids, sort_mode, offset, limit
     excluded_set: set[int] = set()
     if isinstance(excluded_app_ids, list):
         for raw_id in excluded_app_ids:
-            aid = to_int(raw_id)
-            if aid and aid > 0:
-                excluded_set.add(aid)
+            app_id = to_int(raw_id)
+            if app_id and app_id > 0:
+                excluded_set.add(app_id)
     local_ignored = await asyncio.to_thread(cache.read_ignored_app_ids)
     excluded_set.update(local_ignored)
 
@@ -204,38 +244,34 @@ async def discover(settings, country, excluded_app_ids, sort_mode, offset, limit
 
     raw_items = parsed_deals.get("items") or []
     itad_ids = [item["itadId"] for item in raw_items if item.get("itadId")]
-    gid_to_appids = await asyncio.to_thread(lookup_ids, itad_ids)
+    steam_ids_by_game = await asyncio.to_thread(lookup_ids, itad_ids)
 
     kept_entries: List[Tuple[List[int], Dict[str, Any]]] = []
-    seen_gids: set[str] = set()
+    seen_game_ids: set[str] = set()
     excluded_count = 0
 
     for item in raw_items:
         itad_type = str(item.get("type") or "").strip().lower()
         if itad_type and itad_type != "game":
             continue
-        gid = item.get("itadId")
-        candidate_aids = gid_to_appids.get(gid) if gid else []
-        if not candidate_aids:
+        game_id = item.get("itadId")
+        candidate_ids = steam_ids_by_game.get(game_id) if game_id else []
+        if not candidate_ids:
             continue
-        if any(aid in excluded_set for aid in candidate_aids):
+        if any(app_id in excluded_set for app_id in candidate_ids):
             excluded_count += 1
             continue
-        if gid in seen_gids:
+        if game_id in seen_game_ids:
             continue
         deal_summary = item.get("deal")
         if drm_filter != "all" and not matches_itad_drm_filter(deal_summary, drm_filter):
             continue
-        seen_gids.add(gid)
-        kept_entries.append((candidate_aids, item))
+        seen_game_ids.add(game_id)
+        kept_entries.append((candidate_ids, item))
 
-    all_candidate_ids: List[int] = []
-    seen_cand_ids: set[int] = set()
-    for cands, _ in kept_entries:
-        for cid in cands:
-            if cid not in seen_cand_ids:
-                seen_cand_ids.add(cid)
-                all_candidate_ids.append(cid)
+    all_candidate_ids = list(dict.fromkeys(
+        app_id for candidate_ids, _ in kept_entries for app_id in candidate_ids
+    ))
 
     store_map = await asyncio.to_thread(
         resolve_store,
@@ -246,32 +282,32 @@ async def discover(settings, country, excluded_app_ids, sort_mode, offset, limit
 
     resolved_entries: List[Tuple[int, Optional[Dict[str, Any]], Dict[str, Any]]] = []
     seen_app_ids: set[int] = set()
-    for candidate_aids, item in kept_entries:
-        selected = select_best_steam_candidate(candidate_aids, store_map)
+    for candidate_ids, item in kept_entries:
+        selected = select_best_steam_candidate(candidate_ids, store_map)
         if selected is None:
             continue
-        aid, raw_store = selected
-        if aid in seen_app_ids:
+        app_id, raw_store = selected
+        if app_id in seen_app_ids:
             continue
-        seen_app_ids.add(aid)
-        resolved_entries.append((aid, raw_store, item))
+        seen_app_ids.add(app_id)
+        resolved_entries.append((app_id, raw_store, item))
 
-    app_ids = [aid for aid, _, _ in resolved_entries]
+    app_ids = [app_id for app_id, _, _ in resolved_entries]
     hltb_cached, mc_cached = await asyncio.gather(
         asyncio.to_thread(cache.read_hltb_batch, app_ids),
         asyncio.to_thread(cache.read_metacritic_batch, app_ids),
     )
 
     combined: List[Dict[str, Any]] = []
-    for idx, (aid, raw_store, item) in enumerate(resolved_entries):
+    for index, (app_id, raw_store, item) in enumerate(resolved_entries):
         deal_summary = item["deal"]
         slug = item.get("slug")
-        gid = item["itadId"]
-        use_store = raw_store if store_has_real_name(raw_store, aid) else None
+        game_id = item["itadId"]
+        use_store = raw_store if store_has_real_name(raw_store, app_id) else None
         is_steam_deal = deal_summary.get("shopId") == 61
         deal_currency = str(deal_summary.get("currency") or "").strip().upper() or None
         store = use_store or build_fallback_store_item(
-            aid,
+            app_id,
             effective_country,
             name=item["title"],
             header_image=item.get("headerImage"),
@@ -281,67 +317,33 @@ async def discover(settings, country, excluded_app_ids, sort_mode, offset, limit
             currency=deal_currency if is_steam_deal else None,
         )
 
-        hl = item.get("historyLow")
-        flag = str(deal_summary.get("flag") or "").upper()
-        lowest_summary: Optional[Dict[str, Any]] = None
-        if hl and hl.get("priceCents") is not None:
-            lowest_summary = {
-                "shopId": deal_summary.get("shopId"),
-                "shopName": deal_summary.get("shopName") or "Store",
-                "priceAmount": hl.get("priceAmount"),
-                "priceCents": hl.get("priceCents"),
-                "regularAmount": deal_summary.get("regularAmount"),
-                "regularCents": deal_summary.get("regularCents"),
-                "currency": hl.get("currency") or deal_summary.get("currency") or "USD",
-                "cut": deal_summary.get("cut") or 0,
-                "url": None,
-                "timestamp": None,
-                "expiry": None,
-                "voucher": None,
-            }
-        elif flag in ("H", "N") and deal_summary.get("priceCents") is not None:
-            lowest_summary = {
-                "shopId": deal_summary.get("shopId"),
-                "shopName": deal_summary.get("shopName") or "Store",
-                "priceAmount": deal_summary.get("priceAmount"),
-                "priceCents": deal_summary.get("priceCents"),
-                "regularAmount": deal_summary.get("regularAmount"),
-                "regularCents": deal_summary.get("regularCents"),
-                "currency": deal_summary.get("currency") or "USD",
-                "cut": deal_summary.get("cut") or 0,
-                "url": None,
-                "timestamp": deal_summary.get("timestamp"),
-                "expiry": None,
-                "voucher": None,
-            }
-
         itad_url = (
             f"https://isthereanydeal.com/game/{urllib.parse.quote(slug)}/info/"
             if slug
-            else f"https://isthereanydeal.com/steam/app/{aid}/"
+            else f"https://isthereanydeal.com/steam/app/{app_id}/"
         )
         itad_overview = {
-            "itadId": gid,
+            "itadId": game_id,
             "itadUrl": itad_url,
             "bundledCount": 0,
             "current": deal_summary,
-            "lowest": lowest_summary,
+            "lowest": _lowest_offer(item),
         }
 
         hltb_entry: Optional[Dict[str, Any]] = None
-        if aid in hltb_cached:
-            hltb_entry, fresh = hltb_cached[aid]
+        if app_id in hltb_cached:
+            hltb_entry, fresh = hltb_cached[app_id]
             if not fresh:
                 hltb_entry = {**hltb_entry, "stale": True}
 
-        mc_entry = mc_cached.get(aid)
+        mc_entry = mc_cached.get(app_id)
         combined.append(
             {
                 **store,
-                "wishlistOrder": clean_offset + idx,
+                "wishlistOrder": clean_offset + index,
                 "priority": 0,
                 "dateAdded": 0,
-                "itadId": gid,
+                "itadId": game_id,
                 "itad": itad_overview,
                 "hltb": hltb_entry,
                 "metacriticScore": mc_entry["score"] if mc_entry else None,

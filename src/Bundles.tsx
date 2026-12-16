@@ -91,7 +91,7 @@ export function Bundles({ country, configured, games, game }: {
       {o.name} · {o.bundle && !o.set ? "Complete the set · Check your price on Steam" :
         (o.bundle ? "Full set · " : "") + (o.price || "View on Steam")}
     </DialogButton>)}
-    {!configured ? <p>Connect an IsThereAnyDeal API key in Quick Access settings to see active bundles.</p> : <>
+    {!configured ? <p>Connect an IsThereAnyDeal API key in Settings → Services &amp; data to see active bundles.</p> : <>
       {!game && <Focusable flow-children="row" style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
         <DialogButton style={style} onClick={() => order((sort + 1) % labels.length)}>{labels[sort]}</DialogButton>
         <DialogButton style={style} onClick={() => minimum((min + 1) % 4)}>{min ? min + "+ wanted" : "Any matches"}</DialogButton>

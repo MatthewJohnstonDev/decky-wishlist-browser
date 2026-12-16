@@ -1,3 +1,4 @@
+import { updateSession } from "./browserSession";
 import React from "react";
 import { Dropdown, Focusable, NavEntryPositionPreferences } from "@decky/ui";
 import { FaCalendarAlt, FaDice, FaFolder, FaFilter, FaFire, FaHeart, FaSearch, FaTimes } from "react-icons/fa";
@@ -153,6 +154,7 @@ export function BrowserToolbar({
               >
                 {currentSearchQuery ? `"${currentSearchQuery}"` : "Search"}
               </span>
+              <span className="dwb-bumper dwb-bumper-hint" aria-label="Left stick click">L3</span>
             </Focusable>
 
             <Focusable
@@ -163,6 +165,7 @@ export function BrowserToolbar({
             >
               <FaFilter size={11} />
               <span>Filters</span>
+              <span className="dwb-bumper dwb-bumper-hint" aria-label="Right stick click">R3</span>
               {currentModalFilterCount > 0 && (
                 <span className="dwb-filter-badge">{currentModalFilterCount}</span>
               )}
@@ -170,7 +173,7 @@ export function BrowserToolbar({
 
             <Focusable className="dwb-chip" focusClassName="dwb-focused"
               onActivate={() => openCollections()} onClick={() => openCollections()}>
-              <FaFolder size={12} /> {activeTab === "wishlist" ? "Collections" : "Presets"}
+              <FaFolder size={12} /> {activeTab === "wishlist" ? "Collections" : "Presets"} <span className="dwb-bumper dwb-bumper-hint" aria-label="X button">X</span>
             </Focusable>
             <Focusable className="dwb-chip" focusClassName="dwb-focused"
               onActivate={pickRandom} onClick={pickRandom} onOKActionDescription="Pick a random game">
@@ -200,7 +203,7 @@ export function BrowserToolbar({
                   selectedOption={sortMode}
                   onChange={(opt) => {
                     if (opt?.data) {
-                      uiStateCache.sortCustomized = true;
+                      updateSession({ sortCustomized: true });
                       setSortMode(opt.data as SortMode);
                     }
                   }}

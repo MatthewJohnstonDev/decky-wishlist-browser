@@ -151,7 +151,7 @@ test("boundary clock schedules 30-, 90-, and 365-day release-date filter thresho
   assert.ok(active[0].ms >= 61_000 && active[0].ms <= 62_000, `expected ~61.25s delay, got ${active[0].ms}ms`);
 });
 
-test("New Deals uses Unseen/24h/7d/30d LB/RB tabs, auto-marks seen on Unseen, filters by setting, and hides ended deals", async (t) => {
+test("New Deals uses Unseen/24h/7d/30d range dropdown, auto-marks seen on Unseen, filters by setting, and hides ended deals", async (t) => {
   const changesMod = load("changes.ts", { "./utils.ts": utils });
   const typesMod = load("types.ts", {});
   function FakeGameCard(props) {
@@ -237,7 +237,8 @@ test("New Deals uses Unseen/24h/7d/30d LB/RB tabs, auto-marks seen on Unseen, fi
   const allNodes = (e) => React.isValidElement(e) ? [e, ...React.Children.toArray(e.props.children).flatMap(allNodes)] : [];
   const text = (e) => React.isValidElement(e) ? React.Children.toArray(e.props.children).map(text).join("") : String(e ?? "");
   const cardProps = () => allNodes(captured).filter((n) => n.type === FakeGameCard).map((n) => n.props);
-  const tabLabels = () => allNodes(captured).filter((n) => typeof n.props?.className === "string" && n.props.className.includes("dwb-deals-tab") && !n.props.className.includes("dwb-deals-tabs") && !n.props.className.includes("dwb-deals-tab-list")).map((n) => text(n));
+  const dropdownNode = () => allNodes(captured).find((n) => Array.isArray(n.props?.rgOptions));
+  const tabLabels = () => dropdownNode().props.rgOptions.map((o) => o.label);
   const shellNode = () => allNodes(captured).find((n) => n.props?.className === "dwb-new-deals-shell");
 
   // Opening Unseen automatically marks everything as seen once while keeping unseen deals visible for this visit
@@ -258,33 +259,19 @@ test("New Deals uses Unseen/24h/7d/30d LB/RB tabs, auto-marks seen on Unseen, fi
   cardProps()[0].onOpenDetails(cardProps()[0].game);
   assert.deepEqual(opened, [10]);
 
-  // Pressing RB cycles Unseen -> Last 24 hours -> Last 7 days -> Last 30 days and stops propagation
-  let stopped = 0;
-  const pressBumper = async (button) => {
-    await act(async () => {
-      shellNode().props.onButtonDown({
-        detail: { button, is_repeat: false },
-        stopPropagation() { stopped += 1; },
-        preventDefault() {},
-      });
-    });
+  const select = async (id) => {
+    await act(async () => { dropdownNode().props.onChange({ data: id }); });
   };
-  await pressBumper(6); // -> Last 24 hours
-  assert.equal(stopped, 1);
+  await select("24h");
   assert.deepEqual(cardProps().map((c) => c.game.appId), [10, 20]);
-
-  await pressBumper(6); // -> Last 7 days
+  await select("7d");
   assert.deepEqual(cardProps().map((c) => c.game.appId), [10, 20, 30]);
-
-  await pressBumper(6); // -> Last 30 days
+  await select("30d");
   assert.deepEqual(cardProps().map((c) => c.game.appId), [10, 20, 30, 40]);
-
-  // Wrapping back to Unseen via RB now shows 0 unseen deals because opening Unseen already marked everything seen
-  await pressBumper(6); // -> Unseen
+  // Back to Unseen shows 0 because opening Unseen already marked everything seen
+  await select("unseen");
   assert.deepEqual(cardProps().map((c) => c.game.appId), []);
-
-  // Pressing LB wraps from Unseen -> Last 30 days, and changing filterMode to all_time_low narrows to Hades only
-  await pressBumper(5); // -> Last 30 days
+  await select("30d");
   await act(async () => root.render(React.createElement(Capture, { filterMode: "all_time_low" })));
   assert.deepEqual(cardProps().map((c) => c.game.appId), [10]);
   await act(async () => root.render(React.createElement(Capture, { filterMode: "near_low" })));

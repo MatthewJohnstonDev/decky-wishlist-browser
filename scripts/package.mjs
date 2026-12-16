@@ -20,6 +20,7 @@ const REQUIRED_FILES = [
   "package.json",
   "main.py",
   "dist/index.js",
+  "dist/assets/dash.all.min.js",
   "README.md",
   "docs/browser.md",
   "docs/setup.md",

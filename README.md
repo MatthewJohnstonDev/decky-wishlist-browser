@@ -35,13 +35,13 @@ Steam can return your wishlist directly when **Game details** is public. For pri
 | LB / RB | Switch tabs or change the New Deals time range |
 | LT / RT | Switch sections or Discover feeds |
 | L3 / R3 | Search / filter |
-| Y | Change layout, badges, region and browsing preferences |
+| Y | Open Settings |
 
 See the [browser guide](docs/browser.md) for [recommendations](docs/browser.md#discover), [collections](docs/browser.md#collections-and-presets), [trailer controls](docs/browser.md#deals--details) and [deal ratings](docs/browser.md#price-history-and-best-buys).
 
 ## Optional setup
 
-Open **Quick Access → Decky → Wishlist Browser → Settings** to configure these features.
+Press **Y** in the browser or open **Quick Access → Decky → Wishlist Browser → Settings**. Use **LB / RB** to reach **Services & data**.
 
 - [IsThereAnyDeal prices](docs/setup.md#isthereanydeal-prices) — add a free API key by QR code, file or keyboard for store comparisons and price history.
 - [ITAD Waitlist](docs/setup.md#itad-waitlist) — authorise separately with OAuth to compare lists and copy games between them.

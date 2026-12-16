@@ -1,17 +1,20 @@
+import { getSession, updateSession, useSessionField } from "./browserSession";
 import { StoreSearch } from "./StoreSearch";
 import { addAppToSteamWishlist, ownedSteamIds } from "./steamClient";
 import { ChangeLog, useJournal } from "./ChangeLog";
 import { isDealStillActive, matchesDealThreshold, normalizeNewDealsFilter } from "./changes";
 import { Bundles } from "./Bundles";
 import { Waitlist, autoPush } from "./Waitlist";
-import { heroicChanged, useHeroic } from "./heroic";
-import { titleKey, updateFeedback } from "./discovery";
+import { useHeroic } from "./heroic";
+import { PAGE_CSS } from "./browserStyles";
+import { useOrganizer } from "./useOrganizer";
+import { useWishlistNavigation, useWishlistPagination } from "./useWishlistNavigation";
 import { useWishlistData } from "./useWishlistData";
 import { BrowserToolbar, SORT_OPTIONS } from "./BrowserToolbar";
 import { focusGamepadElement } from "./gamepadFocus";
 import { DEFAULT_VIEW } from "./types";
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { call, toaster } from "@decky/api";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toaster } from "@decky/api";
 import {
   GamepadButton,
   ConfirmModal,
@@ -27,13 +30,12 @@ import {
   FaSync,
   FaSlidersH,
 } from "react-icons/fa";
-import { readDocument, writeDocument } from "./userData";
 import { CollectionsModal } from "./CollectionsModal";
-import { collectionGames, randomGame, readOrganizer, storageKey, type Organizer, type Selection } from "./collections";
+import { collectionGames, randomGame, type Selection } from "./collections";
 import { FiltersModal } from "./FiltersModal";
 import { useCardMetadata, useMetadataUpdates } from "./metadata";
-import { ViewModal } from "./ViewModal";
-import { CARD_CSS, GameCard, setCountdownClockPaused } from "./GameCard";
+import { openSettings } from "./ViewModal";
+import { GameCard, setCountdownClockPaused } from "./GameCard";
 import { browserDownOrRight } from "./browserNavigation";
 import { GameDetailsPage } from "./GameDetailsPage";
 import { DISCOVER_FEEDS, DISCOVER_ORDERS, HotDealsTab, type HotDealsSummary } from "./HotDealsTab";
@@ -48,14 +50,11 @@ import {
 } from "./steamClient";
 import type {
   BrowserTab,
-  CalendarSubTab,
-  WishlistSubTab,
   DiscoverDetails,
   HotDealsSortMode,
   SteamFamilyLibrary,
   WishlistFilters,
   WishlistGame,
-  WishlistSettings,
 } from "./types";
 import {
   createResetFilters,
@@ -65,7 +64,6 @@ import {
 import {
   chunkIntoRows,
   clearSingleFilter,
-  computeLoadMoreScrollTop,
   countActiveModalFilters,
   filterAndSortWishlist,
   getActiveFilterTags,
@@ -78,275 +76,15 @@ import {
 } from "./utils";
 
 const PAGE_SIZE = 30;
-
-
-
-const PAGE_CSS = `
-  .dwb-card {
-    background: rgba(24, 34, 48, 0.92);
-    border: 2px solid rgba(255, 255, 255, 0.08);
-    border-radius: 10px;
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    box-sizing: border-box;
-    contain: layout style;
-    transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
-    cursor: pointer;
-  }
-  .dwb-card.dwb-focused,
-  .dwb-card.gpfocus {
-    transform: translateY(-2px) scale(1.015);
-    border-color: #66c0f4 !important;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), 0 0 0 2px rgba(102, 192, 244, 0.35);
-    outline: none;
-  }
-  ${CARD_CSS}
-  .dwb-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 8px 13px;
-    border-radius: 6px;
-    font-size: 12.5px;
-    font-weight: 600;
-    line-height: 1.2;
-    white-space: nowrap;
-    flex-shrink: 0;
-    background: rgba(255, 255, 255, 0.08);
-    color: #c6d4df;
-    border: 2px solid transparent;
-    cursor: pointer;
-    user-select: none;
-  }
-  .dwb-chip.dwb-chip-active {
-    background: rgba(102, 192, 244, 0.22);
-    color: #ffffff;
-    border-color: rgba(102, 192, 244, 0.65);
-  }
-  .dwb-chip.dwb-focused,
-  .dwb-chip.gpfocus {
-    border-color: #ffffff !important;
-    box-shadow: 0 0 0 2px rgba(102, 192, 244, 0.5);
-    outline: none;
-  }
-  .dwb-active-tag {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 4px 9px;
-    border-radius: 5px;
-    font-size: 11.5px;
-    font-weight: 600;
-    line-height: 1.2;
-    white-space: nowrap;
-    flex-shrink: 0;
-    background: rgba(102, 192, 244, 0.16);
-    color: #d7eeff;
-    border: 1.5px solid rgba(102, 192, 244, 0.45);
-    cursor: pointer;
-    user-select: none;
-  }
-  .dwb-active-tag.dwb-active-tag-clear {
-    background: rgba(255, 255, 255, 0.08);
-    color: #c6d4df;
-    border-color: rgba(255, 255, 255, 0.14);
-  }
-  .dwb-active-tag.dwb-focused,
-  .dwb-active-tag.gpfocus {
-    border-color: #ffffff !important;
-    box-shadow: 0 0 0 2px rgba(102, 192, 244, 0.5);
-    outline: none;
-  }
-  .dwb-filter-badge {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 18px;
-    height: 18px;
-    padding: 0 5px;
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 800;
-    background: #66c0f4;
-    color: #0d1622;
-    box-sizing: border-box;
-  }
-  /* Two lines of counters fit within the header, even during metadata scans. */
-  .dwb-summary {
-    min-width: 0;
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    overflow: hidden;
-    font-size: 12px;
-    line-height: 16px;
-    color: #c6d4df;
-    background: rgba(255,255,255,0.07);
-    padding: 0 10px;
-    border-block: 4px solid transparent;
-    border-radius: 12px;
-  }
-  .dwb-tab-bar {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-    padding-inline: 9px;
-    box-sizing: border-box;
-  }
-  .dwb-tab-group {
-    display: flex;
-    align-items: center;
-    flex-wrap: nowrap;
-    gap: 6px;
-    min-width: 0;
-  }
-  .dwb-bumper {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex: none;
-    min-width: 2.35em;
-    box-sizing: border-box;
-    padding: 2px 6px;
-    border: 1.5px solid currentColor;
-    border-radius: 10px 4px 4px 4px;
-    color: #c6d4df;
-    font-size: 12px;
-    font-weight: 700;
-    line-height: 1.1;
-    user-select: none;
-    pointer-events: none;
-  }
-  .dwb-bumper:last-child { border-radius: 4px 10px 4px 4px; }
-  @media (max-width: 1120px) {
-    .dwb-tab-bar { flex-wrap: wrap; }
-    .dwb-tab-bar .dwb-tab-group { flex-wrap: wrap; }
-  }
-  .dwb-tab-bar .dwb-chip {
-    padding: 7px 10px;
-    font-size: 12px;
-    gap: 5px;
-  }
-  .dwb-subtab-bar {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-    background: rgba(0, 0, 0, 0.22);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 8px;
-    padding: 5px 8px;
-  }
-  .dwb-subtab-bar .dwb-chip {
-    padding: 5px 10px;
-    font-size: 11.5px;
-    gap: 5px;
-  }
-  .dwb-feed-bar {
-    margin-bottom: 12px;
-    justify-content: center;
-    gap: 5px;
-  }
-  .dwb-subtab-items { display:flex; gap:inherit; flex:1; min-width:0; overflow-x:auto; scrollbar-width:none; padding:3px; }
-  .dwb-feed-bar .dwb-chip { flex:1 0 auto; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; justify-content:center; }
-  @media (max-width: 800px) {
-    .dwb-feed-bar .dwb-chip { padding: 5px 6px; }
-    .dwb-feed-bar { gap: 3px; }
-  }
-  .dwb-deals-tabs {
-    display: flex !important;
-    align-items: center;
-    gap: 6px;
-    padding: 5px 8px;
-    background: rgba(0, 0, 0, 0.24);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 8px;
-  }
-  .dwb-deals-tab-list {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex: 1;
-    min-width: 0;
-    overflow-x: auto;
-    scrollbar-width: none;
-    padding: 2px;
-  }
-  .dwb-deals-tab {
-    flex: 1 0 auto;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    padding: 7px 12px;
-    border-radius: 6px;
-    font-size: 12.5px;
-    font-weight: 700;
-    line-height: 1.2;
-    white-space: nowrap;
-    color: #a9bfd2;
-    background: transparent;
-    border: 2px solid transparent;
-    cursor: pointer;
-    user-select: none;
-    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
-  }
-  .dwb-deals-tab.is-active {
-    background: rgba(102, 192, 244, 0.22);
-    border-color: rgba(102, 192, 244, 0.6);
-    color: #ffffff;
-  }
-  .dwb-deals-tab.dwb-focused,
-  .dwb-deals-tab.gpfocus {
-    border-color: #ffffff !important;
-    box-shadow: 0 0 0 2px rgba(102, 192, 244, 0.5);
-    outline: none;
-  }
-  .dwb-sort-dropdown {
-    width: 185px;
-    min-width: 160px;
-    max-width: 185px;
-    flex-shrink: 0;
-  }
-  .dwb-sort-dropdown > div {
-    width: 100% !important;
-    min-width: 0 !important;
-    max-width: 100% !important;
-  }
-  .dwb-sort-dropdown button,
-  .dwb-sort-dropdown [role="button"] {
-    width: 100% !important;
-    min-width: 0 !important;
-    max-width: 100% !important;
-    box-sizing: border-box !important;
-    padding-top: 6px !important;
-    padding-bottom: 6px !important;
-    font-size: 12px !important;
-    white-space: nowrap !important;
-    overflow: hidden !important;
-  }
-  .dwb-page .dcc-overlay,
-  .dwb-card .dcc-overlay {
-    display: none !important;
-  }
-`;
-
 const PageStyles = React.memo(() => <style>{PAGE_CSS}</style>);
 
 export const WishlistPage: React.FC = () => {
   const [account] = useState(() => selectBrowserAccount(detectCurrentSteamId()));
-  const [activeTab, setActiveTab] = useState<BrowserTab>(() => uiStateCache.activeTab);
-  const [wishlistSubTab, setWishlistSubTab] = useState<WishlistSubTab>(() => uiStateCache.wishlistSubTab);
-  const [calendarSubTab, setCalendarSubTab] = useState<CalendarSubTab>(
-    () => uiStateCache.calendarSubTab
-  );
+  const [activeTab, setActiveTab] = useSessionField("activeTab");
+  const [wishlistSubTab, setWishlistSubTab] = useSessionField("wishlistSubTab");
+  const [calendarSubTab, setCalendarSubTab] = useSessionField("calendarSubTab");
   const [detailsPage, setDetailsPage] = useState<React.ReactElement | null>(null);
-  const { settings, setSettings, games, setGames, loading, refreshing, metadataReady, country, itadConfigured,
+  const { settings, games, setGames, loading, refreshing, metadataReady, country, itadConfigured,
     itadError, statusMessage, sortMode, setSortMode, familyLibrary, setFamilyLibrary, familyEnrichedAppIdsRef,
     loadGenRef, nowEpochSec, loadWishlist } = useWishlistData(Boolean(detailsPage));
   useEffect(() => {
@@ -359,54 +97,23 @@ export const WishlistPage: React.FC = () => {
   const readOnly = !!settings.steamIdOverride && settings.steamIdOverride !== account;
   const isNewDeals = activeTab === "wishlist" && !readOnly && wishlistSubTab === "new_deals";
   const columns = view.layout === "list" ? 1 : settings.cardsPerRow;
-  const [visibleLimit, setVisibleLimit] = useState(() => uiStateCache.visibleLimit);
-  const [calendarVisibleLimit, setCalendarVisibleLimit] = useState(() => uiStateCache.calendarVisibleLimit);
+  const [visibleLimit, setVisibleLimit] = useSessionField("visibleLimit");
+  const [calendarVisibleLimit, setCalendarVisibleLimit] = useSessionField("calendarVisibleLimit");
   const loadMoreCalendar = useCallback(() => setCalendarVisibleLimit(prev => prev + PAGE_SIZE), []);
-  const [hotDealsRefreshNonce, setHotDealsRefreshNonce] = useState(0);
+  const [hotDealsRefreshNonce, setHotDealsRefreshNonce] = useSessionField("discoverRevision");
 
-  const [libraryRefresh, setLibraryRefresh] = useState(0);
+  const [libraryRefresh, setLibraryRefresh] = useSessionField("libraryRefresh");
   const heroic = useHeroic(account, settings, libraryRefresh);
-  useEffect(() => {
-    const reload = () => {
-      if (uiStateCache.settings) setSettings(uiStateCache.settings);
-      setLibraryRefresh(n => n + 1);
-    };
-    window.addEventListener?.(heroicChanged, reload);
-    return () => window.removeEventListener?.(heroicChanged, reload);
-  }, [setSettings]);
-
-  const [organizer, setOrganizer] = useState<Organizer>({ groups: [], presets: [] });
-  const revision = useRef(0);
-  const [filters, setFilters] = useState<WishlistFilters>(() =>
-    account ? { ...uiStateCache.filters } : clearSingleFilter(uiStateCache.filters, "collectionId"));
-  useEffect(() => {
-    if (!account) return;
-    let active = true;
-    void readDocument(account, "organizer", () => readOrganizer(storageKey(account), true)).then(doc => {
-      if (!active) return;
-      revision.current = doc.revision;
-      void call<[string, string], unknown>("backups", account, "weekly").catch(() => {});
-      setOrganizer(doc.data);
-      setFilters(prev => prev.collectionId && !doc.data.groups.some(g => g.id === prev.collectionId)
-        ? clearSingleFilter(prev, "collectionId") : prev);
-    }).catch(() => {
-      if (active) toaster.toast({ title: "Collections unavailable", body: "Reopen the browser to retry." });
-    });
-    return () => { active = false; };
-  }, [account]);
+  const [filters, setFilters] = useSessionField("filters");
+  const { organizer, revision, saveOrganizer, rateMatch, dismissMatch } = useOrganizer(account);
   const [similar, setSimilar] = useState<WishlistGame>();
-  const [hotDealsSort, setHotDealsSort] = useState<HotDealsSortMode>(() =>
-    DISCOVER_FEEDS.some((opt) => opt.data === uiStateCache.hotDealsSort)
-      ? uiStateCache.hotDealsSort
-      : "for_you"
-  );
-  const [order, setOrder] = useState(() => uiStateCache.discoverOrder);
+  const [hotDealsSort] = useSessionField("hotDealsSort");
+  const [order, setOrder] = useSessionField("discoverOrder");
   const restoreFeed = useRef(false);
   const chooseFeed = useCallback((next: HotDealsSortMode) => {
-    if (next === uiStateCache.hotDealsSort) return;
+    if (next === getSession().hotDealsSort) return;
     setSimilar(undefined);
-    setOrder(switchDiscoverFeed(next));
-    setHotDealsSort(next);
+    switchDiscoverFeed(next);
     restoreFeed.current = uiStateCache.hotDealsLastAppId != null;
   }, []);
   const pickedDefault = useRef(false);
@@ -416,9 +123,7 @@ export const WishlistPage: React.FC = () => {
     if (!settings.itadApiKey && hotDealsSort === "for_you" && !similar) chooseFeed("trending");
   }, [metadataReady, settings.itadApiKey, hotDealsSort, similar, chooseFeed]);
   const chart = hotDealsSort === "popular" || hotDealsSort === "trending";
-  const [sharedFilters, setHotDealsFilters] = useState<WishlistFilters>(() => ({
-    ...uiStateCache.hotDealsFilters,
-  }));
+  const [sharedFilters, setHotDealsFilters] = useSessionField("hotDealsFilters");
   useEffect(() => {
     if (heroic.enabled) return;
     const reset = (previous: WishlistFilters) => previous.externalFilter && previous.externalFilter !== "all"
@@ -429,9 +134,7 @@ export const WishlistPage: React.FC = () => {
   // Price history is unavailable on Steam-only charts. Keep those filters for ITAD feeds.
   const hotDealsFilters = useMemo(() => chart
     ? { ...sharedFilters, historicalLowOnly: false, nearLowOnly: false } : sharedFilters, [chart, sharedFilters]);
-  const [hotDealsIncludeFamily, setHotDealsIncludeFamily] = useState<boolean>(
-    () => uiStateCache.hotDealsIncludeFamily
-  );
+  const [hotDealsIncludeFamily, setHotDealsIncludeFamily] = useSessionField("hotDealsIncludeFamily");
   const [hotDealsSummary, setHotDealsSummary] = useState<HotDealsSummary>(() => ({
     visibleCount: uiStateCache.hotDealsItems.length,
     loadedCount: uiStateCache.hotDealsItems.length,
@@ -445,141 +148,11 @@ export const WishlistPage: React.FC = () => {
   const hotDealsUnexcludedRef = useRef<WishlistGame[]>([]);
   const hotDealsCountGamesRef = useRef<((draft: WishlistFilters, includeFamilyGames: boolean) => number) | null>(null);
 
-  const enteringBrowser = useRef(true);
-  const bumperTarget = useRef<HTMLElement | null>(null);
-  const shouldRestoreScrollRef = useRef(true);
-  const keepToolbarVisibleRef = useRef(false);
-  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const restoringScrollRef = useRef(false);
-  const restoringScrollFrameRef = useRef(0);
-  const setScrollTopGuarded = useCallback((container: HTMLDivElement | null, top: number) => {
-    if (!container) return;
-    restoringScrollRef.current = true;
-    container.scrollTop = top;
-    if (typeof window.requestAnimationFrame !== "function") {
-      restoringScrollRef.current = false;
-      return;
-    }
-    if (restoringScrollFrameRef.current) {
-      window.cancelAnimationFrame(restoringScrollFrameRef.current);
-    }
-    restoringScrollFrameRef.current = window.requestAnimationFrame(() => {
-      restoringScrollFrameRef.current = 0;
-      restoringScrollRef.current = false;
-    });
-  }, []);
-  useEffect(() => () => {
-    if (restoringScrollFrameRef.current) {
-      window.cancelAnimationFrame(restoringScrollFrameRef.current);
-    }
-  }, []);
-  const cardElementRefs = useRef<Map<number, HTMLDivElement>>(new Map());
-  const cardNavRefs = useRef<Map<number, any>>(new Map());
-  const pendingLoadMoreRef = useRef<{
-    prevVisibleCount: number;
-    targetAppId: number | null;
-    savedScrollTop: number;
-  } | null>(null);
-  const pendingRemoveFocusAppIdRef = useRef<number | null>(null);
+  const {
+    enteringBrowser, bumperTarget, scrollContainerRef, restoringScrollRef, setScrollTopGuarded,
+    handleSelectTab, handleSelectCalendarSubTab, chooseNewDeals,
+  } = useWishlistNavigation(loading, isNewDeals, restoreFeed);
   const removingAppIdsRef = useRef<Set<number>>(new Set());
-
-  useLayoutEffect(() => {
-    enteringBrowser.current = false;
-    restoreFeed.current = false;
-    const target = bumperTarget.current;
-    bumperTarget.current = null;
-    if (target?.isConnected) focusGamepadElement(null, target);
-  }, [activeTab, hotDealsSort]);
-
-  useEffect(() => {
-    uiStateCache.activeTab = activeTab;
-  }, [activeTab]);
-
-  useEffect(() => {
-    uiStateCache.wishlistSubTab = wishlistSubTab;
-  }, [wishlistSubTab]);
-
-  useEffect(() => {
-    uiStateCache.calendarSubTab = calendarSubTab;
-  }, [calendarSubTab]);
-
-  useEffect(() => {
-    uiStateCache.filters = filters;
-  }, [filters]);
-
-  useEffect(() => {
-    uiStateCache.sortMode = sortMode;
-  }, [sortMode]);
-
-  useEffect(() => {
-    uiStateCache.visibleLimit = visibleLimit;
-  }, [visibleLimit]);
-
-  useEffect(() => {
-    uiStateCache.calendarVisibleLimit = calendarVisibleLimit;
-  }, [calendarVisibleLimit]);
-
-  useEffect(() => {
-    uiStateCache.discoverOrder = order;
-  }, [order]);
-
-  useEffect(() => {
-    uiStateCache.hotDealsFilters = sharedFilters;
-  }, [sharedFilters]);
-
-  useEffect(() => {
-    uiStateCache.hotDealsIncludeFamily = hotDealsIncludeFamily;
-  }, [hotDealsIncludeFamily]);
-
-  useEffect(() => {
-    if (games.length > 0) {
-      uiStateCache.games = games;
-    }
-  }, [games]);
-
-  const handleSelectTab = useCallback((tab: BrowserTab) => {
-    shouldRestoreScrollRef.current = false;
-    keepToolbarVisibleRef.current = true;
-    setActiveTab(tab);
-  }, []);
-
-  const handleSelectCalendarSubTab = useCallback((subTab: CalendarSubTab) => {
-    shouldRestoreScrollRef.current = false;
-    keepToolbarVisibleRef.current = true;
-    setCalendarSubTab(subTab);
-  }, []);
-
-  useLayoutEffect(() => {
-    const container = scrollContainerRef.current;
-    if (!container) return;
-    const keepToolbar = keepToolbarVisibleRef.current;
-    keepToolbarVisibleRef.current = false;
-    if (keepToolbar) {
-      setScrollTopGuarded(container, 0);
-      return;
-    }
-    if (activeTab === "hot_deals") {
-      shouldRestoreScrollRef.current = false;
-      if (uiStateCache.hotDealsScrollTop <= 0 && uiStateCache.hotDealsLastAppId === null) {
-        setScrollTopGuarded(container, 0);
-      }
-      return;
-    }
-    if (loading || !shouldRestoreScrollRef.current) return;
-    shouldRestoreScrollRef.current = false;
-    const savedTop = isNewDeals ? 0 :
-      activeTab === "calendar"
-        ? calendarSubTab === "recent"
-          ? uiStateCache.recentScrollTop
-          : uiStateCache.calendarScrollTop
-        : uiStateCache.scrollTop;
-    setScrollTopGuarded(container, savedTop);
-    if (savedTop <= 0 || typeof window.requestAnimationFrame !== "function") return;
-    const frame = window.requestAnimationFrame(() => {
-      setScrollTopGuarded(scrollContainerRef.current, savedTop);
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [loading, activeTab, wishlistSubTab, isNewDeals, calendarSubTab, setScrollTopGuarded]);
 
   // Reset pagination only when filters or sort change after mount
   const prevFilterSortKeyRef = useRef(JSON.stringify({ filters, sortMode }));
@@ -654,7 +227,6 @@ export const WishlistPage: React.FC = () => {
               inFamily: prev.inFamily || Object.keys(enriched).length > 0,
               copiesByAppId: { ...prev.copiesByAppId, ...enriched },
             };
-            uiStateCache.familyLibrary = next;
             return next;
           });
         }
@@ -715,147 +287,13 @@ export const WishlistPage: React.FC = () => {
     [visibleGames, columns]
   );
 
-  // Keep viewport anchored near the newly revealed row when clicking Load More
-  // instead of following the shifted/unmounted button to the bottom of the new page.
-  useLayoutEffect(() => {
-    const pending = pendingLoadMoreRef.current;
-    if (!pending) return;
-    if (visibleGames.length <= pending.prevVisibleCount) return;
-
-    pendingLoadMoreRef.current = null;
-    const container = scrollContainerRef.current;
-    const targetAppId =
-      pending.targetAppId !== null &&
-      visibleGames.some((g) => g.appId === pending.targetAppId)
-        ? pending.targetAppId
-        : visibleGames[pending.prevVisibleCount]?.appId ?? null;
-
-    const getDesiredScrollTop = (cardEl: HTMLDivElement | null): number => {
-      if (!container || !cardEl) {
-        return pending.savedScrollTop;
-      }
-      const containerRect = container.getBoundingClientRect();
-      const cardRect = cardEl.getBoundingClientRect();
-      const cardTop = cardRect.top - containerRect.top + container.scrollTop;
-      const cardBottom = cardTop + cardRect.height;
-      return computeLoadMoreScrollTop(
-        pending.savedScrollTop,
-        container.clientHeight,
-        cardTop,
-        cardBottom
-      );
-    };
-
-    const isCardFocused = (cardEl: HTMLDivElement | null): boolean =>
-      Boolean(
-        cardEl &&
-          (cardEl.classList.contains("gpfocus") ||
-            cardEl.classList.contains("dwb-focused") ||
-            cardEl.ownerDocument?.activeElement === cardEl)
-      );
-
-    const alignToFirstNewCard = () => {
-      const cardEl = targetAppId !== null ? cardElementRefs.current.get(targetAppId) ?? null : null;
-      const navHandle = targetAppId !== null ? cardNavRefs.current.get(targetAppId) ?? null : null;
-
-      if (container) {
-        container.scrollTop = pending.savedScrollTop;
-      }
-
-      if (cardEl || navHandle) {
-        focusGamepadElement(navHandle, cardEl);
-      }
-
-      if (container) {
-        const nextScrollTop = getDesiredScrollTop(cardEl);
-        container.scrollTop = nextScrollTop;
-        uiStateCache.scrollTop = nextScrollTop;
-      }
-    };
-
-    alignToFirstNewCard();
-
-    let frame2 = 0;
-    const frame1 = window.requestAnimationFrame(() => {
-      const cardEl = targetAppId !== null ? cardElementRefs.current.get(targetAppId) ?? null : null;
-      const desired = getDesiredScrollTop(cardEl);
-      if (!isCardFocused(cardEl) || (container && Math.abs(container.scrollTop - desired) > 8)) {
-        alignToFirstNewCard();
-      }
-
-      frame2 = window.requestAnimationFrame(() => {
-        const el = targetAppId !== null ? cardElementRefs.current.get(targetAppId) ?? null : null;
-        const targetTop = getDesiredScrollTop(el);
-        if (!isCardFocused(el) || (container && Math.abs(container.scrollTop - targetTop) > 8)) {
-          alignToFirstNewCard();
-        }
-      });
-    });
-
-    return () => {
-      window.cancelAnimationFrame(frame1);
-      if (frame2) {
-        window.cancelAnimationFrame(frame2);
-      }
-    };
-  }, [visibleGames]);
-
-  // Restore focus to a neighboring card after removing a game from Wishlist.
-  useLayoutEffect(() => {
-    const nextAppId = pendingRemoveFocusAppIdRef.current;
-    if (nextAppId === null) return;
-    pendingRemoveFocusAppIdRef.current = null;
-    const frame = window.requestAnimationFrame(() => {
-      const cardEl = cardElementRefs.current.get(nextAppId) ?? null;
-      const navHandle = cardNavRefs.current.get(nextAppId) ?? null;
-      if (cardEl || navHandle) {
-        focusGamepadElement(navHandle, cardEl);
-      }
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [visibleGames]);
-
-  const handleLoadMore = () => {
-    const container = scrollContainerRef.current;
-    const savedScrollTop = container ? container.scrollTop : uiStateCache.scrollTop;
-    const prevVisibleCount = visibleGames.length;
-    const targetAppId = filteredGames[prevVisibleCount]?.appId ?? null;
-
-    pendingLoadMoreRef.current = {
-      prevVisibleCount,
-      targetAppId,
-      savedScrollTop,
-    };
-
-    // Blur Load More before rows are inserted above it so the browser does not
-    // auto-scroll to keep the shifted button in view.
-    const activeEl = container?.ownerDocument?.activeElement as HTMLElement | null;
-    if (activeEl && activeEl !== container?.ownerDocument?.body) {
-      activeEl.blur?.();
-    }
-
-    setVisibleLimit((prev) => prev + PAGE_SIZE);
-  };
+  const {
+    cardNavRefs, pendingRemoveFocusAppIdRef, handleLoadMore, registerCardElement, registerCardNav,
+  } = useWishlistPagination(visibleGames, filteredGames, scrollContainerRef, PAGE_SIZE);
 
   const summary = useMemo(() => summarizeWishlist(gamesWithFamily, nowEpochSec), [gamesWithFamily, nowEpochSec]);
   const visibleGamesRef = useRef(visibleGames);
   visibleGamesRef.current = visibleGames;
-
-  const registerCardElement = useCallback((appId: number, el: HTMLDivElement | null) => {
-    if (el) {
-      cardElementRefs.current.set(appId, el);
-    } else {
-      cardElementRefs.current.delete(appId);
-    }
-  }, []);
-
-  const registerCardNav = useCallback((appId: number, handle: any) => {
-    if (handle) {
-      cardNavRefs.current.set(appId, handle);
-    } else {
-      cardNavRefs.current.delete(appId);
-    }
-  }, []);
 
   const handleOpenSteamStoreForGame = useCallback((game: WishlistGame) => {
     openSteamStorePage(game.appId);
@@ -904,20 +342,7 @@ export const WishlistPage: React.FC = () => {
     [scanMc, scopedGames]
   );
 
-  const openView = () => showModal(
-    <ViewModal initial={view} settings={settings} onSave={async (changes) => {
-      const saved = await call<[Partial<WishlistSettings>], WishlistSettings>("save_settings", changes);
-      uiStateCache.settings = saved;
-      setSettings(saved);
-      if (changes.defaultSort) {
-        uiStateCache.sortCustomized = false;
-        setSortMode(saved.defaultSort);
-      }
-      if (saved.country !== settings.country || saved.itadDrmFilter !== settings.itadDrmFilter) {
-        void loadWishlist(true);
-      }
-    }} />
-  );
+  const openView = () => openSettings("display");
 
   const pageCards = (direction: number) => {
     const container = scrollContainerRef.current;
@@ -1048,11 +473,7 @@ export const WishlistPage: React.FC = () => {
           const neighbor = currentVisible[idx + 1] ?? currentVisible[idx - 1] ?? null;
           pendingRemoveFocusAppIdRef.current = neighbor ? neighbor.appId : null;
         }
-        setGames((prev) => {
-          const next = prev.filter((g) => g.appId !== game.appId);
-          uiStateCache.games = next;
-          return next;
-        });
+        setGames(prev => prev.filter(g => g.appId !== game.appId));
         toaster.toast({
           title: "Wishlist Browser",
           body: `Removed "${game.name}" from your Steam Wishlist.`,
@@ -1102,7 +523,6 @@ export const WishlistPage: React.FC = () => {
         },
         ...prev,
       ];
-      uiStateCache.games = next;
       return next;
     });
   }, [account]);
@@ -1163,43 +583,10 @@ export const WishlistPage: React.FC = () => {
     setFilters((prev) => clearSingleFilter(prev, key));
   };
 
-  const saveOrganizer = useCallback(async (next: Organizer) => {
-    if (!revision.current) throw new Error("Collections unavailable");
-    revision.current = await writeDocument(account, "organizer", revision.current, next);
-    setOrganizer(next);
-    setFilters(prev => prev.collectionId && !next.groups.some(g => g.id === prev.collectionId)
-      ? clearSingleFilter(prev, "collectionId") : prev);
-  }, [account]);
-
-  const rateMatch = useCallback(async (game: WishlistGame, direction: 1 | -1 | 0) => {
-    if (!account || account !== detectCurrentSteamId()) return false;
-    try {
-      await saveOrganizer({ ...organizer, feedback: updateFeedback(organizer.feedback, game, direction) });
-      toaster.toast({ title: direction ? "For You updated" : "Feedback removed", body: game.name });
-      return true;
-    } catch {
-      toaster.toast({ title: "Couldn’t save feedback", body: "Reopen the browser and try again." });
-      return false;
-    }
-  }, [account, organizer, saveOrganizer]);
-
-  const dismissMatch = useCallback(async (game: WishlistGame) => {
-    const hidden = new Set(organizer.hiddenRecommendations);
-    hidden.add(titleKey(game.name));
-    try {
-      await saveOrganizer({ ...organizer, hiddenRecommendations: [...hidden] });
-      toaster.toast({ title: "Hidden from For You", body: "Restore hidden games in Discover → Presets." });
-      return true;
-    } catch {
-      toaster.toast({ title: "Couldn’t hide recommendation", body: "Reopen the browser and try again." });
-      return false;
-    }
-  }, [organizer, saveOrganizer]);
-
   const applySelection = useCallback((selection: Selection) => {
     if (selection.mode === "wishlist") {
       uiStateCache.scrollTop = 0;
-      uiStateCache.sortCustomized = true;
+      updateSession({ sortCustomized: true });
       setWishlistSubTab("all");
       setFilters(selection.filters);
       setSortMode(selection.sort);
@@ -1210,7 +597,6 @@ export const WishlistPage: React.FC = () => {
       uiStateCache.hotDealsLastAppId = null;
       setHotDealsFilters(selection.filters);
       setSimilar(undefined);
-      setHotDealsSort(selection.sort);
       setOrder(selection.order ?? "default");
       setHotDealsIncludeFamily(selection.includeFamily);
     }
@@ -1255,7 +641,6 @@ export const WishlistPage: React.FC = () => {
     uiStateCache.hotDealsScrollTop = 0;
     uiStateCache.hotDealsLastAppId = null;
     setSimilar(game);
-    setHotDealsSort("for_you");
     setActiveTab("hot_deals");
     if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = 0;
   }, []);
@@ -1330,11 +715,6 @@ export const WishlistPage: React.FC = () => {
     setWishlistSubTab("all");
     setFilters(previous => ({ ...previous, collectionId }));
   };
-  const chooseNewDeals = () => {
-    shouldRestoreScrollRef.current = false;
-    keepToolbarVisibleRef.current = true;
-    setWishlistSubTab("new_deals");
-  };
   const currentHasAnyFilters =
     activeTab === "hot_deals" ? hasActiveHotDealsFilters : hasActiveFilters;
 
@@ -1390,10 +770,8 @@ export const WishlistPage: React.FC = () => {
               // Move focus before the previous tab's card tree unmounts.
               const tab = scrollContainerRef.current?.querySelectorAll<HTMLElement>(".dwb-tab-bar .dwb-tab-group:first-child > .dwb-chip")[index];
               bumperTarget.current = tab ?? null;
-              shouldRestoreScrollRef.current = false;
-              keepToolbarVisibleRef.current = true;
               if (tab) focusGamepadElement(null, tab);
-              setActiveTab(tabs[index]);
+              handleSelectTab(tabs[index]);
             }
           } else if (button === GamepadButton.TRIGGER_LEFT || button === GamepadButton.TRIGGER_RIGHT) {
             const step = button === GamepadButton.TRIGGER_LEFT ? -1 : 1;
@@ -1406,9 +784,7 @@ export const WishlistPage: React.FC = () => {
                 chooseFeed(DISCOVER_FEEDS[next].data);
               } else if (activeTab === "calendar") {
                 next = calendarSubTab === "upcoming" ? 1 : 0;
-                shouldRestoreScrollRef.current = false;
-                keepToolbarVisibleRef.current = true;
-                setCalendarSubTab(next ? "recent" : "upcoming");
+                handleSelectCalendarSubTab(next ? "recent" : "upcoming");
               } else {
                 const sections: Array<string | undefined> = readOnly
                   ? [undefined, ...organizer.groups.map(g => g.id)]
@@ -1435,6 +811,8 @@ export const WishlistPage: React.FC = () => {
             if (!is_repeat) handleOpenSearch();
           } else if ((activeTab === "wishlist" && !isNewDeals || activeTab === "hot_deals" && hotDealsSort !== "bundles") && button === GamepadButton.RSTICK_CLICK) {
             if (!is_repeat) handleOpenFilters();
+          } else if ((activeTab === "wishlist" && !isNewDeals || activeTab === "hot_deals" && hotDealsSort !== "bundles") && button === GamepadButton.SECONDARY) {
+            if (!is_repeat) openCollections();
           } else return;
           event.stopPropagation();
           event.preventDefault();
@@ -1542,7 +920,7 @@ export const WishlistPage: React.FC = () => {
 
         <Focusable flow-children="row" style={{ display: "flex", flexShrink: 0, gap: 8 }}>
           <DialogButton onClick={openView} style={{ width: "auto", minWidth: 90, padding: "8px 14px" }}>
-            <FaSlidersH size={12} /> Settings
+            <FaSlidersH size={12} /> Settings <span className="dwb-bumper dwb-bumper-hint" aria-label="Y button">Y</span>
           </DialogButton>
           <DialogButton
             onClick={() => {
@@ -1696,8 +1074,8 @@ export const WishlistPage: React.FC = () => {
             color: "#c6d4df",
           }}
         >
-          Tip: Add a free IsThereAnyDeal API key (from isthereanydeal.com/dev/app/) in Quick Access
-          Menu → Wishlist Browser to unlock <strong>Historical Lows</strong> and multi-store deal
+          Tip: Add a free IsThereAnyDeal API key (from isthereanydeal.com/dev/app/) in Settings →
+          Services &amp; data to unlock <strong>Historical Lows</strong> and multi-store deal
           comparisons.
         </div>
       )}

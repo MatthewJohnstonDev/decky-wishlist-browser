@@ -1,3 +1,4 @@
+import * as session from "../src/browserSession.ts";
 import { horizontalTarget, verticalTarget, revealControl } from "../src/detailNavigation.ts";
 import { browserDownOrRight } from "../src/browserNavigation.ts";
 import assert from "node:assert/strict";
@@ -76,11 +77,11 @@ test("Bumper entry to Discover does not restore a cached card over the tab", asy
     .props.onButtonDown({ detail: { button }, stopPropagation() {}, preventDefault() {} }));
   for (const button of [6, 6, 5]) {
     await press(button);
-    if (ui.uiStateCache.activeTab === "hot_deals") {
+    if (session.getSession().activeTab === "hot_deals") {
       assert.equal(nodes(view.page).find(n => n.props.restoreCardFocus !== undefined).props.restoreCardFocus, false);
     }
   }
-  assert.equal(ui.uiStateCache.activeTab, "hot_deals");
+  assert.equal(session.getSession().activeTab, "hot_deals");
 });
 
 test("browser Back has paths to Settings, active tab, filters and game cards", () => {
@@ -306,30 +307,30 @@ test("Bumper tab switches and Calendar triggers keep focused toolbar controls vi
 
   // Wishlist -> Discover via RB keeps toolbar visible (scrollTop = 0)
   await press(6);
-  assert.equal(cache.activeTab, "hot_deals");
+  assert.equal(session.getSession().activeTab, "hot_deals");
   assert.equal(container.scrollTop, 0);
 
   // Discover -> Calendar via RB keeps toolbar visible even with saved calendarScrollTop
   container.scrollTop = 400;
   await press(6);
-  assert.equal(cache.activeTab, "calendar");
+  assert.equal(session.getSession().activeTab, "calendar");
   assert.equal(container.scrollTop, 0);
 
   // Calendar Upcoming -> Recent via RT keeps focused subtab chip visible even with saved recentScrollTop
   container.scrollTop = 500;
   await press(8);
-  assert.equal(cache.calendarSubTab, "recent");
+  assert.equal(session.getSession().calendarSubTab, "recent");
   assert.equal(container.scrollTop, 0);
 
   // Calendar -> Wishlist via RB keeps toolbar visible even with saved scrollTop
   container.scrollTop = 450;
   await press(6);
-  assert.equal(cache.activeTab, "wishlist");
+  assert.equal(session.getSession().activeTab, "wishlist");
   assert.equal(container.scrollTop, 0);
 
   // Wishlist All -> New Deals via RT keeps focused subtab chip visible
   container.scrollTop = 300;
   await press(8);
-  assert.equal(cache.wishlistSubTab, "new_deals");
+  assert.equal(session.getSession().wishlistSubTab, "new_deals");
   assert.equal(container.scrollTop, 0);
 });

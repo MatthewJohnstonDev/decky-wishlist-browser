@@ -1,79 +1,174 @@
 """Versioned, portable backups. Never copy the settings file or OAuth credentials."""
+from __future__ import annotations
+
 import hashlib
 import json
 import os
 import re
 import time
 from pathlib import Path
-from .user_data import document
+from typing import TYPE_CHECKING, Any
+
 from .steam import validate_settings
+from .user_data import document
 
-PREFERENCES = ("country", "hltbDisplay", "autoFetchHltb", "cardsPerRow", "cardView",
-               "defaultSort", "itadShops", "itadDrmFilter", "heroicHideRecommendations",
-               "newDealsFilter", "newDealsNotify")
+if TYPE_CHECKING:
+    from main import Plugin
+
+PREFERENCES = (
+    "country", "hltbDisplay", "autoFetchHltb", "cardsPerRow", "cardView",
+    "defaultSort", "itadShops", "itadDrmFilter", "heroicHideRecommendations",
+    "newDealsFilter", "newDealsNotify",
+)
+WEEK_SECONDS = 7 * 24 * 60 * 60
+MAX_BACKUP_BYTES = 16_000_000
+WEEKLY_LIMIT = 5
 
 
-def strings(values):
-    return isinstance(values, list) and all(isinstance(v, str) for v in values)
+def _strings(values: object) -> bool:
+    return isinstance(values, list) and all(isinstance(value, str) for value in values)
 
 
-def validate(data):
-    if not isinstance(data, dict) or not strings(data.get("hiddenRecommendations", [])):
+def _validate_preset(preset: dict[str, Any]) -> None:
+    filters = preset.get("filters")
+    if (
+        preset.get("mode") not in ("wishlist", "hot_deals")
+        or not isinstance(preset.get("sort"), str)
+        or not isinstance(filters, dict)
+        or not isinstance(filters.get("searchQuery"), str)
+    ):
+        raise ValueError("Invalid preset")
+    if not _strings(filters.get("includeTags", [])) or not _strings(filters.get("excludeTags", [])):
+        raise ValueError("Invalid tags")
+    features = filters.get("features", [])
+    if not isinstance(features, list) or any(type(feature) is not int for feature in features):
+        raise ValueError("Invalid features")
+    for key, value in filters.items():
+        if key not in ("features", "includeTags", "excludeTags") and isinstance(value, (list, dict)):
+            raise ValueError("Invalid filter")
+
+
+def validate(data: dict[str, Any]) -> None:
+    if not isinstance(data, dict) or not _strings(data.get("hiddenRecommendations", [])):
         raise ValueError("Invalid organizer")
     for key in ("groups", "presets"):
-        rows = data[key]
-        if not isinstance(rows, list) or any(not isinstance(row.get("name"), str)
-                or not isinstance(row.get("id"), str) for row in rows):
+        rows = data.get(key)
+        if not isinstance(rows, list):
             raise ValueError("Invalid saved names")
+        for row in rows:
+            if not isinstance(row, dict) or not all(isinstance(row.get(field), str) for field in ("name", "id")):
+                raise ValueError("Invalid saved names")
     for group in data["groups"]:
-        if not isinstance(group["appIds"], list) or any(type(i) is not int or i <= 0 for i in group["appIds"]):
+        app_ids = group.get("appIds")
+        if not isinstance(app_ids, list) or any(type(app_id) is not int or app_id <= 0 for app_id in app_ids):
             raise ValueError("Invalid app IDs")
-    for p in data["presets"]:
-        f = p["filters"]
-        if p["mode"] not in ("wishlist", "hot_deals") or not isinstance(p["sort"], str) or not isinstance(f["searchQuery"], str):
-            raise ValueError("Invalid preset")
-        if not strings(f.get("includeTags", [])) or not strings(f.get("excludeTags", [])):
-            raise ValueError("Invalid tags")
-        if not isinstance(f.get("features", []), list) or any(type(i) is not int for i in f.get("features", [])):
-            raise ValueError("Invalid features")
-        if any(isinstance(v, (list, dict)) for k, v in f.items() if k not in ("features", "includeTags", "excludeTags")):
-            raise ValueError("Invalid filter")
-    if not isinstance(data.get("feedback", []), list):
+    for preset in data["presets"]:
+        _validate_preset(preset)
+    feedback = data.get("feedback", [])
+    if not isinstance(feedback, list):
         raise ValueError("Invalid feedback")
-    for g in data.get("feedback", []):
-        if type(g["appId"]) is not int or not isinstance(g["name"], str) or not strings(g["tags"]) or g["direction"] not in (-1, 1):
+    for rating in feedback:
+        if (
+            not isinstance(rating, dict)
+            or type(rating.get("appId")) is not int
+            or not isinstance(rating.get("name"), str)
+            or not _strings(rating.get("tags"))
+            or rating.get("direction") not in (-1, 1)
+        ):
             raise ValueError("Invalid rating")
 
 
-def merge(current, saved):
+def merge(current: dict[str, Any], saved: dict[str, Any]) -> dict[str, Any]:
     result = {**saved, **current}
     for key, field in (("groups", "id"), ("presets", "id"), ("feedback", "appId")):
-        index = {r[field]: r for r in current.get(key, [])}
+        index = {row[field]: dict(row) for row in current.get(key, [])}
         for row in saved.get(key, []):
-            value = index.setdefault(row[field], row)
+            existing = index.setdefault(row[field], dict(row))
             if key == "groups":
-                value["appIds"] = list(dict.fromkeys(value["appIds"] + row["appIds"]))
+                existing["appIds"] = list(dict.fromkeys(existing["appIds"] + row["appIds"]))
         result[key] = list(index.values())
     result["feedback"] = result["feedback"][:100]
-    result["hiddenRecommendations"] = sorted(set(current.get("hiddenRecommendations", [])) |
-                                             set(saved.get("hiddenRecommendations", [])))
+    result["hiddenRecommendations"] = sorted(
+        set(current.get("hiddenRecommendations", [])) | set(saved.get("hiddenRecommendations", []))
+    )
     return result
 
 
-def backup(plugin, home, account, action, name="", digest=""):
+def _create(
+    plugin: Plugin, path: Path, account: str, organizer: dict[str, Any],
+) -> None:
+    data = {
+        "version": 2,
+        "account": account,
+        "organizer": organizer,
+        "preferences": {key: plugin._settings[key] for key in PREFERENCES},
+    }
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf8") as output:
+            json.dump(data, output, ensure_ascii=False, indent=2, allow_nan=False)
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+
+
+def _read_backup(path: Path, account: str) -> tuple[dict[str, Any], str]:
+    with path.open("rb") as source:
+        raw = source.read(MAX_BACKUP_BYTES + 1)
+    if len(raw) > MAX_BACKUP_BYTES:
+        raise ValueError("Backup too large")
+    data = json.loads(raw)
+    if not isinstance(data, dict) or data.get("version") != 2 or data.get("account") != account:
+        raise ValueError("Wrong account or version")
+    validate(data.get("organizer"))
+    if not isinstance(data.get("preferences"), dict):
+        raise ValueError("Invalid preferences")
+    data["preferences"] = validate_settings(data["preferences"])
+    return data, hashlib.sha256(raw).hexdigest()
+
+
+def _restore(
+    plugin: Plugin, account: str, action: str, data: dict[str, Any],
+) -> dict[str, bool]:
+    directory = plugin.settings_path.parent
+    snapshot = document(directory, account, "organizer")
+    current = snapshot.get("data", {"groups": [], "presets": []})
+    saved = data["organizer"]
+    if action == "merge":
+        saved = merge(current, saved)
+    result = document(directory, account, "organizer", snapshot["revision"], saved)
+    if not result["saved"]:
+        raise ValueError("Organizer changed")
+    if action == "replace":
+        try:
+            plugin._save_settings_sync({key: data["preferences"][key] for key in PREFERENCES})
+        except Exception:
+            # Never overwrite a newer edit during rollback.
+            rollback = document(directory, account, "organizer", result["revision"], current)
+            if not rollback["saved"]:
+                raise ValueError("Settings restore failed and organizer changed during rollback")
+            raise
+    return {"saved": True}
+
+
+def backup(
+    plugin: Plugin, home: str, account: str, action: str, name: str = "", digest: str = "",
+) -> dict[str, Any]:
     if not re.fullmatch("[0-9]{17}", account):
         raise ValueError("Sign in first")
     directory = plugin.settings_path.parent
-    flag = directory / ("weekly-" + account)
+    flag = directory / f"weekly-{account}"
     if action == "weekly" and not flag.exists():
         return {}
+
     root = Path(home) / "Downloads" / "Wishlist Browser"
     root.mkdir(exist_ok=True, parents=True)
     if root.is_symlink():
         raise ValueError("Invalid directory")
-    files = sorted((p for p in root.glob("*.json") if p.is_file() and not p.is_symlink()),
-                   key=lambda p: p.stat().st_mtime, reverse=True)
-    weekly = [p for p in files if re.fullmatch("weekly-" + account + "-[0-9]+.json", p.name)]
+    files = sorted(
+        (path for path in root.glob("*.json") if path.is_file() and not path.is_symlink()),
+        key=lambda path: path.stat().st_mtime, reverse=True,
+    )
     if action == "toggle":
         if flag.exists():
             flag.unlink()
@@ -81,48 +176,34 @@ def backup(plugin, home, account, action, name="", digest=""):
             flag.parent.mkdir(exist_ok=True, parents=True)
             flag.touch()
     if action in ("list", "toggle"):
-        return {"files": [p.name for p in files if account in p.name or not re.search("[0-9]{17}", p.name)],
-                "weekly": flag.exists(), "directory": str(root)}
-    if action == "weekly" and (not flag.exists() or weekly and time.time() - weekly[0].stat().st_mtime < 604800):
-        return {}
-    doc = document(directory, account, "organizer")
-    current = doc.get("data", {"groups": [], "presets": []})
+        return {
+            "files": [path.name for path in files if account in path.name or not re.search("[0-9]{17}", path.name)],
+            "weekly": flag.exists(),
+            "directory": str(root),
+        }
     if action in ("weekly", "create"):
-        data = {"version": 2, "account": account, "organizer": current,
-                "preferences": {k: plugin._settings[k] for k in PREFERENCES}}
+        weekly = [path for path in files if re.fullmatch(rf"weekly-{account}-[0-9]+\.json", path.name)]
+        if action == "weekly" and weekly and time.time() - weekly[0].stat().st_mtime < WEEK_SECONDS:
+            return {}
+        snapshot = document(directory, account, "organizer")
         path = root / f"{action}-{account}-{int(time.time() * 1000)}.json"
-        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf8") as out:
-            json.dump(data, out, ensure_ascii=False, indent=2, allow_nan=False)
+        _create(plugin, path, account, snapshot.get("data", {"groups": [], "presets": []}))
         if action == "weekly":
-            for old in weekly[4:]:
+            for old in weekly[WEEKLY_LIMIT - 1:]:
                 old.unlink()
         return {"created": path.name}
-    path = next(p for p in files if p.name == name)
-    if path.stat().st_size > 16_000_000:
-        raise ValueError("Backup too large")
-    raw = path.read_bytes()
-    signature = hashlib.sha256(raw).hexdigest()
-    data = json.loads(raw)
-    if data["version"] != 2 or data["account"] != account:
-        raise ValueError("Wrong account or version")
-    saved = data["organizer"]
-    validate(saved)
-    prefs = validate_settings(data["preferences"])
+
+    path = next((candidate for candidate in files if candidate.name == name), None)
+    if path is None:
+        raise ValueError("Backup not found")
+    data, signature = _read_backup(path, account)
     if action == "preview":
-        return {"digest": signature, "name": name, "collections": len(saved["groups"]),
-                "presets": len(saved["presets"]), "ratings": len(saved.get("feedback", [])),
-                "hidden": len(saved.get("hiddenRecommendations", []))}
+        saved = data["organizer"]
+        return {
+            "digest": signature, "name": name, "collections": len(saved["groups"]),
+            "presets": len(saved["presets"]), "ratings": len(saved.get("feedback", [])),
+            "hidden": len(saved.get("hiddenRecommendations", [])),
+        }
     if action not in ("replace", "merge") or signature != digest:
         raise ValueError("Preview this file first")
-    if action == "merge":
-        saved = merge(current, saved)
-    result = document(directory, account, "organizer", doc["revision"], saved)
-    if not result["saved"]:
-        raise ValueError("Organizer changed")
-    if action == "replace":
-        try:
-            plugin._save_settings_sync({k: prefs[k] for k in PREFERENCES})
-        except Exception:
-            document(directory, account, "organizer", result["revision"], current)
-            raise
-    return {"saved": True}
+    return _restore(plugin, account, action, data)

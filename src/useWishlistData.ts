@@ -1,10 +1,11 @@
+import { getSession, useSessionField } from "./browserSession";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { call } from "@decky/api";
-import { DEFAULT_SETTINGS, type WishlistSettings, type WishlistResponse, type WishlistGame,
-  type SteamFamilyLibrary, type SortMode } from "./types";
+import { type WishlistSettings, type WishlistResponse, type WishlistGame,
+  type SteamFamilyLibrary } from "./types";
 import { clearSteamClientCaches, detectCountryCode, detectCurrentSteamId, fetchSteamFamilyLibrary,
   readClientFamilyLibrary, readClientWishlistAppIds } from "./steamClient";
-import { applyWishlistResponseToCache, getWishlistRequestKey, subscribeHotDealsItems, uiStateCache, WISHLIST_CACHE_TTL_MS } from "./uiStateCache";
+import { applyWishlistResponseToCache, getWishlistRequestKey, subscribeHotDealsItems, useCachedField, uiStateCache, WISHLIST_CACHE_TTL_MS } from "./uiStateCache";
 import { offerExpiry } from "./utils";
 
 const DAY_SEC = 86400;
@@ -55,21 +56,22 @@ function sameCopiesMap(a: Record<number, number>, b: Record<number, number>): bo
 }
 
 export function useWishlistData(paused: boolean = false) {
-  const [settings, setSettings] = useState<WishlistSettings>(
-    () => uiStateCache.settings ?? DEFAULT_SETTINGS
-  );
-  const [games, setGames] = useState<WishlistGame[]>(() => uiStateCache.games);
+  const [settings, setSettings] = useSessionField("settings");
+  const [games, setGames] = useCachedField("games");
   const [loading, setLoading] = useState(() => uiStateCache.games.length === 0);
   const [refreshing, setRefreshing] = useState(false);
   const [metadataReady, setMetadataReady] = useState(false);
-  const [country, setCountry] = useState(() => uiStateCache.country);
-  const [itadConfigured, setItadConfigured] = useState(() => uiStateCache.itadConfigured);
-  const [itadError, setItadError] = useState<string | null>(() => uiStateCache.itadError);
+  const [country] = useCachedField("country");
+  const [itadConfigured] = useCachedField("itadConfigured");
+  const [itadError] = useCachedField("itadError");
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [sortMode, setSortMode] = useState<SortMode>(() => uiStateCache.sortMode);
-  const [familyLibrary, setFamilyLibrary] = useState<SteamFamilyLibrary>(
-    () => uiStateCache.familyLibrary ?? readClientFamilyLibrary()
-  );
+  const [sortMode, setSortMode] = useSessionField("sortMode");
+  const [cachedFamily, setCachedFamily] = useCachedField("familyLibrary");
+  const [initialFamily] = useState(() => cachedFamily ?? readClientFamilyLibrary());
+  const familyLibrary = cachedFamily ?? initialFamily;
+  const setFamilyLibrary = useCallback((change: (previous: SteamFamilyLibrary) => SteamFamilyLibrary) => {
+    setCachedFamily(previous => change(previous ?? initialFamily));
+  }, [initialFamily, setCachedFamily]);
   const familyEnrichedAppIdsRef = useRef<Set<number>>(new Set());
   const loadGenRef = useRef(0);
   const [nowEpochSec, setNowEpochSec] = useState<number>(() => Date.now() / 1000);
@@ -104,7 +106,7 @@ export function useWishlistData(paused: boolean = false) {
       timer = setTimeout(() => setNowEpochSec(Date.now() / 1000), delayMs);
     };
     schedule();
-    const unsubscribe = typeof subscribeHotDealsItems === "function" ? subscribeHotDealsItems(schedule) : () => {};
+    const unsubscribe = subscribeHotDealsItems(schedule);
     return () => {
       unsubscribe();
       if (timer !== null) clearTimeout(timer);
@@ -127,7 +129,6 @@ export function useWishlistData(paused: boolean = false) {
     fetchSteamFamilyLibrary(forceRefresh)
       .then((fetchedFamily) => {
         if (gen !== loadGenRef.current || steamId !== detectCurrentSteamId()) return;
-        uiStateCache.familyLibrary = fetchedFamily;
         setFamilyLibrary((prev) => {
           if (
             prev.inFamily === fetchedFamily.inFamily &&
@@ -145,24 +146,25 @@ export function useWishlistData(paused: boolean = false) {
       });
 
     try {
+      const previousSettings = getSession().settings;
       const [savedSettings, detectedCountry] = await Promise.all([
         call<[], WishlistSettings>("get_settings").catch(() => null),
         detectCountryCode(),
       ]);
       if (gen !== loadGenRef.current || steamId !== detectCurrentSteamId()) return;
 
-      const loadedSettings = savedSettings ?? DEFAULT_SETTINGS;
-      uiStateCache.settings = loadedSettings;
+      // A modal save may have completed while Steam was resolving the country.
+      const current = getSession().settings;
+      const loadedSettings = current === previousSettings && savedSettings ? savedSettings : current;
       setSettings(loadedSettings);
-      if (!forceRefresh && !uiStateCache.sortCustomized) {
+      if (!forceRefresh && !getSession().sortCustomized) {
         const nextDefaultSort = loadedSettings.defaultSort || "discount";
-        uiStateCache.sortMode = nextDefaultSort;
         setSortMode(nextDefaultSort);
       }
 
       const clientIds = readClientWishlistAppIds();
       const requestKey = savedSettings
-        ? getWishlistRequestKey(savedSettings, steamId, detectedCountry, clientIds)
+        ? getWishlistRequestKey(loadedSettings, steamId, detectedCountry, clientIds)
         : null;
       if (
         !forceRefresh &&
@@ -171,10 +173,6 @@ export function useWishlistData(paused: boolean = false) {
         uiStateCache.games.length > 0 &&
         Date.now() - uiStateCache.fetchedAt < WISHLIST_CACHE_TTL_MS
       ) {
-        setGames((prev) => (prev === uiStateCache.games ? prev : uiStateCache.games));
-        setCountry(uiStateCache.country);
-        setItadConfigured(uiStateCache.itadConfigured);
-        setItadError(uiStateCache.itadError);
         return;
       }
 
@@ -217,16 +215,10 @@ export function useWishlistData(paused: boolean = false) {
 
       applyWishlistResponseToCache(resp, requestKey, detectedCountry);
 
-      setCountry(uiStateCache.country);
-      setItadConfigured(uiStateCache.itadConfigured);
-      setItadError(uiStateCache.itadError);
-
       if (resp.status === "ok") {
         setNowEpochSec(Date.now() / 1000);
-        setGames(uiStateCache.games);
         setStatusMessage(null);
       } else {
-        setGames([]);
         setStatusMessage(resp.message || "Could not load wishlist.");
       }
     } catch (err) {
@@ -240,16 +232,20 @@ export function useWishlistData(paused: boolean = false) {
         setMetadataReady(true);
       }
     }
-  }, []);
+  }, [setGames, setSettings, setSortMode, setFamilyLibrary]);
 
+  const [pricingRevision] = useSessionField("pricingRevision");
+  const previousRevision = useRef(pricingRevision);
   useEffect(() => {
-    loadWishlist(false);
+    const changed = previousRevision.current !== pricingRevision;
+    previousRevision.current = pricingRevision;
+    loadWishlist(changed);
     return () => {
       loadGenRef.current += 1;
     };
-  }, [loadWishlist]);
+  }, [loadWishlist, pricingRevision]);
 
-  return { settings, setSettings, games, setGames, loading, refreshing, metadataReady, country, itadConfigured,
+  return { settings, games, setGames, loading, refreshing, metadataReady, country, itadConfigured,
     itadError, statusMessage, sortMode, setSortMode, familyLibrary, setFamilyLibrary, familyEnrichedAppIdsRef,
     loadGenRef, nowEpochSec, loadWishlist };
 }

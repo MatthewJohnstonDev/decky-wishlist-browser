@@ -2,7 +2,7 @@ import { focusGamepadElement } from "./gamepadFocus";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { call } from "@decky/api";
 import { DialogButton, Focusable } from "@decky/ui";
-import { MediaPlayer, type MediaPlayerClass } from "dashjs";
+import type { MediaPlayerClass } from "dashjs";
 import { FaCloud, FaTrophy, FaGamepad, FaUsers, FaUser, FaGlobe, FaTools, FaRegClock, FaCheckCircle, FaTv, FaExpand, FaCompress, FaPlay, FaPause, FaVolumeMute, FaVolumeUp, FaSteam, FaThumbsUp, FaThumbsDown } from "react-icons/fa";
 import { SiProtondb } from "react-icons/si";
 import { DeckCompatIcon } from "./DeckCompatIcon";
@@ -143,13 +143,17 @@ function TrailerVideo({ movie, muted, playing, onPlaying, onFailure }: {
       if (path.endsWith(".mpd")) {
         if (!window.MediaSource) fail();
         else {
-          player = MediaPlayer().create();
-          player.updateSettings({ streaming: {
-            abr: { initialBitrate: { video: 650 }, limitBitrateByPortal: true },
-            buffer: { bufferTimeDefault: 8, bufferTimeAtTopQuality: 12, bufferToKeep: 6 },
-          } });
-          player.on(MediaPlayer.events.ERROR, fail);
-          player.initialize(video, src, false);
+          void import("dashjs").then(({ MediaPlayer }) => {
+            // The user may have changed games or the fallback timer may have fired.
+            if (!active) return;
+            player = MediaPlayer().create();
+            player.updateSettings({ streaming: {
+              abr: { initialBitrate: { video: 650 }, limitBitrateByPortal: true },
+              buffer: { bufferTimeDefault: 8, bufferTimeAtTopQuality: 12, bufferToKeep: 6 },
+            } });
+            player.on(MediaPlayer.events.ERROR, fail);
+            player.initialize(video, src, false);
+          }).catch(fail);
         }
       } else if (path.endsWith(".m3u8") && !video.canPlayType("application/vnd.apple.mpegurl")) fail();
       else video.src = src;

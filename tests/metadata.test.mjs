@@ -143,6 +143,7 @@ test("details page joins pending lookups and receives metadata before store pric
 test("skips hidden Metacritic requests on Wishlist and Discover when field and filter are off", async (t) => {
   const wishlist = await mount(t, { tab: "wishlist", showMc: false });
   assert.deepEqual(wishlist.pending.map((r) => r.method), ["fetch_hltb_batch"]);
+  await wishlist.unmount();
   const discover = await mount(t, { tab: "discover", showMc: false });
   assert.deepEqual(discover.pending.map((r) => r.method), ["fetch_hltb_batch"]);
 });

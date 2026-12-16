@@ -407,3 +407,48 @@ test("Media focus previews full screenshots and respects trailer autoplay and pa
   await act(async () => mediaRef.current.step(1));
   assert.equal(trailer().props.playing, true);
 });
+
+for (const scenario of ["native", "unavailable", "late"]) {
+  test(`DASH import respects the active trailer source (${scenario})`, async t => {
+    const view = await mount(t, { ready: true, count: 1 });
+    const timers = captureTimers(t);
+    const original = [globalThis.document, window.MediaSource];
+    globalThis.document = new EventTarget();
+    window.MediaSource = class {};
+    t.after(() => { [globalThis.document, window.MediaSource] = original; });
+    let imports = 0, created = 0;
+    const deferred = Promise.withResolvers();
+    const video = Object.assign(new EventTarget(), {
+      pause() {}, load() {}, removeAttribute() { delete this.src; },
+    });
+    const { GameOverview } = load("GameOverview.tsx", {
+      get dashjs() {
+        imports++;
+        if (scenario === "unavailable") throw new Error("Asset unavailable");
+        return Object.assign(deferred.promise, { __esModule: true });
+      },
+    });
+    const profiles = new detailCache.DetailCache(4, 60000);
+    const direct = "https://example.com/native.mp4";
+    const sources = scenario === "native" ? [direct] : ["https://example.com/first.mpd", direct];
+    await profiles.load("GB:1:media", async () => ({ trailers: [{ name: "Trailer", sources }] }));
+    const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+    function Preview() {
+      const tree = GameOverview.type({ game: view.games[0], profiles, country: "GB", autoplay: true });
+      const gallery = nodes(tree).find(n => n.type.name === "Gallery");
+      const trailer = nodes(gallery.type(gallery.props)).find(n => n.type.name === "TrailerVideo");
+      nodes(trailer.type(trailer.props)).find(n => n.type === "video").ref.current = video;
+      return null;
+    }
+    await view.render(React.createElement(Preview));
+    assert.equal(imports, scenario === "native" ? 0 : 1);
+    if (scenario === "late") {
+      assert.equal(video.src, undefined);
+      await act(async () => [...timers].find(fn => fn.delay === 6000)());
+      await act(async () => deferred.resolve({ MediaPlayer() { created++; } }));
+    }
+    assert.equal(created, 0);
+    assert.equal(video.src, direct);
+    await view.unmount();
+  });
+}

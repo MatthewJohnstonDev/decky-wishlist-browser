@@ -1,5 +1,9 @@
-import React, { useMemo, useState } from "react";
+import { getSession, publishSettings, useSessionField } from "./browserSession";
+import { ServiceSettings } from "./ServiceSettings";
+import { call } from "@decky/api";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  showModal,
   DialogBody,
   DialogButton,
   DialogButtonPrimary,
@@ -510,15 +514,40 @@ const SETTINGS_MODAL_CSS = `
 
 interface Props {
   initial: CardView;
+  initialTab?: SettingsTab;
   settings: WishlistSettings;
+  syncSession?: boolean;
   onSave: (changes: Partial<WishlistSettings>) => Promise<void>;
   closeModal?: () => void;
 }
 
-type SettingsTab = "display" | "functionality";
+const SETTINGS_TABS = ["display", "functionality", "services"] as const;
+type SettingsTab = typeof SETTINGS_TABS[number];
 
-export function ViewModal({ initial, settings, onSave, closeModal }: Props) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>("display");
+export function openSettings(initialTab: SettingsTab) {
+  const { settings } = getSession();
+  return showModal(
+    <ViewModal initial={settings.cardView ?? DEFAULT_VIEW} settings={settings} initialTab={initialTab} syncSession
+      onSave={async changes => {
+        const saved = await call<[Partial<WishlistSettings>], WishlistSettings>("save_settings", changes);
+        publishSettings(saved, !!changes.defaultSort);
+      }} />
+  );
+}
+
+export function ViewModal({
+  initial: initialView,
+  settings: original,
+  initialTab = "display",
+  syncSession = false,
+  onSave,
+  closeModal,
+}: Props) {
+  const [sessionSettings] = useSessionField("settings");
+  const prevSessionSettingsRef = useRef(sessionSettings);
+  const [settings, setSettings] = useState(() => (syncSession ? sessionSettings : original));
+  const [initial, setInitial] = useState(() => (syncSession ? (sessionSettings.cardView ?? DEFAULT_VIEW) : initialView));
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [changes, setChanges] = useState<Partial<WishlistSettings>>({});
   const draft = { ...settings, ...changes };
   const [layout, setLayout] = useState(initial.layout);
@@ -545,6 +574,21 @@ export function ViewModal({ initial, settings, onSave, closeModal }: Props) {
     selected.length !== initial.fields.length ||
     selected.some((f) => !initial.fields.includes(f));
 
+  const cardViewChangedRef = useRef(cardViewChanged);
+  cardViewChangedRef.current = cardViewChanged;
+
+  useEffect(() => {
+    if (!syncSession || sessionSettings === prevSessionSettingsRef.current) return;
+    prevSessionSettingsRef.current = sessionSettings;
+    setSettings(sessionSettings);
+    const nextView = sessionSettings.cardView ?? DEFAULT_VIEW;
+    setInitial(nextView);
+    if (!cardViewChangedRef.current) {
+      setLayout(nextView.layout);
+      setSelected(nextView.fields);
+    }
+  }, [syncSession, sessionSettings]);
+
   const hasChanges = cardViewChanged || Object.keys(changes).length > 0;
 
   const save = async () => {
@@ -568,7 +612,8 @@ export function ViewModal({ initial, settings, onSave, closeModal }: Props) {
     event.stopPropagation?.();
     event.preventDefault?.();
     if (isRepeat) return;
-    setActiveTab((prev) => (prev === "display" ? "functionality" : "display"));
+    const step = button === lb ? -1 : 1;
+    setActiveTab(prev => SETTINGS_TABS[(SETTINGS_TABS.indexOf(prev) + step + SETTINGS_TABS.length) % SETTINGS_TABS.length]);
   };
 
   const layoutSummary =
@@ -621,11 +666,30 @@ export function ViewModal({ initial, settings, onSave, closeModal }: Props) {
             <FaCog size={12} aria-hidden="true" />
             <span>Functionality</span>
           </Focusable>
+          <Focusable
+            className={`dwb-settings-tab${activeTab === "services" ? " is-active" : ""}`}
+            focusClassName="dwb-focused"
+            aria-selected={activeTab === "services"}
+            onActivate={() => setActiveTab("services")}
+            onClick={() => setActiveTab("services")}
+          >
+            <FaGlobe size={12} aria-hidden="true" />
+            <span>Services &amp; data</span>
+          </Focusable>
           <span className="dwb-settings-bumper is-right" aria-hidden="true">RB</span>
         </Focusable>
 
         <DialogBody className="dwb-settings-body">
-          {activeTab === "display" ? (
+          {activeTab === "services" ? (
+            <ServiceSettings onReset={saved => {
+              const nextView = saved.cardView ?? DEFAULT_VIEW;
+              setSettings(saved);
+              setInitial(nextView);
+              setChanges({});
+              setLayout(nextView.layout);
+              setSelected(nextView.fields);
+            }} />
+          ) : activeTab === "display" ? (
             <>
               <section className="dwb-settings-card">
                 <div className="dwb-settings-card-head">
@@ -985,7 +1049,7 @@ export function ViewModal({ initial, settings, onSave, closeModal }: Props) {
               </section>
 
               <div className="dwb-settings-note">
-                ITAD API key, storefronts, Heroic libraries, and backups are managed in Decky&rsquo;s Quick Access Menu.
+                Open Services &amp; data for stores, connected accounts and backups.
               </div>
             </>
           )}
@@ -1000,13 +1064,19 @@ export function ViewModal({ initial, settings, onSave, closeModal }: Props) {
         <DialogFooter className="dwb-settings-footer">
           <Focusable flow-children="row" className="dwb-settings-footer-bar">
             <span className="dwb-settings-summary">
-              {layoutSummary} · {selected.length} {selected.length === 1 ? "field" : "fields"}
+              {activeTab === "services"
+                ? hasChanges
+                  ? "Unsaved changes in Display / Functionality"
+                  : "Changes on this tab save immediately"
+                : `${layoutSummary} · ${selected.length} ${selected.length === 1 ? "field" : "fields"}`}
             </span>
             <Focusable flow-children="row" className="dwb-settings-footer-actions">
-              <DialogButton onClick={closeModal}>Cancel</DialogButton>
-              <DialogButtonPrimary disabled={saving} onClick={save}>
-                {saving ? "Saving…" : "Apply"}
-              </DialogButtonPrimary>
+              <DialogButton onClick={closeModal}>{hasChanges ? "Cancel" : "Close"}</DialogButton>
+              {(activeTab !== "services" || hasChanges) && (
+                <DialogButtonPrimary disabled={saving || !hasChanges} onClick={save}>
+                  {saving ? "Saving…" : "Apply"}
+                </DialogButtonPrimary>
+              )}
             </Focusable>
           </Focusable>
         </DialogFooter>

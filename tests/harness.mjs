@@ -1,3 +1,4 @@
+import * as session from "../src/browserSession.ts";
 import * as discovery from "../src/discovery.ts";
 import { horizontalTarget, isInDetailTabs, verticalTarget, revealControl, scrollLongControl } from "../src/detailNavigation.ts";
 import { browserDownOrRight } from "../src/browserNavigation.ts";
@@ -34,6 +35,13 @@ export function load(file, modules) {
     compiled.set(file, new Function("exports", "require", outputText));
   }
   const exports = {};
+  // Exercise extracted hooks with the same injected Steam and Decky dependencies as their caller.
+  if (file === "HotDealsTab.tsx") {
+    modules = { ...modules,
+      "./useDiscoverFeed": load("useDiscoverFeed.ts", modules),
+      "./useRecommendationSources": load("useRecommendationSources.ts", modules),
+    };
+  }
   compiled.get(file)(exports, key => resolveModule(file, key, modules));
   return exports;
 }
@@ -51,6 +59,7 @@ const icons = new Proxy({}, { get: () => "div" });
 const shared = {
   react: React,
   "./types": types,
+  "./browserSession": session,
   "./utils": utils,
   "./browserNavigation": { browserDownOrRight },
   "./steamProtobuf": steamProtobuf,
@@ -62,6 +71,7 @@ const shared = {
   "./DeckCompatIcon": { DeckCompatIcon: "div", DeckCompatBadge: "div" },
   "./gamepadFocus": { focusGamepadElement() {} },
   "./Waitlist": { Waitlist: "div" },
+  "./ServiceSettings": { ServiceSettings: "div" },
 };
 
 // Keep unused dependencies local to the component that imports them.
@@ -90,8 +100,9 @@ export async function mount(t, {
   const cache = ui.uiStateCache;
   Object.assign(cache, structuredClone(defaults), initialCache);
   const discover = tab === "discover";
-  if (!discover) cache.activeTab = tab;
-  cache.filters.lengthFilter = length;
+  session.resetSession();
+  session.updateSession({ activeTab: discover ? "wishlist" : tab,
+    filters: { ...session.DEFAULT_FILTERS, lengthFilter: length } });
   const settings = {
     country: "AUTO", itadApiKey: "example", itadShops: [], itadDrmFilter: "all",
     autoFetchHltb, hltbDisplay: "main", cardsPerRow: 3, defaultSort: "priority",
@@ -183,9 +194,12 @@ export async function mount(t, {
   modules["./useWishlistData"] = load("useWishlistData.ts", modules);
   modules["./changes"] = load("changes.ts", { "./utils.ts": utils });
   modules["./ChangeLog"] = { ChangeLog: "div", useJournal: () => ({ unseen: 0 }) };
+  modules["./browserStyles"] = load("browserStyles.ts", modules);
+  modules["./useOrganizer"] = load("useOrganizer.ts", modules);
+  modules["./useWishlistNavigation"] = load("useWishlistNavigation.ts", modules);
   const { WishlistPage } = load("WishlistPage.tsx", modules);
   const props = {
-    settings, filters: cache.filters, sortMode: "hot", order, wishlistAppIds: [], country: "US",
+    settings, filters: session.getSession().filters, sortMode: "hot", order, wishlistAppIds: [], country: "US",
     cardsPerRow: 3, hltbDisplay: "main", refreshNonce: 0, includeFamilyGames: false,
     familyLibrary: family, scrollContainerRef: { current: null },
     ...discoverProps,

@@ -1,3 +1,4 @@
+import * as session from "../src/browserSession.ts";
 import * as types from "../src/types.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -221,11 +222,11 @@ test("switching accounts drops previous hydrated pages, collection filters and p
   cache.games = [{ appId: 10 }];
   cache.hotDealsItems = [{ appId: 20 }];
   cache.pendingWishlistPrefetch = { requestKey: "previous" };
-  cache.filters.collectionId = "private";
+  session.updateSession({ filters: { ...session.DEFAULT_FILTERS, collectionId: "private" } });
   ui.selectBrowserAccount("first");
   assert.equal(cache.games.length, 1);
   ui.selectBrowserAccount("second");
-  assert.equal(cache.filters.collectionId, undefined);
+  assert.equal(session.getSession().filters.collectionId, undefined);
   assert.deepEqual(cache.games, []);
   assert.deepEqual(cache.hotDealsItems, []);
   assert.equal(cache.pendingWishlistPrefetch, null);

@@ -16,7 +16,7 @@ async function rpc(account: string, action: string, values: (string | number)[] 
   check();
   const result = await call<[string, string, (string | number)[]], Response>("waitlist", account, action, values);
   check();
-  if (result.error || result.unlinked) throw new Error(result.error || "Connect your ITAD Waitlist in Quick Access settings.");
+  if (result.error || result.unlinked) throw new Error(result.error || "Connect your ITAD Waitlist in Settings → Services & data.");
   return result;
 }
 export function autoPush(account: string, id: number) {

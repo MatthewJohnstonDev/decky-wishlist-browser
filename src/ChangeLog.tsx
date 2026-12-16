@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
-import { DialogButton, Focusable, GamepadButton, NavEntryPositionPreferences } from "@decky/ui";
+import { DialogButton, DropdownItem, Focusable, NavEntryPositionPreferences } from "@decky/ui";
 import { toaster } from "@decky/api";
 import { GameCard } from "./GameCard";
 import { focusGamepadElement } from "./gamepadFocus";
@@ -299,21 +299,6 @@ export function ChangeLog({
     if (target?.isConnected) focusGamepadElement(null, target);
   }, [activeTab]);
 
-  const handleButtonDown = (event: any) => {
-    const button = event?.detail?.button;
-    const isRepeat = event?.detail?.is_repeat;
-    const lb = typeof GamepadButton?.BUMPER_LEFT === "number" ? GamepadButton.BUMPER_LEFT : 5;
-    const rb = typeof GamepadButton?.BUMPER_RIGHT === "number" ? GamepadButton.BUMPER_RIGHT : 6;
-    if (button !== lb && button !== rb) return;
-    event.stopPropagation?.();
-    event.preventDefault?.();
-    if (isRepeat) return;
-    const currentIndex = NEW_DEALS_TABS.findIndex(t => t.id === activeTab);
-    const step = button === lb ? -1 : 1;
-    const nextIndex = (currentIndex + step + NEW_DEALS_TABS.length) % NEW_DEALS_TABS.length;
-    selectTab(NEW_DEALS_TABS[nextIndex].id, nextIndex);
-  };
-
   const visibleGames = useMemo(
     () => filteredGames.slice(0, limit),
     [filteredGames, limit]
@@ -338,37 +323,17 @@ export function ChangeLog({
       className="dwb-new-deals-shell"
       flow-children="column"
       navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-      onButtonDown={handleButtonDown}
       style={{ display: "flex", flexDirection: "column", gap: "16px" }}
     >
-      <Focusable
-        ref={tabsRef}
-        className="dwb-deals-tabs"
-        flow-children="row"
-        navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-      >
-        <span className="dwb-bumper" aria-label="Previous range">LB</span>
-        <div className="dwb-deals-tab-list">
-          {NEW_DEALS_TABS.map(tab => {
-            const active = activeTab === tab.id;
-            const count = dealsByTab[tab.id].length;
-            return (
-              <Focusable
-                key={tab.id}
-                className={`dwb-deals-tab${active ? " is-active" : ""}`}
-                focusClassName="dwb-focused"
-                aria-selected={active}
-                onActivate={() => selectTab(tab.id)}
-                onClick={() => selectTab(tab.id)}
-                onGamepadFocus={e => (e.currentTarget as HTMLElement | null)?.scrollIntoView?.({ block: "nearest", inline: "nearest" })}
-              >
-                {count > 0 ? `${tab.label} (${count})` : tab.label}
-              </Focusable>
-            );
-          })}
-        </div>
-        <span className="dwb-bumper" aria-label="Next range">RB</span>
-      </Focusable>
+      <DropdownItem
+        label="Time range"
+        rgOptions={NEW_DEALS_TABS.map(tab => {
+          const count = dealsByTab[tab.id].length;
+          return { data: tab.id, label: count > 0 ? `${tab.label} (${count})` : tab.label };
+        })}
+        selectedOption={activeTab}
+        onChange={(opt: { data: NewDealsTab }) => selectTab(opt.data)}
+      />
 
       {error && <span style={{ color: "#ffb4b4", fontSize: "13px" }}>Couldn’t save deal history. Refresh to retry.</span>}
 

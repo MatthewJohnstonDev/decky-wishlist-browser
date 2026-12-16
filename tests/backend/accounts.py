@@ -83,3 +83,34 @@ class AccountDataTest(PluginTestCase):
                 self.assertFalse(list(path.parent.glob(".settings-*.tmp")))
         asyncio.run(self.plugin.save_settings({"country": "CA"}))
         self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["country"], "CA")
+
+    def test_replace_rolls_back_organizer_when_settings_write_fails(self):
+        account = "76561198000000001"
+        directory = self.plugin.settings_path.parent
+        original = {"groups": [], "presets": []}
+        edited = {"groups": [{"id": "1", "name": "New", "appIds": [42]}], "presets": []}
+        main.document(directory, account, "organizer", 0, original)
+        args = (self.plugin, self.tmpdir.name, account)
+        name = main.backup(*args, "create")["created"]
+        digest = main.backup(*args, "preview", name)["digest"]
+        main.document(directory, account, "organizer", 1, edited)
+        with mock.patch.object(self.plugin, "_save_settings_sync", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                main.backup(*args, "replace", name, digest)
+        self.assertEqual(main.document(directory, account, "organizer")["data"], edited)
+
+    def test_invalid_backup_rows_and_missing_files_fail_before_writing(self):
+        account = "76561198000000001"
+        args = (self.plugin, self.tmpdir.name, account)
+        root = Path(main.backup(*args, "list")["directory"])
+        with self.assertRaisesRegex(ValueError, "Backup not found"):
+            main.backup(*args, "preview", "missing.json")
+        for field, row in (("groups", None), ("presets", {"id": "1", "name": "x"}), ("feedback", 4)):
+            with self.subTest(field=field):
+                organizer = {"groups": [], "presets": [], field: [row]}
+                (root / "invalid.json").write_text(json.dumps({
+                    "account": account, "version": 2, "preferences": {}, "organizer": organizer,
+                }))
+                with self.assertRaises(ValueError):
+                    main.backup(*args, "preview", "invalid.json")
+        self.assertEqual(main.document(self.plugin.settings_path.parent, account, "organizer"), {"revision": 0})
