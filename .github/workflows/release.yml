@@ -91,9 +91,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
-          if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
-            git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG" 2>/dev/null || true
-          fi
+          # Checkout points the tag at its commit, which drops the release notes. Fetch the real tag.
+          git fetch --force --depth=1 origin "refs/tags/$TAG:refs/tags/$TAG" || true
           TAG_NOTES=""
           if [ "$(git cat-file -t "refs/tags/$TAG" 2>/dev/null)" = "tag" ]; then
             TAG_NOTES="$(git for-each-ref --format='%(contents)' "refs/tags/$TAG")"
