@@ -1,8 +1,6 @@
-import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { DialogButton, DropdownItem, Focusable, NavEntryPositionPreferences } from "@decky/ui";
-import { toaster } from "@decky/api";
 import { GameCard } from "./GameCard";
-import { focusGamepadElement } from "./gamepadFocus";
 import {
   DEFAULT_VIEW,
   type CardView,
@@ -11,29 +9,31 @@ import {
   type NewDealsNotifyMode,
   type WishlistGame,
 } from "./types";
-import { readDocument, writeDocument } from "./userData";
+import { updateJournal } from "./dealJournal";
 import {
   emptyJournal,
   isDealStillActive,
-  isPriceDropEvent,
   matchesDealThreshold,
   normalizeNewDealsFilter,
-  normalizeNotifyMode,
+  hasDealEnded,
+  wasViewed,
+  type Change,
   observe,
   type Journal,
 } from "./changes";
-import { chunkIntoRows, isUnreleasedGame } from "./utils";
+import { chunkIntoRows, formatPrice, isUnreleasedGame } from "./utils";
 
 const PAGE_SIZE = 30;
 const DAY_MS = 86400000;
 
-export type NewDealsTab = "unseen" | "24h" | "7d" | "30d";
+export type NewDealsTab = "unseen" | "24h" | "7d" | "30d" | "expired";
 
 const NEW_DEALS_TABS: { id: NewDealsTab; label: string; days: number }[] = [
   { id: "unseen", label: "Unseen", days: 0 },
   { id: "24h", label: "Last 24 hours", days: 1 },
   { id: "7d", label: "Last 7 days", days: 7 },
   { id: "30d", label: "Last 30 days", days: 30 },
+  { id: "expired", label: "Expired", days: 30 },
 ];
 
 export function useJournal(
@@ -50,62 +50,36 @@ export function useJournal(
   const [log, setLog] = useState(emptyJournal);
   const [error, setError] = useState(false);
   const baseline = useRef("");
-  const queue = useRef(Promise.resolve());
-  const notified = useRef(false);
-  const gamesRef = useRef(games);
-  gamesRef.current = games;
-  const notifyModeRef = useRef(notifyMode);
-  notifyModeRef.current = notifyMode;
-  const nowSecRef = useRef(nowEpochSec);
-  nowSecRef.current = nowEpochSec;
+  const accountRef = useRef(account);
+  accountRef.current = account;
 
   useEffect(() => {
     baseline.current = "";
-    notified.current = false;
     setLog(emptyJournal());
     setError(false);
   }, [account]);
 
   const update = (change: (old: Journal) => Journal, shouldNotify = false) => {
     if (!account) return;
-    queue.current = queue.current.then(async () => {
-      const { revision, data } = await readDocument(account, "changes", emptyJournal);
-      const next = change(data);
-      if (JSON.stringify(next) !== JSON.stringify(data))
-        await writeDocument(account, "changes", revision, next);
+    const current = () => accountRef.current === account;
+    void updateJournal(account, change, shouldNotify && complete
+      ? { games, mode: notifyMode, nowSec: Date.now() / 1000 }
+      : undefined, current).then(next => {
+      if (!next || !current()) return;
       setError(false);
       setLog(next);
-      const mode = normalizeNotifyMode(notifyModeRef.current);
-      if (shouldNotify && !notified.current && mode !== "off") {
-        const nowSec = nowSecRef.current ?? Date.now() / 1000;
-        const byId = new Map(gamesRef.current.map(g => [g.appId, g]));
-        const matches = next.events.filter(
-          e => e.at > next.seen && matchesDealThreshold(e, mode) && isDealStillActive(e, byId.get(e.appId), nowSec)
-        );
-        if (matches.length) {
-          notified.current = true;
-          const uniqueGames = new Set(matches.map(e => e.appId)).size;
-          const lead = matches[0];
-          const prefix = lead.historicalLow ? "All-time low · " : lead.nearLow ? "Near low · " : "";
-          const singleBody = `${lead.name}: ${prefix}${lead.description}`;
-          const body = uniqueGames === 1
-            ? singleBody
-            : mode === "all_time_low"
-              ? `${uniqueGames} new all-time lows in New Deals`
-              : mode === "near_low"
-                ? `${uniqueGames} near-low deals in New Deals`
-                : `${uniqueGames} new price drops in New Deals`;
-          toaster.toast({ title: "Wishlist Browser", body });
-        }
-      }
-    }).catch(() => { baseline.current = ""; setError(true); });
+    }).catch(() => {
+      if (!current()) return;
+      baseline.current = "";
+      setError(true);
+    });
   };
 
   useEffect(() => {
     if (!account || !ready) return;
     // HLTB and review metadata arrive in batches. Only write when price-tracked fields change.
     const timer = setTimeout(() => {
-      const key = JSON.stringify([account, region, prices, complete, games.map(g =>
+      const key = JSON.stringify([account, region, prices, complete, notifyMode, games.map(g =>
         [g.appId, g.name, g.isFree, g.priceCents, g.originalPriceCents, g.discountPct, g.currency,
           g.discountEndDate, g.itad?.current?.priceCents, g.itad?.current?.currency,
           g.itad?.current?.shopName, g.itad?.current?.expiry, g.itad?.lowest?.priceCents,
@@ -115,7 +89,7 @@ export function useJournal(
       update(old => games.length ? observe(old, games, region, prices, complete, Date.now()) : old, true);
     }, baseline.current ? 350 : 0);
     return () => clearTimeout(timer);
-  }, [account, ready, games, region, prices, complete]);
+  }, [account, ready, games, region, prices, complete, notifyMode]);
 
   const unseen = useMemo(() => {
     if (!games.length) return 0;
@@ -132,7 +106,7 @@ export function useJournal(
     return ids.size;
   }, [log.events, log.seen, games, filterMode, nowEpochSec]);
 
-  return { log, error, update, unseen };
+  return { log, error, update, unseen, complete };
 }
 
 export interface ChangeLogProps {
@@ -153,6 +127,14 @@ export interface ChangeLogProps {
   registerCardNav?: (appId: number, handle: any) => void;
   gamesRef?: React.MutableRefObject<WishlistGame[]>;
   revealRef?: React.MutableRefObject<((index: number) => void) | null>;
+}
+
+function dealNote(change: Change, expired: boolean) {
+  if (expired) return change.priceCents != null && change.currency
+    ? `Expired · Was ${formatPrice(change.priceCents, change.currency)}` : "Expired";
+  if (change.previousLowCents != null && change.currency) {
+    return `Previous low ${formatPrice(change.previousLowCents, change.currency)}`;
+  }
 }
 
 const noopStore = () => {};
@@ -186,9 +168,6 @@ export function ChangeLog({
   const [activeTab, setActiveTab] = useState<NewDealsTab>("unseen");
   const [visitSeenCutoff, setVisitSeenCutoff] = useState<number | null>(null);
   const [limit, setLimit] = useState(PAGE_SIZE);
-  const tabsRef = useRef<HTMLDivElement | null>(null);
-  const pendingTabFocusRef = useRef<number | null>(null);
-  const markedThroughRef = useRef(0);
   const updateRef = useRef(update);
   updateRef.current = update;
 
@@ -196,76 +175,62 @@ export function ChangeLog({
   const nowMs = now * 1000;
   const effectiveFilter = normalizeNewDealsFilter(filterMode);
 
-  const latestEventAt = useMemo(() => {
-    let maxAt = 0;
-    for (const e of log.events) {
-      if (isPriceDropEvent(e) && e.at > maxAt) maxAt = e.at;
-    }
-    return maxAt;
-  }, [log.events]);
-
-  // Opening the Unseen tab marks all current deals as seen while keeping this visit's unseen deals visible.
-  useEffect(() => {
-    if (activeTab !== "unseen") return;
-    if (latestEventAt <= log.seen || latestEventAt <= markedThroughRef.current) return;
-    markedThroughRef.current = latestEventAt;
-    setVisitSeenCutoff(prev => (prev === null ? log.seen : prev));
-    updateRef.current(old => {
-      let maxAt = old.seen;
-      for (const e of old.events) {
-        if (isPriceDropEvent(e) && e.at > maxAt) maxAt = e.at;
-      }
-      return maxAt > old.seen ? { ...old, seen: maxAt } : old;
-    });
-  }, [activeTab, latestEventAt, log.seen]);
-
   const unseenCutoff = visitSeenCutoff ?? log.seen;
-
   const dealsByTab = useMemo(() => {
     const byId = new Map(games.map(g => [g.appId, g]));
-    const cutoffs: Record<NewDealsTab, number> = {
-      unseen: unseenCutoff,
-      "24h": nowMs - DAY_MS,
-      "7d": nowMs - 7 * DAY_MS,
-      "30d": nowMs - 30 * DAY_MS,
+    const tabs: Record<NewDealsTab, Map<number, { game: WishlistGame; change: Change }>> = {
+      unseen: new Map(), "24h": new Map(), "7d": new Map(), "30d": new Map(), expired: new Map(),
     };
-    const out: Record<NewDealsTab, WishlistGame[]> = {
-      unseen: [],
-      "24h": [],
-      "7d": [],
-      "30d": [],
-    };
-    const seenIds: Record<NewDealsTab, Set<number>> = {
-      unseen: new Set(),
-      "24h": new Set(),
-      "7d": new Set(),
-      "30d": new Set(),
-    };
-    for (const e of log.events) {
-      if (!matchesDealThreshold(e, effectiveFilter)) continue;
-      const game = byId.get(e.appId);
-      if (!game || !isDealStillActive(e, game, now)) continue;
-      if (e.at > cutoffs.unseen && !seenIds.unseen.has(game.appId)) {
-        seenIds.unseen.add(game.appId);
-        out.unseen.push(game);
+    // Events are newest first. Only show the most recent match per game in each range.
+    for (const change of log.events) {
+      if (change.at < nowMs - 30 * DAY_MS || !matchesDealThreshold(change, effectiveFilter)) continue;
+      const game = byId.get(change.appId);
+      if (!game) continue;
+      const active = isDealStillActive(change, game, now);
+      if (!active) {
+        if (wasViewed(change, log.seen) && (change.expiredAt || (journal.complete && hasDealEnded(change, game, now))) &&
+            !tabs.expired.has(game.appId)) {
+          tabs.expired.set(game.appId, { game, change });
+        }
+        continue;
       }
-      if (e.at >= cutoffs["24h"] && !seenIds["24h"].has(game.appId)) {
-        seenIds["24h"].add(game.appId);
-        out["24h"].push(game);
-      }
-      if (e.at >= cutoffs["7d"] && !seenIds["7d"].has(game.appId)) {
-        seenIds["7d"].add(game.appId);
-        out["7d"].push(game);
-      }
-      if (e.at >= cutoffs["30d"] && !seenIds["30d"].has(game.appId)) {
-        seenIds["30d"].add(game.appId);
-        out["30d"].push(game);
+      for (const { id, days } of NEW_DEALS_TABS) {
+        if (id === "expired" || tabs[id].has(game.appId)) continue;
+        if (id === "unseen" ? change.at > unseenCutoff : change.at >= nowMs - days * DAY_MS) {
+          tabs[id].set(game.appId, { game, change });
+        }
       }
     }
-    return out;
-  }, [log.events, unseenCutoff, nowMs, now, games, effectiveFilter]);
+    return tabs;
+  }, [log.events, log.seen, journal.complete, unseenCutoff, nowMs, now, games, effectiveFilter]);
 
-  const filteredGames = dealsByTab[activeTab];
+  const selected = dealsByTab[activeTab];
+  // Opening Unseen clears the count for the visit, but only cards that made
+  // it through the filter and pagination belong in Expired.
+  useEffect(() => {
+    if (activeTab === "expired") return;
+    let latest = log.seen;
+    let position = 0;
+    const viewed = new Map<number, number>();
+    for (const { change } of selected.values()) {
+      if (activeTab === "unseen") latest = Math.max(latest, change.at);
+      if (++position > limit || wasViewed(change, log.seen)) continue;
+      viewed.set(change.appId, change.at);
+    }
+    if (!viewed.size && latest === log.seen) return;
+    if (activeTab === "unseen") setVisitSeenCutoff(prev => prev ?? log.seen);
+    updateRef.current(old => ({
+      ...old,
+      seen: Math.max(old.seen, latest),
+      events: old.events.map(e => {
+        if (viewed.get(e.appId) === e.at) return { ...e, viewed: true };
+        if (e.at > old.seen && e.at <= latest && e.viewed == null) return { ...e, viewed: false };
+        return e;
+      }),
+    }));
+  }, [activeTab, selected, log.seen, limit]);
+
+  const filteredGames = useMemo(() => Array.from(selected.values(), entry => entry.game), [selected]);
   if (gamesRef) {
     gamesRef.current = filteredGames;
   }
@@ -277,27 +242,12 @@ export function ChangeLog({
     };
   }
 
-  const selectTab = (nextTab: NewDealsTab, focusIndex?: number) => {
+  const selectTab = (nextTab: NewDealsTab) => {
     if (nextTab === activeTab) return;
-    if (activeTab === "unseen" && nextTab !== "unseen") {
-      setVisitSeenCutoff(null);
-    }
-    if (typeof focusIndex === "number") {
-      pendingTabFocusRef.current = focusIndex;
-      const target = tabsRef.current?.querySelectorAll<HTMLElement>(".dwb-deals-tab")[focusIndex];
-      if (target) focusGamepadElement(null, target);
-    }
+    if (activeTab === "unseen") setVisitSeenCutoff(null);
     setActiveTab(nextTab);
     setLimit(PAGE_SIZE);
   };
-
-  useLayoutEffect(() => {
-    const idx = pendingTabFocusRef.current;
-    if (idx === null) return;
-    pendingTabFocusRef.current = null;
-    const target = tabsRef.current?.querySelectorAll<HTMLElement>(".dwb-deals-tab")[idx];
-    if (target?.isConnected) focusGamepadElement(null, target);
-  }, [activeTab]);
 
   const visibleGames = useMemo(
     () => filteredGames.slice(0, limit),
@@ -309,8 +259,9 @@ export function ChangeLog({
   );
 
   const label = filterDescription(effectiveFilter);
-  const emptyMessage =
-    activeTab === "unseen"
+  const emptyMessage = activeTab === "expired"
+    ? `No expired ${label} from deals you’ve seen in the last 30 days.`
+    : activeTab === "unseen"
       ? `No unseen ${label} since your last check. Open or refresh your wishlist later to catch new deals.`
       : activeTab === "24h"
         ? `No active ${label} recorded in the last 24 hours.`
@@ -328,7 +279,7 @@ export function ChangeLog({
       <DropdownItem
         label="Time range"
         rgOptions={NEW_DEALS_TABS.map(tab => {
-          const count = dealsByTab[tab.id].length;
+          const count = dealsByTab[tab.id].size;
           return { data: tab.id, label: count > 0 ? `${tab.label} (${count})` : tab.label };
         })}
         selectedOption={activeTab}
@@ -371,6 +322,7 @@ export function ChangeLog({
                 <GameCard
                   key={game.appId}
                   game={game}
+                  dealNote={dealNote(selected.get(game.appId)!.change, activeTab === "expired")}
                   calendar={isUnreleasedGame(game, now) ? "upcoming" : undefined}
                   country={country}
                   hltbDisplay={hltbDisplay}

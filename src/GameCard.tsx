@@ -88,6 +88,7 @@ export interface GameCardProps {
   hltbDisplay: HltbDisplayMode;
   view?: CardView;
   reason?: string;
+  dealNote?: string;
   rating?: 1 | -1;
   onRate?: (game: WishlistGame, direction: 1 | -1 | 0) => void;
   onDismiss?: (game: WishlistGame) => void;
@@ -183,6 +184,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
     view = DEFAULT_VIEW,
     calendar,
     reason,
+    dealNote,
     rating, onRate, onDismiss,
     onSimilar,
     nowEpochSec,
@@ -289,6 +291,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
         </div>
         <div className="dwb-title">
           <strong>{game.name}</strong>
+          {dealNote && <span className="dwb-match dwb-deal-note">{dealNote}</span>}
           {reason && <span title={reason} className="dwb-match">{reason}</span>}
           {date && <span className="dwb-date">{date}{age && ` · ${age}`}</span>}
         </div>
@@ -345,6 +348,7 @@ export const CARD_CSS = `
   .dwb-card .dwb-title { padding:10px 12px 0; min-width:0; flex:1; }
   .dwb-title strong { font-size:16px; line-height:1.25; color:white; overflow:hidden;
     display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow-wrap:anywhere; }
+  .dwb-match.dwb-deal-note { color:#ffd893; }
   .dwb-match { display:block; color:#a5d9fa; margin-top:4px; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .dwb-date { display:block; color:#92d5ff; font-size:14px; margin-top:4px; }
   .dwb-offer, .dwb-price, .dwb-meta {

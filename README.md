@@ -20,7 +20,7 @@ Steam can return your wishlist directly when **Game details** is public. For pri
 
 ## What you can do
 
-- **Wishlist** — track price drops in New Deals, organise collections and save filters for later.
+- **Wishlist** — track price drops, get optional background alerts, revisit expired deals, organise collections and save filters for later.
 - **Discover** — browse Steam's Trending and Popular charts. Connect IsThereAnyDeal for personalised recommendations, deal feeds and bundles.
 - **Release Calendar** — see upcoming games by month and catch up on releases from the last 30 days.
 - **Deals & Details** — watch trailers, read reviews and check Steam Deck compatibility, ProtonDB ratings and HowLongToBeat estimates.
@@ -32,7 +32,7 @@ Steam can return your wishlist directly when **Game details** is public. For pri
 | --- | --- |
 | A / B | Open game details / go back |
 | Menu | Open game actions |
-| LB / RB | Switch tabs or change the New Deals time range |
+| LB / RB | Switch tabs |
 | LT / RT | Switch sections or Discover feeds |
 | L3 / R3 | Search / filter |
 | Y | Open Settings |

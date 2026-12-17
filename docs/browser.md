@@ -4,7 +4,10 @@
 
 ## Wishlist and New Deals
 
-- **Wishlist** — Filter, sort, and compare deals across released games on your Steam Wishlist. Your active tab, filters, sort order, and scroll position persist when viewing store pages and pressing Back. Switch to **New Deals** under Wishlist to browse active wishlist price drops across **Unseen**, **Last 24 hours**, **Last 7 days**, and **Last 30 days** tabs (**LB / RB** switch ranges while focused inside New Deals). Opening **Unseen** automatically counts everything as seen while keeping that visit’s unseen deals visible, and expired or ended deals are automatically removed. Configure what appears in **New Deals** (**Any price drop**, **Near low**, or **All-time low**) and **Notify on open** (**Off**, **Any price drop**, **Near low**, or **All-time low**) independently under **Settings → Functionality**.
+- **Wishlist** — Filter, sort, and compare deals across released games on your Steam Wishlist. Your active tab, filters, sort order, and scroll position persist when viewing store pages and pressing Back. Refreshing hides games Steam confirms you own, even if its wishlist hasn’t caught up. Borrowed Steam Family copies stay visible.
+- **New Deals** — Use **Time range** to browse active price drops under **Unseen**, **Last 24 hours**, **Last 7 days**, or **Last 30 days**. Opening **Unseen** clears the count but keeps those deals visible for this visit. When a price beats a known all-time low, the card also shows the previous record.
+- **Expired** — Select this time range to revisit deals from the last 30 days that you saw before they ended. **Was** shows the expired price. The card and store links use current offers.
+- **Deal notifications** — Choose **Any price drop**, **Near low**, or **All-time low** under **Settings → Functionality**, independently of the New Deals filter. Notifications default to **Off**. When enabled, Decky checks your wishlist at startup, after waking and every 30 minutes, even with the browser closed. The first check establishes a baseline. Receiving an alert leaves the deal in **Unseen** if it matches your filter.
 
 ## Discover
 
@@ -29,7 +32,7 @@
 
 - **Settings** — press **Y** in the browser to start on **Display**, or choose **Settings** from Quick Access to start on **Services & data**. Use **LB / RB** to cycle through the three tabs.
 - **Display** — switch between Grid and List, pick cards per row, apply **Compact**, **Standard** (default), or **Detailed** presets, toggle individual card badges (Steam reviews, playtime, Steam Family, historical low, release date, Metacritic, controller support), and choose your HowLongToBeat playtime style.
-- **Functionality** — configure default wishlist sort, independent **New Deals** visibility and **Notify on open** thresholds, automatic HLTB fetching, DRM platform filtering, and store country. Select **Apply** to save changes to Display and Functionality. Calendar dates and Deck compatibility stay visible.
+- **Functionality** — configure default wishlist sort, independent **New Deals** and **Deal notifications** thresholds, automatic HLTB fetching, DRM platform filtering, and store country. Select **Apply** to save changes to Display and Functionality. Calendar dates and Deck compatibility stay visible.
 - **Services & data** — manage stores, connected accounts, Heroic, ignored games and backups. These changes take effect immediately. See the [setup guide](setup.md).
 - **A** opens Deals & Details. **Menu** opens Game actions, including Open Steam Store, Add to Wishlist and Ignore in Discover, or Remove from Wishlist with confirmation elsewhere.
 - **LB / RB** switch tabs. **LT / RT** switch Discover feeds, Calendar tabs or Wishlist sections (**All**, **New Deals**, and your collections).

@@ -3,6 +3,76 @@ import test from "node:test";
 import * as utils from "../src/utils.ts";
 import { load } from "./harness.mjs";
 
+test("Steam lookups prefer exports and tolerate older loaders without module scope", () => {
+  const exported = { GetIgnoreList() {} };
+  let scans = 0;
+  const ui = {
+    findModuleExport: match => [exported].find(match),
+    findVar: () => { scans++; },
+  };
+  const { findSteamValue } = load("steamModules.ts", { "@decky/ui": ui });
+  assert.equal(findSteamValue(value => typeof value.GetIgnoreList === "function"), exported);
+  assert.equal(scans, 0);
+  const legacy = load("steamModules.ts", { "@decky/ui": { findModuleExport: ui.findModuleExport } });
+  assert.equal(legacy.findSteamValue(() => false), null);
+});
+
+test("Steam ES modules expose the message wrapper but keep Family, wishlist and ignore requests in scope", async t => {
+  const original = globalThis.App;
+  const steamId = "76561198000000001";
+  globalThis.App = {
+    m_CurrentUser: { strSteamID: steamId, strFamilyGroupID: "42" },
+    m_cm: { m_ServiceTransport: { SendMsg: () => null } },
+  };
+  t.after(() => { globalThis.App = original; });
+
+  class Message {
+    static Init(Request) { return new Message(new Request()); }
+    constructor(body) { this.body = body; }
+    Body() { return this.body; }
+    BSuccess() { return true; }
+    GetEResult() { return 1; }
+  }
+  const request = name => class {
+    static deserializeBinary() {}
+    getClassName() { return name; }
+    set_family_groupid(id) { this.group = id; }
+    set_appid(id) { this.app = id; }
+  };
+  const calls = [];
+  const scope = [
+    request("CFamilyGroups_GetSharedLibraryApps_Request"),
+    request("CWishlist_AddToWishlist_Request"),
+    request("CWishlist_RemoveFromWishlist_Request"),
+    request("CStorePreferences_GetIgnoreList_Request"),
+    {
+      GetSharedLibraryApps(_, msg) {
+        calls.push(["family", msg.Body().group]);
+        return new Message({ apps: () => [{ appid: 100, owner_steamids: [steamId, "2", "3"] }] });
+      },
+    },
+    {
+      AddToWishlist(_, msg) { calls.push(["add", msg.Body().app]); return new Message(); },
+      RemoveFromWishlist(_, msg) { calls.push(["remove", msg.Body().app]); return new Message(); },
+    },
+    { GetIgnoreList: () => new Message({ ignore_list: () => [{ appid: 300 }] }) },
+  ];
+  const modules = {
+    "@decky/ui": {
+      findModuleExport: match => [Message].find(match),
+      findVar: match => scope.find(match),
+    },
+  };
+  modules["./steamTransport"] = load("steamTransport.ts", modules);
+  const family = load("steamFamily.ts", modules);
+  const store = load("steamStore.ts", modules);
+  assert.deepEqual((await family.fetchSteamFamilyLibrary()).copiesByAppId, { 100: 2 });
+  assert.equal((await store.addAppToSteamWishlist(200)).method, "cm_wishlist_svc");
+  assert.equal((await store.removeAppFromSteamWishlist(200)).method, "cm_wishlist_svc");
+  assert.deepEqual(await store.fetchSteamIgnoredAppIds(), [300]);
+  assert.deepEqual(calls, [["family", "42"], ["add", 200], ["remove", 200]]);
+});
+
 test("family warmup and browser share a lookup and isolate cached Steam accounts", async () => {
   let account = "76561198000000001", requests = 0;
   const family = load("steamFamily.ts", {
@@ -482,4 +552,45 @@ test("clearSteamClientCaches invalidates in-flight Steam reads without aborting 
   pendingSend[0].deferred.resolve({ BSuccess: () => true, GetEResult: () => 1 });
   const addRes = await addPromise;
   assert.equal(addRes.synced, true);
+});
+
+test("wishlist refresh removes personal purchases even with stale Steam IDs and keeps borrowed or unconfirmed games", async t => {
+  const original = window.dynamicStore;
+  t.after(() => { window.dynamicStore = original; });
+  let account = "76561198000000001";
+  const other = "76561198000000002";
+  const items = [1, 2, 3, 4, 5, 6, 7].map(appId => ({ appId }));
+  const library = {
+    2: { BIsOwned: () => true, BIsBorrowed: () => false, owner_account_id: 0 },
+    3: { BIsOwned: () => true, BIsBorrowed: () => true, owner_account_id: 12 },
+    4: { installed: true },
+    5: { BIsOwnedByCurrentUser: () => true },
+    6: { BIsOwned: () => true, owner_account_id: 42 },
+  };
+  const staleIds = items.map(g => g.appId);
+  window.dynamicStore = { ReadData: () => ({ setOwnedApps: new Set([1, 3]), setWishlist: new Set(staleIds) }) };
+  const modules = { "./steamTransport": { detectCurrentSteamId: () => account } };
+  modules["./steamFamily"] = { ...load("steamFamily.ts", modules),
+    getAppStoreObject: () => ({ GetAppOverviewByAppID: id => library[id] }) };
+  modules["./steamClient"] = load("steamStore.ts", modules);
+  const response = { status: "ok", steamId: account, source: "merged", totalCount: 7, items };
+  modules["@decky/api"] = { call: async (method, ...args) => {
+    assert.equal(method, "get_wishlist");
+    assert.deepEqual(args, [account, "US", staleIds, true]);
+    return response;
+  } };
+  const { requestWishlist } = load("wishlistRequest.ts", modules);
+  const { readClientWishlistAppIds, withoutPurchasedGames } = modules["./steamClient"];
+  const refresh = () => requestWishlist(account, "US", readClientWishlistAppIds(), true);
+  const result = await refresh();
+  assert.deepEqual(result.items.map(g => g.appId), [3, 4, 6, 7]);
+  assert.equal(result.totalCount, 4);
+  assert.equal(items.length, 7);
+  library[7] = { BIsOwned: () => true };
+  assert.deepEqual(withoutPurchasedGames(result.items, account).map(g => g.appId), [3, 4, 6]);
+  response.steamId = other;
+  assert.equal(await refresh(), response);
+  const originalAccount = account;
+  account = other;
+  assert.equal(withoutPurchasedGames(items, originalAccount), items);
 });

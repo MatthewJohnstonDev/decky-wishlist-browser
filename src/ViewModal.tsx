@@ -932,16 +932,16 @@ export function ViewModal({
 
                 <div className="dwb-settings-row is-stacked">
                   <div className="dwb-settings-label-col">
-                    <span className="dwb-settings-label">Notify on open</span>
+                    <span className="dwb-settings-label">Deal notifications</span>
                     <span className="dwb-settings-desc">
-                      Toast alert for unseen deals on open, configured independently from the New Deals tab.
+                      Check at startup, after wake and every 30 minutes while Decky is running. This can differ from your New Deals filter.
                     </span>
                   </div>
                   <Focusable
                     flow-children="row"
                     className="dwb-settings-seg-group"
                     role="group"
-                    aria-label="Notify on open"
+                    aria-label="Deal notifications"
                   >
                     {NEW_DEALS_NOTIFY_OPTIONS.map((opt) => {
                       const active = (draft.newDealsNotify ?? "off") === opt.data;

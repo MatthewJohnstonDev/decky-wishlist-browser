@@ -107,7 +107,7 @@ test("browser Back has paths to Settings, active tab, filters and game cards", (
 
 function navControl(group, left, top, { disabled = false, selected = false, hidden = false } = {}) {
   const item = {
-    closest: selector => selector.includes(".dwb-detail-tab,") ? item : group,
+    closest: selector => selector.includes(".dwb-detail-tab,") ? item : selector === ".dwb-detail-info" ? null : group,
     matches: () => disabled,
     classList: { contains: key => selected && key === "is-selected" },
     getClientRects: () => hidden ? [] : [{}],
@@ -170,7 +170,7 @@ test("Overview keeps vertical focus in its column as trailer controls arrive", (
   });
   const links = group([deck, proton]);
   for (const el of [deck, proton]) {
-    el.closest = selector => selector.includes(".dwb-detail-tab,") ? el : links;
+    el.closest = selector => selector.includes(".dwb-detail-tab,") ? el : selector === ".dwb-detail-info" ? null : links;
   }
   const media = { ...group([play, next]), getBoundingClientRect: () => ({ right: 350 }) };
   const synopsis = { ...group([about, deck, proton]), getBoundingClientRect: () => ({ left: 400 }) };
@@ -333,4 +333,28 @@ test("Bumper tab switches and Calendar triggers keep focused toolbar controls vi
   await press(8);
   assert.equal(session.getSession().wishlistSubTab, "new_deals");
   assert.equal(container.scrollTop, 0);
+});
+
+test("Details moves directly between the gallery and stores, skipping disabled, hidden and unlinked offers", () => {
+  const gallery = navControl(null, 120, 5);
+  const next = navControl(null, 210, 15);
+  const store = navControl(null, 870, 0);
+  const steam = navControl(null, 1000, 0);
+  let buttons = [navControl(null, 0, 0, { disabled: true }), gallery, next,
+    navControl(null, 750, 0, { hidden: true }), store, steam];
+  const header = { querySelectorAll: () => buttons };
+  const root = { contains: el => buttons.includes(el) };
+  for (const button of buttons) {
+    button.closest = selector => selector === ".dwb-detail-info" ? header : button;
+  }
+  assert.equal(horizontalTarget(root, gallery, -1), gallery);
+  assert.equal(horizontalTarget(root, gallery, 1), next);
+  assert.equal(horizontalTarget(root, next, 1), store);
+  assert.equal(horizontalTarget(root, store, -1), next);
+  assert.equal(horizontalTarget(root, store, 1), steam);
+  assert.equal(horizontalTarget(root, steam, 1), steam);
+  next.matches = () => true;
+  buttons = buttons.filter(button => button !== store);
+  assert.equal(horizontalTarget(root, gallery, 1), steam);
+  assert.equal(horizontalTarget(root, steam, -1), gallery);
 });

@@ -21,11 +21,21 @@ function overviewColumns(root: HTMLElement) {
   return { media, synopsis };
 }
 
+function available(el: HTMLElement) {
+  return !el.matches(":disabled, [aria-disabled=true], .Disabled") && el.getClientRects().length > 0;
+}
+
 export function horizontalTarget(root: HTMLElement, source: EventTarget | null, step: -1 | 1) {
-  const columns = overviewColumns(root);
-  if (!columns) return null;
   const current = currentControl(root, source);
   if (!current) return null;
+  const header = current.closest(".dwb-detail-info");
+  if (header) {
+    // The price panel between the gallery and stores is display-only.
+    const buttons = Array.from(header.querySelectorAll<HTMLElement>(controls)).filter(available);
+    return buttons[buttons.indexOf(current) + step] ?? current;
+  }
+  const columns = overviewColumns(root);
+  if (!columns) return null;
   const { media, synopsis } = columns;
   const inMedia = media.contains(current);
   if (!inMedia && !synopsis.contains(current)) return null;
@@ -51,7 +61,7 @@ export function verticalTarget(root: HTMLElement, source: EventTarget | null, st
   let lastGroup: Element | null = null;
   let lastTop = 0;
   for (const el of root.querySelectorAll<HTMLElement>(controls)) {
-    if (skip?.contains(el) || el.matches(":disabled, [aria-disabled=true], .Disabled") || !el.getClientRects().length) continue;
+    if (skip?.contains(el) || !available(el)) continue;
     const group = el.closest(groups);
     const { top, height } = el.getBoundingClientRect();
     if (!group || group !== lastGroup || Math.abs(top - lastTop) > height / 2) {

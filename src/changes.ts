@@ -1,10 +1,15 @@
-import type { NewDealsFilterMode, NewDealsNotifyMode, WishlistGame } from "./types";
-import { computeDealMetrics, formatPrice } from "./utils.ts";
+import type { NewDealsFilterMode, NewDealsNotifyMode, WishlistGame, WishlistSettings } from "./types";
+import { compareHistoricalLow, computeDealMetrics, formatPrice } from "./utils.ts";
+
+export function dealPriceScope(itadConfigured: boolean, settings: WishlistSettings) {
+  return JSON.stringify([itadConfigured, settings.itadDrmFilter, settings.itadShops]);
+}
 
 interface Observation {
   amount?: number;
   currency?: string;
   low?: boolean;
+  lowCents?: number;
 }
 export type NotifyMode = NewDealsNotifyMode;
 
@@ -16,6 +21,10 @@ export interface Change {
   description: string;
   priceCents?: number;
   previousPriceCents?: number;
+  previousLowCents?: number;
+  expiresAtSec?: number;
+  expiredAt?: number;
+  viewed?: boolean;
   currency?: string;
   discountPct?: number;
   notable?: boolean;
@@ -29,6 +38,7 @@ export interface Journal {
   previous: Record<string, Observation>;
   events: Change[];
   seen: number;
+  notifiedThrough?: number;
   notify?: boolean | "deals" | "all" | NotifyMode;
 }
 
@@ -70,7 +80,7 @@ export function isDealStillActive(
   game: WishlistGame | undefined,
   nowSec: number
 ): boolean {
-  if (!isPriceDropEvent(change) || !game || isPlaceholderGame(game)) return false;
+  if (change.expiredAt || !isPriceDropEvent(change) || !game || isPlaceholderGame(game)) return false;
   const deal = computeDealMetrics(game, nowSec);
   if (deal.bestPriceCents == null) return false;
   if (change.currency && deal.currency && change.currency !== deal.currency) return false;
@@ -90,6 +100,21 @@ export function isDealStillActive(
   return true;
 }
 
+export function hasDealEnded(change: Change, game: WishlistGame, nowSec: number): boolean {
+  if (change.expiredAt) return true;
+  if (isPlaceholderGame(game) || isDealStillActive(change, game, nowSec)) return false;
+  const deal = computeDealMetrics(game, nowSec);
+  if (change.currency && change.currency !== deal.currency) return false;
+  // A missing quote alone isn't evidence that a sale ended.
+  return (change.expiresAtSec != null && change.expiresAtSec <= nowSec) ||
+    (deal.bestPriceCents != null && change.priceCents != null && deal.bestPriceCents > change.priceCents);
+}
+
+export function wasViewed(change: Change, seen: number): boolean {
+  // Older journals only recorded the time the Unseen list was opened.
+  return change.viewed ?? change.at <= seen;
+}
+
 export const emptyJournal = (): Journal => ({ previous: {}, events: [], seen: 0 });
 export function observe(old: Journal, games: WishlistGame[], region: string, prices: string,
                         complete: boolean, now: number): Journal {
@@ -107,6 +132,7 @@ export function observe(old: Journal, games: WishlistGame[], region: string, pri
           ...(before.amount != null ? { amount: before.amount } : {}),
           ...(before.currency ? { currency: before.currency } : {}),
           ...(before.low !== undefined ? { low: before.low } : {}),
+          ...(before.lowCents != null ? { lowCents: before.lowCents } : {}),
         }
       : {};
     previous[appId] = row;
@@ -114,14 +140,22 @@ export function observe(old: Journal, games: WishlistGame[], region: string, pri
     const deal = computeDealMetrics(game, nowSec);
     if (complete && deal.bestPriceCents != null && deal.currency) {
       const amount = deal.bestPriceCents;
-      const hasLowest = game.itad?.lowest?.priceCents != null &&
-        (!game.itad.lowest.currency || deal.currency === game.itad.lowest.currency);
-      const lowCents = hasLowest ? game.itad!.lowest!.priceCents! : null;
+      const quote = game.itad?.lowest;
+      const reportedLow = quote && (!quote.currency || deal.currency === quote.currency) ? quote.priceCents : null;
       const sameCurrency = row.amount != null && row.currency === deal.currency;
+      // ITAD may already report today's record. Keep the prior record separate
+      // from the last selling price, including across intervening price rises.
+      const priorLow = sameCurrency ? row.lowCents ?? (row.low ? row.amount : undefined) : undefined;
+      const lowCents = reportedLow != null ? Math.min(priorLow ?? Infinity, reportedLow) : priorLow;
+      const priorRecord = lowCents != null && lowCents > amount ? lowCents : priorLow;
+      if (lowCents != null) row.lowCents = Math.min(lowCents, amount);
+      else if (!sameCurrency) delete row.lowCents;
+      const hasLowest = lowCents != null;
+      const comparison = compareHistoricalLow(amount, lowCents);
       if (sameCurrency && amount < row.amount!) {
         const dropPct = row.amount! > 0 ? ((row.amount! - amount) * 100) / row.amount! : 0;
-        const atLow = amount === 0 || (hasLowest && deal.isHistoricalLow);
-        const nearLow = !atLow && hasLowest && deal.isNearHistoricalLow;
+        const atLow = amount === 0 || comparison.isHistoricalLow;
+        const nearLow = comparison.isNearHistoricalLow;
         const enteredNearLow = nearLow && lowCents != null && row.amount! * 100 > lowCents * 115;
         const fallbackDeepDeal = !hasLowest && (dropPct >= 50 || (dropPct >= 5 && deal.bestDiscountPct >= 50));
         const notable = atLow || nearLow || fallbackDeepDeal;
@@ -138,6 +172,8 @@ export function observe(old: Journal, games: WishlistGame[], region: string, pri
             description: formatPrice(row.amount!, deal.currency) + " → " + formatPrice(amount, deal.currency) + " · " + deal.bestShopName,
             priceCents: amount,
             previousPriceCents: row.amount!,
+            ...(atLow && priorRecord != null && amount < priorRecord ? { previousLowCents: priorRecord } : {}),
+            ...(deal.expiry ? { expiresAtSec: deal.expiry } : {}),
             currency: deal.currency,
             ...(deal.bestDiscountPct > 0 ? { discountPct: deal.bestDiscountPct } : {}),
             ...(notable ? { notable: true } : {}),
@@ -146,7 +182,7 @@ export function observe(old: Journal, games: WishlistGame[], region: string, pri
           });
           row.amount = amount;
           row.currency = deal.currency;
-          if (hasLowest) row.low = deal.isHistoricalLow;
+          if (hasLowest) row.low = comparison.isHistoricalLow;
           else delete row.low;
         } else {
           // Keep the higher anchor price so tiny wiggles don't fire while cumulative drops still trigger.
@@ -156,24 +192,32 @@ export function observe(old: Journal, games: WishlistGame[], region: string, pri
       } else {
         row.amount = amount;
         row.currency = deal.currency;
-        if (hasLowest) row.low = deal.isHistoricalLow;
+        if (hasLowest) row.low = comparison.isHistoricalLow;
         else delete row.low;
       }
     }
   }
-  const retainedOld = old.events.filter(e => {
-    if (!isPriceDropEvent(e) || e.at < now - 30 * 86400000) return false;
-    if (!complete || !games.length) return true;
+  for (const e of old.events) {
+    if (!isPriceDropEvent(e) || e.at < now - 30 * 86400000) continue;
+    if (!complete || !games.length) {
+      events.push(e);
+      continue;
+    }
     const game = byId.get(e.appId);
-    if (!game) return false;
-    if (isPlaceholderGame(game)) return true;
-    return isDealStillActive(e, game, nowSec);
-  });
+    if (!game) continue;
+    if (e.expiredAt || isPlaceholderGame(game) || isDealStillActive(e, game, nowSec)) {
+      events.push(e);
+    } else if (sameScope && hasDealEnded(e, game, nowSec)) {
+      if (wasViewed(e, old.seen)) events.push({ ...e, expiredAt: now });
+    } else if (sameScope && computeDealMetrics(game, nowSec).bestPriceCents == null) {
+      events.push(e);
+    }
+  }
   return {
     ...old,
     region,
     prices,
     previous,
-    events: events.concat(retainedOld).slice(0, 5000),
+    events: events.slice(0, 5000),
   };
 }

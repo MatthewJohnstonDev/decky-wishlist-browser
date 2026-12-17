@@ -3,7 +3,7 @@ import test from "node:test";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { getSession, publishSettings, resetSession, subscribeSession, updateSession } from "../src/browserSession.ts";
-import { DEFAULT_SETTINGS } from "../src/types.ts";
+import { DEFAULT_SETTINGS, WISHLIST_ROUTE } from "../src/types.ts";
 import * as cache from "../src/uiStateCache.ts";
 import { deckyUi, load } from "./harness.mjs";
 
@@ -63,6 +63,7 @@ test("stale cache writes cannot cross a feed change or Steam account switch", as
 test("Quick Access and browser settings share tabs, controller wraparound and saved values", async t => {
   cache.selectBrowserAccount("");
   let modal, panel, tree, services;
+  const navigation = [];
   const modules = {
     "./uiStateCache": cache, "./BackupPanel": { BackupPanel: "div" },
     "./ItadSetupModal": { ItadSetupModal: "div" },
@@ -74,6 +75,10 @@ test("Quick Access and browser settings share tabs, controller wraparound and sa
     "@decky/ui": {
       ...deckyUi, PanelSection: "section", PanelSectionRow: "div", Field: "div",
       ButtonItem: "button", TextField: "input", ToggleField: "input",
+      Navigation: {
+        Navigate: route => navigation.push(route),
+        CloseSideMenus: () => navigation.push("close"),
+      },
       showModal: value => modal = value,
     },
     "@decky/api": { call: async (method, patch) => {
@@ -87,6 +92,8 @@ test("Quick Access and browser settings share tabs, controller wraparound and sa
   modules["./ViewModal"] = load("ViewModal.tsx", modules);
   const { QamPanel } = load("QamPanel.tsx", modules);
   await renderProbe(t, () => { panel = QamPanel(); return null; });
+  nodes(panel).find(n => n.props.children === "Open Wishlist Browser").props.onClick();
+  assert.deepEqual(navigation, [WISHLIST_ROUTE, "close"]);
   nodes(panel).find(n => n.props.children === "Settings").props.onClick();
   assert.equal(modal.props.initialTab, "services");
   await renderProbe(t, () => { tree = modal.type(modal.props); return null; });

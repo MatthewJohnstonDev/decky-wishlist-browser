@@ -16,7 +16,11 @@ import * as steamProtobuf from "../src/steamProtobuf.ts";
 import * as detailStyles from "../src/detailStyles.ts";
 
 // Exercise the actual page effects with React, without mounting Decky's native UI.
-globalThis.window = { HTMLIFrameElement: class {}, setTimeout, clearTimeout };
+globalThis.window = {
+  HTMLIFrameElement: class {}, setTimeout, clearTimeout,
+  requestAnimationFrame: callback => setTimeout(() => callback(performance.now()), 16),
+  cancelAnimationFrame: clearTimeout,
+};
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 export const defaults = structuredClone(ui.uiStateCache);
 const compiled = new Map();
@@ -48,7 +52,7 @@ export function load(file, modules) {
 
 export const deckyUi = {
   ConfirmModal: "div", DialogBody: "div", DialogButton: "div", DialogButtonPrimary: "div",
-  DialogFooter: "div", DialogHeader: "div", Dropdown: "div", Focusable: "div",
+  DialogFooter: "div", DialogHeader: "div", Dropdown: "div", DropdownItem: "div", Focusable: "div",
   ModalRoot: "div", Spinner: "div", TextField: "div",
   GamepadButton: { BUMPER_LEFT: 5, BUMPER_RIGHT: 6, TRIGGER_LEFT: 7, TRIGGER_RIGHT: 8 },
   NavEntryPositionPreferences: { MAINTAIN_X: 1 },
@@ -87,6 +91,9 @@ function resolveModule(file, key, modules) {
 
   if (Object.hasOwn(modules, key)) return modules[key];
   if (local && Object.hasOwn(local, key)) return local[key];
+  if (key === "./dealJournal") return load("dealJournal.ts", modules);
+  if (key === "./wishlistRequest") return load("wishlistRequest.ts", modules);
+  if (key === "./steamModules") return load("steamModules.ts", modules);
   if (key === "./detailCache") return detailCache;
   if (Object.hasOwn(shared, key)) return shared[key];
   throw new Error(`Unmocked import "${key}" in ${file}`);
@@ -144,6 +151,7 @@ export async function mount(t, {
     "./steamFamily": { getAppStoreObject: () => library, collectAppStoreOverviews: store => store },
     "./steamClient": {
       clearSteamClientCaches: () => {},
+      withoutPurchasedGames: games => games,
       detectCurrentSteamId: () => library.length ? "account" : "",
       detectCountryCode: async () => "US",
       readClientWishlistAppIds: () => games.map((g) => g.appId),

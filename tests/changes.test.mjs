@@ -240,3 +240,49 @@ test("price-drop tracking classifies any, near-low, and all-time-low tiers and p
   assert.equal(increase.events.length, 0);
   assert.equal(increase.previous[100].amount, 4000);
 });
+
+test("a new record keeps the old all-time low distinct from the last price", () => {
+  const now = 1_800_000_000_000;
+  const observePrice = (old, price, low, at = now, scope = "a") =>
+    observe(old, [makeGame({ priceCents: price, itad: { lowest: { priceCents: low, currency: "USD" } } })],
+      "US", scope, true, at);
+  const initial = observePrice(emptyJournal(), 4000, 1500);
+  const first = observePrice(initial, 1200, 1200, now + 1);
+  assert.equal(first.events[0].previousLowCents, 1500);
+  assert.equal(first.events[0].previousPriceCents, 4000);
+  const up = observePrice(first, 3900, 1500, now + 2);
+  assert.equal(up.previous[100].lowCents, 1200);
+  assert.equal(observePrice(up, 999, 999, now + 3).events[0].previousLowCents, 1200);
+  assert.equal(observePrice(up, 1200, 1200, now + 4).events[0].previousLowCents, undefined);
+  assert.equal(observePrice(up, 999, 999, now + 5, "other").events.length, 0);
+  assert.equal(observePrice(up, 1299, 1500, now + 6).events[0].historicalLow, undefined);
+  assert.equal(observePrice(up, 999, null, now + 7).events[0].previousLowCents, 1200);
+
+  const unknown = observe(emptyJournal(), [makeGame()], "US", "a", true, now);
+  assert.equal(observePrice(unknown, 999, 999, now + 1).events[0].previousLowCents, undefined);
+  assert.equal(observePrice(unknown, 999, 1199, now + 1).events[0].previousLowCents, 1199);
+});
+
+test("only seen deals enter Expired and a later sale cannot reactivate them", () => {
+  const now = 1_800_000_000_000;
+  const update = (old, game, at, complete = true) => observe(old, [game], "US", "a", complete, now + at);
+  const normal = makeGame();
+  const base = update(emptyJournal(), normal, 0);
+  const sale = makeGame({ priceCents: 999, discountPct: 50, discountEndDate: now / 1000 + 120 });
+  const drop = update(base, sale, 1);
+  const seen = { ...drop, seen: now + 1 };
+  assert.equal(update(drop, normal, 2).events.length, 0);
+  assert.equal(update(seen, normal, 2, false).events[0].expiredAt, undefined);
+  assert.equal(update(seen, makeGame({ priceCents: null }), 2).events[0].expiredAt, undefined);
+  assert.equal(update(seen, makeGame({ currency: "EUR" }), 2).events.length, 0);
+  const expired = update(seen, normal, 2);
+  assert.equal(expired.events[0].expiredAt, now + 2);
+  assert.equal(expired.events[0].priceCents, 999);
+  assert.equal(isDealStillActive(expired.events[0], sale, now / 1000), false);
+  const repeat = update(expired, sale, 3);
+  assert.equal(repeat.events.length, 2);
+  assert.equal(repeat.events[0].expiredAt, undefined);
+  assert.equal(repeat.events[1].expiredAt, now + 2);
+  assert.equal(update(seen, sale, 120000).events[0].expiredAt, now + 120000);
+  assert.equal(update(expired, normal, 31 * DAY * 1000).events.length, 0);
+});

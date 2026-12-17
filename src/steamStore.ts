@@ -1,4 +1,5 @@
-import { findModule, findModuleExport, Navigation } from "@decky/ui";
+import { findModule, Navigation } from "@decky/ui";
+import { findSteamValue } from "./steamModules";
 import { detectCurrentSteamId, resolveServiceTransport, resolveProtoMsgClass, resolveProtoClassByName } from "./steamTransport";
 import { getAppStoreObject, isOverviewSharedFromFamily, collectAppStoreOverviews } from "./steamFamily";
 import {
@@ -8,6 +9,7 @@ import {
   type SteamUserInterestState,
 } from "./steamProtobuf";
 import { steamId64ToAccountId } from "./utils";
+import type { WishlistGame } from "./types";
 
 declare const App: any;
 declare const SteamClient: any;
@@ -99,7 +101,7 @@ export function readClientWishlistAppIds(): number[] {
         }
       }
     } catch {
-      // Ignore webpack scan errors
+      // Ignore module scan errors
     }
   }
 
@@ -150,7 +152,7 @@ function resolveDynamicStore(): any {
     return null;
   }
   try {
-    const DynamicStoreClass = findModuleExport(
+    const DynamicStoreClass = findSteamValue(
       (e: any) =>
         typeof e === "function" &&
         typeof e.Get === "function" &&
@@ -169,7 +171,7 @@ function resolveDynamicStore(): any {
   }
 
   try {
-    const inst = findModuleExport(
+    const inst = findSteamValue(
       (e: any) =>
         e &&
         typeof e === "object" &&
@@ -195,7 +197,7 @@ function resolveDynamicStore(): any {
     // Ignore
   }
 
-  // 3. Legacy webpack module scan
+  // 3. Legacy module scan
   try {
     const mod = findModule(
       (m: any) =>
@@ -240,6 +242,31 @@ export function ownedSteamIds() {
     collectPositiveSteamAppIds(store?.ReadData?.()?.setOwnedApps, ids);
   } catch { /* The client may still be loading library data. */ }
   return ids;
+}
+
+// Steam's public wishlist and DynamicStore can both lag behind a purchase.
+// Check the signed-in user's licenses without changing their Steam wishlist.
+export function withoutPurchasedGames(games: WishlistGame[], account: string): WishlistGame[] {
+  if (!account || account !== syncStoreAccount() || !games.length) return games;
+  const owned = ownedSteamIds();
+  const store = resolveDynamicStore();
+  const library = getAppStoreObject();
+  const accountId = steamId64ToAccountId(account);
+  const remaining = games.filter(({ appId }) => {
+    try {
+      const overview = library?.GetAppOverviewByAppID?.(appId);
+      if (overview?.BIsBorrowed?.() || overview?.BIsOwnedByAnotherUser?.() ||
+          isOverviewSharedFromFamily(overview, accountId)) return true;
+      const interest = interestStateCache.get(appId);
+      if (interest?.state.temporarilyOwned && Date.now() - interest.fetchedAt < INTEREST_STATE_TTL_MS) return true;
+      if (owned.has(appId) || store?.BOwnsApp?.(appId) || store?.BIsGameOwned?.(appId)) return false;
+      // An installed game or a library entry alone can belong to another user.
+      return !(overview?.BIsOwnedByCurrentUser?.() ?? overview?.BIsOwned?.());
+    } catch {
+      return true;
+    }
+  });
+  return remaining.length === games.length ? games : remaining;
 }
 
 export function libraryTitles(includeFamily: boolean): string[] {
@@ -581,18 +608,11 @@ function resolveSteamWishlistService(): any {
   if (cachedWishlistService !== undefined) {
     return cachedWishlistService;
   }
-  try {
-    cachedWishlistService =
-      findModuleExport(
-        (e: any) =>
-          e &&
-          typeof e === "object" &&
-          typeof e.AddToWishlist === "function" &&
-          typeof e.RemoveFromWishlist === "function"
-      ) ?? null;
-  } catch {
-    cachedWishlistService = null;
-  }
+  cachedWishlistService = findSteamValue(e =>
+    typeof e === "object" &&
+    typeof e?.AddToWishlist === "function" &&
+    typeof e.RemoveFromWishlist === "function"
+  );
   return cachedWishlistService;
 }
 
@@ -600,17 +620,9 @@ function resolveSteamStoreService(): any {
   if (cachedStoreService !== undefined) {
     return cachedStoreService;
   }
-  try {
-    cachedStoreService =
-      findModuleExport(
-        (e: any) =>
-          e &&
-          typeof e === "object" &&
-          typeof e.GetUserGameInterestState === "function"
-      ) ?? null;
-  } catch {
-    cachedStoreService = null;
-  }
+  cachedStoreService = findSteamValue(e =>
+    typeof e === "object" && typeof e?.GetUserGameInterestState === "function"
+  );
   return cachedStoreService;
 }
 
@@ -618,17 +630,9 @@ function resolveSteamStorePreferencesService(): any {
   if (cachedStorePreferencesService !== undefined) {
     return cachedStorePreferencesService;
   }
-  try {
-    cachedStorePreferencesService =
-      findModuleExport(
-        (e: any) =>
-          e &&
-          typeof e === "object" &&
-          typeof e.GetIgnoreList === "function"
-      ) ?? null;
-  } catch {
-    cachedStorePreferencesService = null;
-  }
+  cachedStorePreferencesService = findSteamValue(e =>
+    typeof e === "object" && typeof e?.GetIgnoreList === "function"
+  );
   return cachedStorePreferencesService;
 }
 
@@ -975,11 +979,11 @@ async function resolveSteamWebSessionId(): Promise<string> {
     // Ignore cookie read errors
   }
 
-  // 2. SteamUI webpack Config object (`STORE_BASE_URL` + `SESSIONID`)
+  // 2. SteamUI Config object (`STORE_BASE_URL` + `SESSIONID`)
   try {
     if (cachedWebConfig === undefined) {
       cachedWebConfig =
-        findModuleExport(
+        findSteamValue(
           (e: any) =>
             e &&
             typeof e === "object" &&

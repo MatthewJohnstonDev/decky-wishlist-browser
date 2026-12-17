@@ -362,8 +362,8 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
         }}>
         <div className="dwb-detail-layout">
           <div className="dwb-header-frame">
-            <div className="dwb-detail-info">
-              <Focusable flow-children="row" className="dwb-detail-nav">
+            <Focusable flow-children="row" className="dwb-detail-info">
+              <div className="dwb-detail-nav">
                 <div className="dwb-strip">
                   <DialogButton aria-label="Previous game" disabled={!index} onClick={() => move(-1)}><span className="dwb-bumper">LT</span></DialogButton>
                   <div ref={strip.track} className="dwb-strip-track">
@@ -391,9 +391,9 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
                   <DialogButton aria-label="Next game" disabled={index === sequence.length - 1} onClick={() => move(1)}><span className="dwb-bumper">RT</span></DialogButton>
                   <span style={{ minWidth: (2 * String(sequence.length).length + 3) + "ch" }}>{index + 1} / {sequence.length}</span>
                 </div>
-              </Focusable>
+              </div>
               <HeaderPrice key={game.appId} {...prices} history={history} />
-              <Focusable flow-children="row" className="dwb-detail-actions">
+              <div className="dwb-detail-actions">
                 {retailer && (retailer.url ?
                   <DialogButton className={retailerWins ? "dwb-best-store" : undefined}
                     aria-label={"Open " + retailer.shop + " · " + money(retailer.price) + (retailerWins ? " · Cheapest" : "")}
@@ -407,8 +407,8 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
                   onOKActionDescription="Open Steam Store" onClick={() => visit()}>
                   <FaSteam /><span><small>Steam Store</small>{steamPrice && <strong>{steamPrice}</strong>}</span>
                 </DialogButton>
-              </Focusable>
-            </div>
+              </div>
+            </Focusable>
           </div>
           <div className="dwb-detail-pane">
             <Focusable className="dwb-details-content" flow-children="column">

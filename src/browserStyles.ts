@@ -142,6 +142,12 @@ export const PAGE_CSS = `
   }
   .dwb-bumper-hint { min-width: 0; padding: 0 4px; font-size: 10px; border-radius: 4px; margin-left: 4px; }
   .dwb-chip:is(:focus,.dwb-focused,.gpfocus) .dwb-bumper-hint { background: #fff; color: #142434; }
+  .dwb-settings-button-label {
+    display: inline-flex; align-items: center; gap: 6px; vertical-align: middle; line-height: 1;
+  }
+  .dwb-settings-button-label .dwb-bumper-hint {
+    margin: 0; padding: 0; width: 17px; height: 17px; line-height: 1; color: inherit;
+  }
   .dwb-bumper:last-child:not(.dwb-bumper-hint) { border-radius: 4px 10px 4px 4px; }
   @media (max-width: 1120px) {
     .dwb-tab-bar { flex-wrap: wrap; }

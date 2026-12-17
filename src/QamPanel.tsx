@@ -1,10 +1,11 @@
+import { requestWishlist } from "./wishlistRequest";
 import React, { useEffect, useState } from "react";
 import { call, toaster } from "@decky/api";
 import { ButtonItem, Field, Navigation, PanelSection, PanelSectionRow } from "@decky/ui";
 import { getSession, useSessionField } from "./browserSession";
 import { openSettings } from "./ViewModal";
 import { detectCountryCode, detectCurrentSteamId, fetchSteamFamilyLibrary, readClientWishlistAppIds } from "./steamClient";
-import { WISHLIST_ROUTE, type DiagnosticsResponse, type WishlistResponse, type WishlistSettings } from "./types";
+import { WISHLIST_ROUTE, type DiagnosticsResponse, type WishlistSettings } from "./types";
 import { cacheFamilyLibrary, applyWishlistResponseToCache, getWishlistRequestKey, selectBrowserAccount,
   uiStateCache, WISHLIST_CACHE_TTL_MS } from "./uiStateCache";
 
@@ -58,13 +59,7 @@ export const QamPanel: React.FC = () => {
         return;
       }
 
-      const promise = call<[string, string, number[], boolean], WishlistResponse>(
-        "get_wishlist",
-        steamId,
-        detectedCountry,
-        clientIds,
-        false
-      );
+      const promise = requestWishlist(steamId, detectedCountry, clientIds, false);
       uiStateCache.pendingWishlistPrefetch = { requestKey, promise };
       try {
         const resp = await promise;
@@ -95,12 +90,13 @@ export const QamPanel: React.FC = () => {
   }, [detectedSteamId]);
 
   const handleOpenWishlist = () => {
+    // Decky needs the focused window until navigation starts in Big Picture.
+    Navigation.Navigate(WISHLIST_ROUTE);
     try {
       Navigation.CloseSideMenus();
     } catch {
       // Ignore if unavailable outside Gaming Mode
     }
-    Navigation.Navigate(WISHLIST_ROUTE);
   };
 
   const handleRefreshWishlist = async () => {
@@ -113,13 +109,7 @@ export const QamPanel: React.FC = () => {
       const clientIds = readClientWishlistAppIds();
       const requestKey = getWishlistRequestKey(settings, steamId, detectedCountry, clientIds);
       uiStateCache.pendingWishlistPrefetch = null;
-      const res = await call<[string, string, number[], boolean], WishlistResponse>(
-        "get_wishlist",
-        steamId,
-        effectiveCountry,
-        clientIds,
-        true
-      );
+      const res = await requestWishlist(steamId, effectiveCountry, clientIds, true);
       if (steamId !== detectCurrentSteamId()) return;
       applyWishlistResponseToCache(res, requestKey, detectedCountry);
       toaster.toast({

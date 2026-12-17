@@ -303,7 +303,7 @@ test("Settings applies display and functionality choices together, supports LB/R
     pill.props.onClick();
   });
   await clickInGroup("Show in New Deals", "Any price drop");
-  await clickInGroup("Notify on open", "All-time low");
+  await clickInGroup("Deal notifications", "All-time low");
   assert.equal(saved, undefined);
   await click("Apply");
   assert.deepEqual(saved, { cardView:types.DEFAULT_VIEW, cardsPerRow:4, country:"GB", itadDrmFilter:"steam_gog",

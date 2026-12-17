@@ -2,7 +2,7 @@ import { getSession, updateSession, useSessionField } from "./browserSession";
 import { StoreSearch } from "./StoreSearch";
 import { addAppToSteamWishlist, ownedSteamIds } from "./steamClient";
 import { ChangeLog, useJournal } from "./ChangeLog";
-import { isDealStillActive, matchesDealThreshold, normalizeNewDealsFilter } from "./changes";
+import { dealPriceScope, isDealStillActive, matchesDealThreshold, normalizeNewDealsFilter } from "./changes";
 import { Bundles } from "./Bundles";
 import { Waitlist, autoPush } from "./Waitlist";
 import { useHeroic } from "./heroic";
@@ -193,7 +193,7 @@ export const WishlistPage: React.FC = () => {
     metadataReady && !loading && !refreshing,
     gamesWithFamily,
     country,
-    JSON.stringify([itadConfigured, settings.itadDrmFilter, settings.itadShops]),
+    dealPriceScope(itadConfigured, settings),
     !itadError,
     settings.newDealsFilter,
     settings.newDealsNotify,
@@ -920,7 +920,9 @@ export const WishlistPage: React.FC = () => {
 
         <Focusable flow-children="row" style={{ display: "flex", flexShrink: 0, gap: 8 }}>
           <DialogButton onClick={openView} style={{ width: "auto", minWidth: 90, padding: "8px 14px" }}>
-            <FaSlidersH size={12} /> Settings <span className="dwb-bumper dwb-bumper-hint" aria-label="Y button">Y</span>
+            <span className="dwb-settings-button-label">
+              <FaSlidersH size={12} /> Settings <span className="dwb-bumper dwb-bumper-hint" aria-label="Y button">Y</span>
+            </span>
           </DialogButton>
           <DialogButton
             onClick={() => {

@@ -7,6 +7,27 @@ import * as ui from "../src/uiStateCache.ts";
 import * as utils from "../src/utils.ts";
 import { defaults, load } from "./harness.mjs";
 
+test("Decky 4 finds Steam's SleepManager wake notification and releases it on cleanup", t => {
+  const original = globalThis.SteamClient;
+  globalThis.SteamClient = { System: {} };
+  t.after(() => { globalThis.SteamClient = original; });
+  let notify, wakes = 0;
+  const sleepManager = {
+    RegisterForNotifyResumeFromSuspend(fn) {
+      notify = fn;
+      return { unregister() { notify = undefined; } };
+    },
+  };
+  const { subscribeToSteamResume } = load("steamModules.ts", {
+    "@decky/ui": { findModuleExport: () => undefined, findVar: match => [sleepManager].find(match) },
+  });
+  const unsubscribe = subscribeToSteamResume(() => wakes++);
+  notify();
+  assert.equal(wakes, 1);
+  unsubscribe();
+  assert.equal(notify, undefined);
+});
+
 test("boundary clock catches up after Details and wake, then reschedules for Discover", async (t) => {
   let clock = new Date(2026, 11, 13, 10).getTime();
   t.mock.method(Date, "now", () => clock);
@@ -151,7 +172,7 @@ test("boundary clock schedules 30-, 90-, and 365-day release-date filter thresho
   assert.ok(active[0].ms >= 61_000 && active[0].ms <= 62_000, `expected ~61.25s delay, got ${active[0].ms}ms`);
 });
 
-test("New Deals uses Unseen/24h/7d/30d range dropdown, auto-marks seen on Unseen, filters by setting, and hides ended deals", async (t) => {
+test("New Deals shows the prior record and separates seen expired offers from active date ranges", async (t) => {
   const changesMod = load("changes.ts", { "./utils.ts": utils });
   const typesMod = load("types.ts", {});
   function FakeGameCard(props) {
@@ -187,10 +208,10 @@ test("New Deals uses Unseen/24h/7d/30d range dropdown, auto-marks seen on Unseen
     seen: now - 3600_000,
     previous: {},
     events: [
-      { appId: 10, name: "Hades", kind: "Price drops", at: now - 1000, description: "$19.99 → $9.99 · Steam", priceCents: 999, currency: "USD", historicalLow: true, notable: true },
+      { appId: 10, name: "Hades", kind: "Price drops", at: now - 1000, description: "$19.99 → $9.99 · Steam", priceCents: 999, previousLowCents: 1199, currency: "USD", historicalLow: true, notable: true },
       { appId: 10, name: "Hades", kind: "Price drops", at: now - 2000, description: "Older duplicate event", priceCents: 1199, currency: "USD" },
       { appId: 999, name: "Removed Game", kind: "Price drops", at: now - 1500, description: "No longer wishlisted", priceCents: 999, currency: "USD", historicalLow: true, notable: true },
-      { appId: 50, name: "Ended Sale", kind: "Price drops", at: now - 1800, description: "$29.99 → $14.99 · Steam", priceCents: 1499, currency: "USD", historicalLow: true, notable: true },
+      { appId: 50, name: "Ended Sale", kind: "Price drops", at: now - 7200000, expiredAt: now - 1800, description: "$29.99 → $14.99 · Steam", priceCents: 1499, currency: "USD", historicalLow: true, notable: true },
       { appId: 20, name: "Celeste", kind: "Price drops", at: now - 3000, description: "$19.99 → $4.99 · Steam", priceCents: 499, currency: "USD" },
       { appId: 30, name: "Last 7d Deal", kind: "Releases", at: now - 500, description: "Non-price event ignored" },
       { appId: 30, name: "Last 7d Deal", kind: "Price drops", at: now - 3 * DAY_MS, description: "3 days ago", priceCents: 1499, currency: "USD", nearLow: true, notable: true },
@@ -248,8 +269,9 @@ test("New Deals uses Unseen/24h/7d/30d range dropdown, auto-marks seen on Unseen
   assert.deepEqual(cardProps().map((c) => c.game.appId), [10, 20]);
   assert.deepEqual(gamesRef.current.map((g) => g.appId), [10, 20]);
   assert.equal(cardProps()[0].country, "GB");
+  assert.equal(cardProps()[0].dealNote, "Previous low $11.99");
   assert.ok(allNodes(captured).some((n) => n.props?.style?.gridTemplateColumns === "repeat(2, minmax(0, 1fr))"));
-  assert.deepEqual(tabLabels(), ["Unseen (2)", "Last 24 hours (2)", "Last 7 days (3)", "Last 30 days (4)"]);
+  assert.deepEqual(tabLabels(), ["Unseen (2)", "Last 24 hours (2)", "Last 7 days (3)", "Last 30 days (4)", "Expired (1)"]);
   // Notify, Good deals, and Mark all as seen chips are gone from New Deals
   assert.equal(text(captured).includes("Notify on open"), false);
   assert.equal(text(captured).includes("Mark all as seen"), false);
@@ -268,6 +290,11 @@ test("New Deals uses Unseen/24h/7d/30d range dropdown, auto-marks seen on Unseen
   assert.deepEqual(cardProps().map((c) => c.game.appId), [10, 20, 30]);
   await select("30d");
   assert.deepEqual(cardProps().map((c) => c.game.appId), [10, 20, 30, 40]);
+  await select("expired");
+  assert.deepEqual(gamesRef.current.map(g => g.appId), [50]);
+  assert.equal(cardProps()[0].dealNote, "Expired · Was $14.99");
+  assert.equal(cardProps()[0].game.priceCents, 2999);
+  assert.equal(seenUpdates, 1);
   // Back to Unseen shows 0 because opening Unseen already marked everything seen
   await select("unseen");
   assert.deepEqual(cardProps().map((c) => c.game.appId), []);
@@ -276,6 +303,30 @@ test("New Deals uses Unseen/24h/7d/30d range dropdown, auto-marks seen on Unseen
   assert.deepEqual(cardProps().map((c) => c.game.appId), [10]);
   await act(async () => root.render(React.createElement(Capture, { filterMode: "near_low" })));
   assert.deepEqual(cardProps().map((c) => c.game.appId), [10, 30, 40]);
+
+  // A batch can have one timestamp for visible cards, filtered offers and
+  // another page. Only cards actually shown should survive as expired.
+  await select("unseen");
+  const batch = Array.from({ length: 32 }, (_, i) => ({ ...games[0], appId: 100 + i }));
+  games.push(...batch);
+  logState = {
+    ...logState,
+    events: batch.map(({ appId }) => ({
+      appId, kind: "Price drops", at: now, priceCents: 999, currency: "USD", historicalLow: appId !== 131,
+    })),
+  };
+  await act(async () => rerender());
+  assert.equal(cardProps().length, 30);
+  assert.equal(logState.events[30].viewed, false);
+  assert.equal(logState.events[31].viewed, false);
+  const loadMore = allNodes(captured).find(n => n.props.onClick && text(n).startsWith("Load More"));
+  await act(async () => loadMore.props.onClick());
+  assert.equal(logState.events[30].viewed, true);
+  logState = changesMod.observe({ ...logState, region: "US", prices: "scope" },
+    batch.map(g => ({ ...g, priceCents: 1999 })), "US", "scope", true, now + 1);
+  await select("expired");
+  await act(async () => root.render(React.createElement(Capture, { filterMode: "any" })));
+  assert.deepEqual(gamesRef.current.map(g => g.appId), batch.slice(0, 31).map(g => g.appId));
 
   // Verify useJournal counts unseen with filterMode independently of notifyMode
   let journalHook;

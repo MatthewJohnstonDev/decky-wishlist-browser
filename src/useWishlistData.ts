@@ -1,10 +1,12 @@
+import { requestWishlist } from "./wishlistRequest";
 import { getSession, useSessionField } from "./browserSession";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { call } from "@decky/api";
 import { type WishlistSettings, type WishlistResponse, type WishlistGame,
   type SteamFamilyLibrary } from "./types";
 import { clearSteamClientCaches, detectCountryCode, detectCurrentSteamId, fetchSteamFamilyLibrary,
-  readClientFamilyLibrary, readClientWishlistAppIds } from "./steamClient";
+  readClientFamilyLibrary, readClientWishlistAppIds, withoutPurchasedGames } from "./steamClient";
+import { subscribeToSteamResume } from "./steamModules";
 import { applyWishlistResponseToCache, getWishlistRequestKey, subscribeHotDealsItems, useCachedField, uiStateCache, WISHLIST_CACHE_TTL_MS } from "./uiStateCache";
 import { offerExpiry } from "./utils";
 
@@ -78,9 +80,7 @@ export function useWishlistData(paused: boolean = false) {
   const wasPausedRef = useRef(paused);
   useEffect(() => {
     if (paused) return;
-    const wake = () => setNowEpochSec(Date.now() / 1000);
-    const subscription = globalThis.SteamClient?.System?.RegisterForOnResumeFromSuspend?.(wake);
-    return () => subscription?.unregister();
+    return subscribeToSteamResume(() => setNowEpochSec(Date.now() / 1000));
   }, [paused]);
   useEffect(() => {
     if (paused) {
@@ -173,6 +173,9 @@ export function useWishlistData(paused: boolean = false) {
         uiStateCache.games.length > 0 &&
         Date.now() - uiStateCache.fetchedAt < WISHLIST_CACHE_TTL_MS
       ) {
+        if (steamId && (!loadedSettings.steamIdOverride || loadedSettings.steamIdOverride === steamId)) {
+          setGames(games => withoutPurchasedGames(games, steamId));
+        }
         return;
       }
 
@@ -192,13 +195,7 @@ export function useWishlistData(paused: boolean = false) {
       ) {
         resp = await uiStateCache.pendingWishlistPrefetch.promise;
       } else {
-        const promise = call<[string, string, number[], boolean], WishlistResponse>(
-          "get_wishlist",
-          steamId,
-          detectedCountry,
-          clientIds,
-          forceRefresh
-        );
+        const promise = requestWishlist(steamId, detectedCountry, clientIds, forceRefresh);
         if (!forceRefresh && requestKey !== null) {
           uiStateCache.pendingWishlistPrefetch = { requestKey, promise };
         }

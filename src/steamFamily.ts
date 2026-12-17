@@ -1,4 +1,4 @@
-import { findModuleExport } from "@decky/ui";
+import { findSteamValue } from "./steamModules";
 import { detectCurrentSteamId, resolveServiceTransport, resolveProtoMsgClass, resolveProtoClassByName } from "./steamTransport";
 import type { SteamFamilyLibrary } from "./types";
 import { steamId64ToAccountId } from "./utils";
@@ -105,17 +105,9 @@ function resolveSteamFamilyGroupsService(): any {
   if (cachedFamilyGroupsService !== undefined) {
     return cachedFamilyGroupsService;
   }
-  try {
-    cachedFamilyGroupsService =
-      findModuleExport(
-        (e: any) =>
-          e &&
-          typeof e === "object" &&
-          typeof e.GetSharedLibraryApps === "function"
-      ) ?? null;
-  } catch {
-    cachedFamilyGroupsService = null;
-  }
+  cachedFamilyGroupsService = findSteamValue(e =>
+    typeof e === "object" && typeof e?.GetSharedLibraryApps === "function"
+  );
   return cachedFamilyGroupsService;
 }
 

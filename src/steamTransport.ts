@@ -1,4 +1,4 @@
-import { findModuleExport } from "@decky/ui";
+import { findSteamValue } from "./steamModules";
 
 declare const App: any;
 
@@ -52,19 +52,13 @@ export function resolveProtoMsgClass(): any {
   if (cachedProtoMsgClass !== undefined) {
     return cachedProtoMsgClass;
   }
-  try {
-    cachedProtoMsgClass =
-      findModuleExport(
-        (e: any) =>
-          typeof e === "function" &&
-          typeof e.Init === "function" &&
-          typeof e.prototype?.BSuccess === "function" &&
-          typeof e.prototype?.GetEResult === "function" &&
-          typeof e.prototype?.Body === "function"
-      ) ?? null;
-  } catch {
-    cachedProtoMsgClass = null;
-  }
+  cachedProtoMsgClass = findSteamValue(e =>
+    typeof e === "function" &&
+    typeof e.Init === "function" &&
+    typeof e.prototype?.BSuccess === "function" &&
+    typeof e.prototype?.GetEResult === "function" &&
+    typeof e.prototype?.Body === "function"
+  );
   return cachedProtoMsgClass;
 }
 
@@ -72,22 +66,14 @@ export function resolveProtoClassByName(className: string): any {
   if (protoClassByNameCache.has(className)) {
     return protoClassByNameCache.get(className);
   }
-  let found: any = null;
-  try {
-    found =
-      findModuleExport((e: any) => {
-        if (typeof e !== "function" || typeof e.deserializeBinary !== "function") {
-          return false;
-        }
-        try {
-          return typeof e.prototype?.getClassName === "function" && e.prototype.getClassName() === className;
-        } catch {
-          return false;
-        }
-      }) ?? null;
-  } catch {
-    found = null;
-  }
+  const found = findSteamValue(e => {
+    if (typeof e !== "function" || typeof e.deserializeBinary !== "function") return false;
+    try {
+      return typeof e.prototype?.getClassName === "function" && e.prototype.getClassName() === className;
+    } catch {
+      return false;
+    }
+  });
   protoClassByNameCache.set(className, found);
   return found;
 }
