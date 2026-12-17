@@ -33,7 +33,7 @@ function notification(log: Journal, { games, mode, nowSec }: NotificationCheck) 
 }
 
 // Serialize foreground refreshes, marking deals seen, and background checks.
-// A toast advances its own cursor so the deal is still in Unseen after delivery.
+// A toast advances its own cursor so the deal still counts as unseen after delivery.
 let pending = Promise.resolve();
 
 export function updateJournal(

@@ -5,9 +5,9 @@
 ## Wishlist and New Deals
 
 - **Wishlist** — Filter, sort, and compare deals across released games on your Steam Wishlist. Your active tab, filters, sort order, and scroll position persist when viewing store pages and pressing Back. Refreshing hides games Steam confirms you own, even if its wishlist hasn’t caught up. Borrowed Steam Family copies stay visible.
-- **New Deals** — Use **Time range** to browse active price drops under **Unseen**, **Last 24 hours**, **Last 7 days**, or **Last 30 days**. Opening **Unseen** clears the count but keeps those deals visible for this visit. When a price beats a known all-time low, the card also shows the previous record.
-- **Expired** — Select this time range to revisit deals from the last 30 days that you saw before they ended. **Was** shows the expired price. The card and store links use current offers.
-- **Deal notifications** — Choose **Any price drop**, **Near low**, or **All-time low** under **Settings → Functionality**, independently of the New Deals filter. Notifications default to **Off**. When enabled, Decky checks your wishlist at startup, after waking and every 30 minutes, even with the browser closed. The first check establishes a baseline. Receiving an alert leaves the deal in **Unseen** if it matches your filter.
+- **New Deals** — Browse the last 30 days of price drops grouped by the day the plugin saw them: **Seen today**, **Seen yesterday**, then earlier dates. Each game appears once, with all-time lows first within each day. Opening the list clears the New Deals count. When a price beats a known all-time low, the card also shows the previous record.
+- **Expired** — Deals you saw before they ended stay under their original day with a dimmed cover. **Was** shows the expired price. The card and store links use current offers. Deals that ended before you saw them aren’t listed.
+- **Deal notifications** — Choose **Any price drop**, **Near low**, or **All-time low** under **Settings → Functionality**, independently of the New Deals filter. Notifications default to **Off**. When enabled, Decky checks your wishlist at startup, after waking and every 30 minutes, even with the browser closed. The first check establishes a baseline. Receiving an alert still counts the deal as new if it matches your filter.
 
 ## Discover
 

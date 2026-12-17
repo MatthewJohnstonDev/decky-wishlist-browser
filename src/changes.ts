@@ -111,8 +111,56 @@ export function hasDealEnded(change: Change, game: WishlistGame, nowSec: number)
 }
 
 export function wasViewed(change: Change, seen: number): boolean {
-  // Older journals only recorded the time the Unseen list was opened.
+  // Older journals only recorded the time New Deals was opened.
   return change.viewed ?? change.at <= seen;
+}
+
+export interface DealDay {
+  key: string;
+  title: string;
+  deals: { game: WishlistGame; change: Change; ended: boolean }[];
+}
+
+/** Group each game's latest deal by the local day it was recorded, newest day first. */
+export function groupDealsByDay(
+  log: Journal, games: WishlistGame[], mode: NewDealsFilterMode, complete: boolean, nowSec: number
+): DealDay[] {
+  const byId = new Map(games.map(g => [g.appId, g]));
+  const latest = new Map<number, DealDay["deals"][number]>();
+  // Events are newest first. An offer that is still live beats a later one that ended.
+  for (const change of log.events) {
+    if (change.at < nowSec * 1000 - 30 * 86400000 || !matchesDealThreshold(change, mode)) continue;
+    const game = byId.get(change.appId);
+    const known = latest.get(change.appId);
+    if (!game || (known && !known.ended)) continue;
+    if (isDealStillActive(change, game, nowSec)) {
+      latest.set(change.appId, { game, change, ended: false });
+    } else if (!known && wasViewed(change, log.seen) &&
+        (change.expiredAt || (complete && hasDealEnded(change, game, nowSec)))) {
+      latest.set(change.appId, { game, change, ended: true });
+    }
+  }
+
+  const today = new Date(nowSec * 1000);
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  const days = new Map<string, DealDay>();
+  for (const deal of Array.from(latest.values()).sort((a, b) => b.change.at - a.change.at)) {
+    const date = new Date(deal.change.at);
+    const key = date.toDateString();
+    let day = days.get(key);
+    if (!day) {
+      const title = key === today.toDateString() ? "Seen today"
+        : key === yesterday.toDateString() ? "Seen yesterday"
+          : "Seen on " + date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+      days.set(key, day = { key, title, deals: [] });
+    }
+    day.deals.push(deal);
+  }
+  // Sales can add hundreds of games in a day, so lead with the best live offers.
+  const rank = ({ change, ended }: DealDay["deals"][number]) =>
+    ended ? 3 : change.historicalLow ? 0 : isNotableDeal(change) ? 1 : 2;
+  for (const day of days.values()) day.deals.sort((a, b) => rank(a) - rank(b));
+  return Array.from(days.values());
 }
 
 export const emptyJournal = (): Journal => ({ previous: {}, events: [], seen: 0 });

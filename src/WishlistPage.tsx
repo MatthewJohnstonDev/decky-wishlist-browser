@@ -2,7 +2,7 @@ import { getSession, updateSession, useSessionField } from "./browserSession";
 import { StoreSearch } from "./StoreSearch";
 import { addAppToSteamWishlist, ownedSteamIds } from "./steamClient";
 import { ChangeLog, useJournal } from "./ChangeLog";
-import { dealPriceScope, isDealStillActive, matchesDealThreshold, normalizeNewDealsFilter } from "./changes";
+import { dealPriceScope, groupDealsByDay, normalizeNewDealsFilter } from "./changes";
 import { Bundles } from "./Bundles";
 import { Waitlist, autoPush } from "./Waitlist";
 import { useHeroic } from "./heroic";
@@ -303,20 +303,11 @@ export const WishlistPage: React.FC = () => {
 
   const newDealsMetadataGames = useMemo(() => {
     if (!isNewDeals || !journal.log?.events?.length) return visibleGames;
-    const byId = new Map(gamesWithFamily.map((g) => [g.appId, g]));
-    const mode = normalizeNewDealsFilter(settings.newDealsFilter);
-    const out: WishlistGame[] = [];
-    const seen = new Set<number>();
-    for (const e of journal.log.events) {
-      if (seen.has(e.appId) || !matchesDealThreshold(e, mode)) continue;
-      const game = byId.get(e.appId);
-      if (!game || !isDealStillActive(e, game, nowEpochSec)) continue;
-      seen.add(e.appId);
-      out.push(game);
-      if (out.length >= PAGE_SIZE) break;
-    }
+    // Load card details in the order New Deals shows them.
+    const out = groupDealsByDay(journal.log, gamesWithFamily, normalizeNewDealsFilter(settings.newDealsFilter),
+      journal.complete, nowEpochSec).flatMap(day => day.deals.map(deal => deal.game)).slice(0, PAGE_SIZE);
     return out.length ? out : visibleGames;
-  }, [isNewDeals, journal.log?.events, gamesWithFamily, visibleGames, settings.newDealsFilter, nowEpochSec]);
+  }, [isNewDeals, journal.log, journal.complete, gamesWithFamily, visibleGames, settings.newDealsFilter, nowEpochSec]);
 
   const onWishlist = activeTab === "wishlist";
   const onRecent = activeTab === "calendar" && calendarSubTab === "recent";

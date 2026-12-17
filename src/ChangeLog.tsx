@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
-import { DialogButton, DropdownItem, Focusable, NavEntryPositionPreferences } from "@decky/ui";
+import { DialogButton, Focusable, NavEntryPositionPreferences } from "@decky/ui";
 import { GameCard } from "./GameCard";
 import {
   DEFAULT_VIEW,
@@ -12,10 +12,10 @@ import {
 import { updateJournal } from "./dealJournal";
 import {
   emptyJournal,
+  groupDealsByDay,
   isDealStillActive,
   matchesDealThreshold,
   normalizeNewDealsFilter,
-  hasDealEnded,
   wasViewed,
   type Change,
   observe,
@@ -24,17 +24,6 @@ import {
 import { chunkIntoRows, formatPrice, isUnreleasedGame } from "./utils";
 
 const PAGE_SIZE = 30;
-const DAY_MS = 86400000;
-
-export type NewDealsTab = "unseen" | "24h" | "7d" | "30d" | "expired";
-
-const NEW_DEALS_TABS: { id: NewDealsTab; label: string; days: number }[] = [
-  { id: "unseen", label: "Unseen", days: 0 },
-  { id: "24h", label: "Last 24 hours", days: 1 },
-  { id: "7d", label: "Last 7 days", days: 7 },
-  { id: "30d", label: "Last 30 days", days: 30 },
-  { id: "expired", label: "Expired", days: 30 },
-];
 
 export function useJournal(
   account: string,
@@ -129,8 +118,8 @@ export interface ChangeLogProps {
   revealRef?: React.MutableRefObject<((index: number) => void) | null>;
 }
 
-function dealNote(change: Change, expired: boolean) {
-  if (expired) return change.priceCents != null && change.currency
+function dealNote(change: Change, ended: boolean) {
+  if (ended) return change.priceCents != null && change.currency
     ? `Expired · Was ${formatPrice(change.priceCents, change.currency)}` : "Expired";
   if (change.previousLowCents != null && change.currency) {
     return `Previous low ${formatPrice(change.previousLowCents, change.currency)}`;
@@ -165,60 +154,28 @@ export function ChangeLog({
   revealRef,
 }: ChangeLogProps) {
   const { log, update, error } = journal;
-  const [activeTab, setActiveTab] = useState<NewDealsTab>("unseen");
-  const [visitSeenCutoff, setVisitSeenCutoff] = useState<number | null>(null);
   const [limit, setLimit] = useState(PAGE_SIZE);
   const updateRef = useRef(update);
   updateRef.current = update;
 
   const now = nowEpochSec ?? Date.now() / 1000;
-  const nowMs = now * 1000;
   const effectiveFilter = normalizeNewDealsFilter(filterMode);
 
-  const unseenCutoff = visitSeenCutoff ?? log.seen;
-  const dealsByTab = useMemo(() => {
-    const byId = new Map(games.map(g => [g.appId, g]));
-    const tabs: Record<NewDealsTab, Map<number, { game: WishlistGame; change: Change }>> = {
-      unseen: new Map(), "24h": new Map(), "7d": new Map(), "30d": new Map(), expired: new Map(),
-    };
-    // Events are newest first. Only show the most recent match per game in each range.
-    for (const change of log.events) {
-      if (change.at < nowMs - 30 * DAY_MS || !matchesDealThreshold(change, effectiveFilter)) continue;
-      const game = byId.get(change.appId);
-      if (!game) continue;
-      const active = isDealStillActive(change, game, now);
-      if (!active) {
-        if (wasViewed(change, log.seen) && (change.expiredAt || (journal.complete && hasDealEnded(change, game, now))) &&
-            !tabs.expired.has(game.appId)) {
-          tabs.expired.set(game.appId, { game, change });
-        }
-        continue;
-      }
-      for (const { id, days } of NEW_DEALS_TABS) {
-        if (id === "expired" || tabs[id].has(game.appId)) continue;
-        if (id === "unseen" ? change.at > unseenCutoff : change.at >= nowMs - days * DAY_MS) {
-          tabs[id].set(game.appId, { game, change });
-        }
-      }
-    }
-    return tabs;
-  }, [log.events, log.seen, journal.complete, unseenCutoff, nowMs, now, games, effectiveFilter]);
-
-  const selected = dealsByTab[activeTab];
-  // Opening Unseen clears the count for the visit, but only cards that made
-  // it through the filter and pagination belong in Expired.
+  const days = useMemo(
+    () => groupDealsByDay(log, games, effectiveFilter, journal.complete, now),
+    [log, games, effectiveFilter, journal.complete, now]
+  );
+  const deals = useMemo(() => days.flatMap(day => day.deals), [days]);
+  // Opening the list clears the count, but only cards that made it through
+  // the filter and pagination stay listed once their deal ends.
   useEffect(() => {
-    if (activeTab === "expired") return;
     let latest = log.seen;
-    let position = 0;
     const viewed = new Map<number, number>();
-    for (const { change } of selected.values()) {
-      if (activeTab === "unseen") latest = Math.max(latest, change.at);
-      if (++position > limit || wasViewed(change, log.seen)) continue;
-      viewed.set(change.appId, change.at);
-    }
+    deals.forEach(({ change }, index) => {
+      latest = Math.max(latest, change.at);
+      if (index < limit && !wasViewed(change, log.seen)) viewed.set(change.appId, change.at);
+    });
     if (!viewed.size && latest === log.seen) return;
-    if (activeTab === "unseen") setVisitSeenCutoff(prev => prev ?? log.seen);
     updateRef.current(old => ({
       ...old,
       seen: Math.max(old.seen, latest),
@@ -228,11 +185,10 @@ export function ChangeLog({
         return e;
       }),
     }));
-  }, [activeTab, selected, log.seen, limit]);
+  }, [deals, log.seen, limit]);
 
-  const filteredGames = useMemo(() => Array.from(selected.values(), entry => entry.game), [selected]);
   if (gamesRef) {
-    gamesRef.current = filteredGames;
+    gamesRef.current = deals.map(deal => deal.game);
   }
   if (revealRef) {
     revealRef.current = (index: number) => {
@@ -242,32 +198,14 @@ export function ChangeLog({
     };
   }
 
-  const selectTab = (nextTab: NewDealsTab) => {
-    if (nextTab === activeTab) return;
-    if (activeTab === "unseen") setVisitSeenCutoff(null);
-    setActiveTab(nextTab);
-    setLimit(PAGE_SIZE);
-  };
-
-  const visibleGames = useMemo(
-    () => filteredGames.slice(0, limit),
-    [filteredGames, limit]
-  );
-  const rows = useMemo(
-    () => chunkIntoRows(visibleGames, cardsPerRow),
-    [visibleGames, cardsPerRow]
-  );
-
-  const label = filterDescription(effectiveFilter);
-  const emptyMessage = activeTab === "expired"
-    ? `No expired ${label} from deals you’ve seen in the last 30 days.`
-    : activeTab === "unseen"
-      ? `No unseen ${label} since your last check. Open or refresh your wishlist later to catch new deals.`
-      : activeTab === "24h"
-        ? `No active ${label} recorded in the last 24 hours.`
-        : activeTab === "7d"
-          ? `No active ${label} recorded in the last 7 days.`
-          : `No active ${label} recorded in the last 30 days.`;
+  const visibleDays = useMemo(() => {
+    let remaining = limit;
+    return days.flatMap(day => {
+      const shown = day.deals.slice(0, remaining);
+      remaining -= shown.length;
+      return shown.length ? [{ ...day, rows: chunkIntoRows(shown, cardsPerRow) }] : [];
+    });
+  }, [days, limit, cardsPerRow]);
 
   return (
     <Focusable
@@ -276,19 +214,9 @@ export function ChangeLog({
       navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
       style={{ display: "flex", flexDirection: "column", gap: "16px" }}
     >
-      <DropdownItem
-        label="Time range"
-        rgOptions={NEW_DEALS_TABS.map(tab => {
-          const count = dealsByTab[tab.id].size;
-          return { data: tab.id, label: count > 0 ? `${tab.label} (${count})` : tab.label };
-        })}
-        selectedOption={activeTab}
-        onChange={(opt: { data: NewDealsTab }) => selectTab(opt.data)}
-      />
-
       {error && <span style={{ color: "#ffb4b4", fontSize: "13px" }}>Couldn’t save deal history. Refresh to retry.</span>}
 
-      {!filteredGames.length ? (
+      {!deals.length ? (
         <div
           style={{
             backgroundColor: "rgba(255,255,255,0.04)",
@@ -303,50 +231,70 @@ export function ChangeLog({
             lineHeight: 1.5,
           }}
         >
-          {emptyMessage}
+          No {filterDescription(effectiveFilter)} seen in the last 30 days. Open or refresh your wishlist later to catch new deals.
         </div>
       ) : (
         <>
-          {rows.map((rowGames, rowIdx) => (
-            <Focusable
-              key={`new-deals-row-${rowIdx}`}
-              flow-children="row"
-              navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-              style={{
-                display: "grid",
-                gridTemplateColumns: `repeat(${cardsPerRow}, minmax(0, 1fr))`,
-                gap: "16px",
-              }}
-            >
-              {rowGames.map(game => (
-                <GameCard
-                  key={game.appId}
-                  game={game}
-                  dealNote={dealNote(selected.get(game.appId)!.change, activeTab === "expired")}
-                  calendar={isUnreleasedGame(game, now) ? "upcoming" : undefined}
-                  country={country}
-                  hltbDisplay={hltbDisplay}
-                  view={view}
-                  nowEpochSec={now}
-                  onOpenDetails={open}
-                  onOpenStore={onOpenStore}
-                  onSimilar={onSimilar}
-                  onCollections={onCollections}
-                  onRemoveOrIgnore={onRemoveOrIgnore}
-                  registerCardElement={registerCardElement}
-                  registerCardNav={registerCardNav}
-                />
+          {visibleDays.map(day => (
+            <div key={day.key} style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <span style={{ fontSize: "16px", fontWeight: 700, color: "#ffffff" }}>{day.title}</span>
+                <span
+                  style={{
+                    fontSize: "11px",
+                    fontWeight: 700,
+                    color: "#66c0f4",
+                    backgroundColor: "rgba(102, 192, 244, 0.14)",
+                    padding: "2px 8px",
+                    borderRadius: "999px",
+                  }}
+                >
+                  {day.deals.length}
+                </span>
+              </div>
+              {day.rows.map((row, rowIdx) => (
+                <Focusable
+                  key={rowIdx}
+                  flow-children="row"
+                  navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: `repeat(${cardsPerRow}, minmax(0, 1fr))`,
+                    gap: "16px",
+                  }}
+                >
+                  {row.map(({ game, change, ended }) => (
+                    <GameCard
+                      key={game.appId}
+                      game={game}
+                      dealNote={dealNote(change, ended)}
+                      dealEnded={ended}
+                      calendar={isUnreleasedGame(game, now) ? "upcoming" : undefined}
+                      country={country}
+                      hltbDisplay={hltbDisplay}
+                      view={view}
+                      nowEpochSec={now}
+                      onOpenDetails={open}
+                      onOpenStore={onOpenStore}
+                      onSimilar={onSimilar}
+                      onCollections={onCollections}
+                      onRemoveOrIgnore={onRemoveOrIgnore}
+                      registerCardElement={registerCardElement}
+                      registerCardNav={registerCardNav}
+                    />
+                  ))}
+                </Focusable>
               ))}
-            </Focusable>
+            </div>
           ))}
 
-          {filteredGames.length > visibleGames.length && (
+          {deals.length > limit && (
             <Focusable style={{ display: "flex", justifyContent: "center", marginTop: "8px" }}>
               <DialogButton
                 onClick={() => setLimit(limit + PAGE_SIZE)}
                 style={{ width: "auto", minWidth: "240px", padding: "10px 22px" }}
               >
-                Load More ({visibleGames.length} of {filteredGames.length})
+                Load More ({limit} of {deals.length})
               </DialogButton>
             </Focusable>
           )}

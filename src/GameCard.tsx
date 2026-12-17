@@ -89,6 +89,7 @@ export interface GameCardProps {
   view?: CardView;
   reason?: string;
   dealNote?: string;
+  dealEnded?: boolean;
   rating?: 1 | -1;
   onRate?: (game: WishlistGame, direction: 1 | -1 | 0) => void;
   onDismiss?: (game: WishlistGame) => void;
@@ -185,6 +186,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
     calendar,
     reason,
     dealNote,
+    dealEnded,
     rating, onRate, onDismiss,
     onSimilar,
     nowEpochSec,
@@ -258,7 +260,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
     return (
       <Focusable
         ref={registerCardElement ? handleRef : undefined}
-        className={`dwb-card dwb-${layout} ${DCC_IGNORE_CLASS}`}
+        className={`dwb-card dwb-${layout}${dealEnded ? " dwb-deal-ended" : ""} ${DCC_IGNORE_CLASS}`}
         focusClassName="dwb-focused"
         onGamepadFocus={() => onFocusCard?.(appId)}
         onOKActionDescription="Deals & Details"
@@ -348,6 +350,7 @@ export const CARD_CSS = `
   .dwb-card .dwb-title { padding:10px 12px 0; min-width:0; flex:1; }
   .dwb-title strong { font-size:16px; line-height:1.25; color:white; overflow:hidden;
     display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow-wrap:anywhere; }
+  .dwb-deal-ended:not(.dwb-focused):not(.gpfocus) .dwb-card-cover img { opacity:.4; }
   .dwb-match.dwb-deal-note { color:#ffd893; }
   .dwb-match { display:block; color:#a5d9fa; margin-top:4px; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .dwb-date { display:block; color:#92d5ff; font-size:14px; margin-top:4px; }

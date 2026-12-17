@@ -172,7 +172,7 @@ test("boundary clock schedules 30-, 90-, and 365-day release-date filter thresho
   assert.ok(active[0].ms >= 61_000 && active[0].ms <= 62_000, `expected ~61.25s delay, got ${active[0].ms}ms`);
 });
 
-test("New Deals shows the prior record and separates seen expired offers from active date ranges", async (t) => {
+test("New Deals groups each game by the day it was seen, keeps seen expired offers and omits missed ones", async (t) => {
   const changesMod = load("changes.ts", { "./utils.ts": utils });
   const typesMod = load("types.ts", {});
   function FakeGameCard(props) {
@@ -195,13 +195,15 @@ test("New Deals shows the prior record and separates seen expired offers from ac
     "@decky/api": { toaster: { toast(msg) { toasts.push(msg); } } },
   });
 
-  const now = Date.now();
-  const DAY_MS = 86400_000;
+  // Midday keeps the offsets below on the same local day.
+  const now = new Date().setHours(12, 0, 0, 0);
+  const daysAgo = n => new Date(now).setDate(new Date(now).getDate() - n);
   const games = [
     { appId: 10, name: "Hades", country: "US", priceCents: 999, discountPct: 60, releaseDate: 1600000000, isComingSoon: false },
     { appId: 20, name: "Celeste", country: "US", priceCents: 499, discountPct: 75, releaseDate: 1516838400, isComingSoon: false },
-    { appId: 30, name: "Last 7d Deal", country: "US", priceCents: 1499, discountPct: 50, releaseDate: 1500000000, isComingSoon: false },
-    { appId: 40, name: "Last 30d Deal", country: "US", priceCents: 1999, discountPct: 50, releaseDate: 1500000000, isComingSoon: false },
+    { appId: 30, name: "Yesterday Deal", country: "US", priceCents: 1499, discountPct: 50, releaseDate: 1500000000, isComingSoon: false },
+    { appId: 40, name: "Older Deal", country: "US", priceCents: 1999, discountPct: 50, releaseDate: 1500000000, isComingSoon: false },
+    { appId: 60, name: "Missed Sale", country: "US", priceCents: 2999, discountPct: 0, releaseDate: 1500000000, isComingSoon: false },
     { appId: 50, name: "Ended Sale", country: "US", priceCents: 2999, discountPct: 0, releaseDate: 1500000000, isComingSoon: false },
   ];
   let logState = {
@@ -211,11 +213,12 @@ test("New Deals shows the prior record and separates seen expired offers from ac
       { appId: 10, name: "Hades", kind: "Price drops", at: now - 1000, description: "$19.99 → $9.99 · Steam", priceCents: 999, previousLowCents: 1199, currency: "USD", historicalLow: true, notable: true },
       { appId: 10, name: "Hades", kind: "Price drops", at: now - 2000, description: "Older duplicate event", priceCents: 1199, currency: "USD" },
       { appId: 999, name: "Removed Game", kind: "Price drops", at: now - 1500, description: "No longer wishlisted", priceCents: 999, currency: "USD", historicalLow: true, notable: true },
+      { appId: 60, name: "Missed Sale", kind: "Price drops", at: now - 1800_000, description: "$29.99 → $14.99 · Steam", priceCents: 1499, currency: "USD", historicalLow: true, notable: true },
       { appId: 50, name: "Ended Sale", kind: "Price drops", at: now - 7200000, expiredAt: now - 1800, description: "$29.99 → $14.99 · Steam", priceCents: 1499, currency: "USD", historicalLow: true, notable: true },
-      { appId: 20, name: "Celeste", kind: "Price drops", at: now - 3000, description: "$19.99 → $4.99 · Steam", priceCents: 499, currency: "USD" },
-      { appId: 30, name: "Last 7d Deal", kind: "Releases", at: now - 500, description: "Non-price event ignored" },
-      { appId: 30, name: "Last 7d Deal", kind: "Price drops", at: now - 3 * DAY_MS, description: "3 days ago", priceCents: 1499, currency: "USD", nearLow: true, notable: true },
-      { appId: 40, name: "Last 30d Deal", kind: "Price drops", at: now - 15 * DAY_MS, description: "15 days ago", priceCents: 1999, currency: "USD", nearLow: true, notable: true },
+      { appId: 20, name: "Celeste", kind: "Price drops", at: now - 500, description: "$19.99 → $4.99 · Steam", priceCents: 499, currency: "USD" },
+      { appId: 30, name: "Yesterday Deal", kind: "Releases", at: now - 500, description: "Non-price event ignored" },
+      { appId: 30, name: "Yesterday Deal", kind: "Price drops", at: daysAgo(1), description: "Yesterday", priceCents: 1499, currency: "USD", nearLow: true, notable: true },
+      { appId: 40, name: "Older Deal", kind: "Price drops", at: daysAgo(15), description: "15 days ago", priceCents: 1999, currency: "USD", nearLow: true, notable: true },
     ],
   };
 
@@ -258,55 +261,48 @@ test("New Deals shows the prior record and separates seen expired offers from ac
   const allNodes = (e) => React.isValidElement(e) ? [e, ...React.Children.toArray(e.props.children).flatMap(allNodes)] : [];
   const text = (e) => React.isValidElement(e) ? React.Children.toArray(e.props.children).map(text).join("") : String(e ?? "");
   const cardProps = () => allNodes(captured).filter((n) => n.type === FakeGameCard).map((n) => n.props);
-  const dropdownNode = () => allNodes(captured).find((n) => Array.isArray(n.props?.rgOptions));
-  const tabLabels = () => dropdownNode().props.rgOptions.map((o) => o.label);
-  const shellNode = () => allNodes(captured).find((n) => n.props?.className === "dwb-new-deals-shell");
+  const sections = () => allNodes(captured).filter((n) => /^Seen (today|yesterday|on )/.test(text(n)) && n.type === "span").map(text);
+  const cardIds = () => cardProps().map((c) => c.game.appId);
+  const older = "Seen on " + new Date(daysAgo(15)).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 
-  // Opening Unseen automatically marks everything as seen once while keeping unseen deals visible for this visit
+  // Opening New Deals marks everything as seen once
   assert.equal(seenUpdates, 1);
-  assert.equal(logState.seen, now - 1000);
-  // Deduplicates Hades, skips removed appId 999 and ended sale appId 50, omits 3-day/15-day deals from Unseen
-  assert.deepEqual(cardProps().map((c) => c.game.appId), [10, 20]);
-  assert.deepEqual(gamesRef.current.map((g) => g.appId), [10, 20]);
+  assert.equal(logState.seen, now - 500);
+  // Each game appears once, lows first and ended deals last within its day.
+  // Removed app 999 and app 60, which ended before it was seen, are left out.
+  assert.deepEqual(sections(), ["Seen today", "Seen yesterday", older]);
+  assert.deepEqual(cardIds(), [10, 20, 50, 30, 40]);
+  assert.deepEqual(gamesRef.current.map((g) => g.appId), [10, 20, 50, 30, 40]);
   assert.equal(cardProps()[0].country, "GB");
   assert.equal(cardProps()[0].dealNote, "Previous low $11.99");
+  assert.deepEqual(cardProps().map((c) => c.dealEnded), [false, false, true, false, false]);
+  assert.equal(cardProps()[2].dealNote, "Expired · Was $14.99");
+  assert.equal(cardProps()[2].game.priceCents, 2999);
   assert.ok(allNodes(captured).some((n) => n.props?.style?.gridTemplateColumns === "repeat(2, minmax(0, 1fr))"));
-  assert.deepEqual(tabLabels(), ["Unseen (2)", "Last 24 hours (2)", "Last 7 days (3)", "Last 30 days (4)", "Expired (1)"]);
-  // Notify, Good deals, and Mark all as seen chips are gone from New Deals
-  assert.equal(text(captured).includes("Notify on open"), false);
-  assert.equal(text(captured).includes("Mark all as seen"), false);
-  assert.equal(text(captured).includes("Good deals"), false);
 
   // Clicking a card invokes open(game)
   cardProps()[0].onOpenDetails(cardProps()[0].game);
   assert.deepEqual(opened, [10]);
 
-  const select = async (id) => {
-    await act(async () => { dropdownNode().props.onChange({ data: id }); });
-  };
-  await select("24h");
-  assert.deepEqual(cardProps().map((c) => c.game.appId), [10, 20]);
-  await select("7d");
-  assert.deepEqual(cardProps().map((c) => c.game.appId), [10, 20, 30]);
-  await select("30d");
-  assert.deepEqual(cardProps().map((c) => c.game.appId), [10, 20, 30, 40]);
-  await select("expired");
-  assert.deepEqual(gamesRef.current.map(g => g.appId), [50]);
-  assert.equal(cardProps()[0].dealNote, "Expired · Was $14.99");
-  assert.equal(cardProps()[0].game.priceCents, 2999);
-  assert.equal(seenUpdates, 1);
-  // Back to Unseen shows 0 because opening Unseen already marked everything seen
-  await select("unseen");
-  assert.deepEqual(cardProps().map((c) => c.game.appId), []);
-  await select("30d");
   await act(async () => root.render(React.createElement(Capture, { filterMode: "all_time_low" })));
-  assert.deepEqual(cardProps().map((c) => c.game.appId), [10]);
+  assert.deepEqual(cardIds(), [10, 50]);
+  assert.deepEqual(sections(), ["Seen today"]);
   await act(async () => root.render(React.createElement(Capture, { filterMode: "near_low" })));
-  assert.deepEqual(cardProps().map((c) => c.game.appId), [10, 30, 40]);
+  assert.deepEqual(cardIds(), [10, 50, 30, 40]);
+
+  // A live offer wins over a later, lower price that has ended.
+  const before = logState;
+  logState = { ...logState, events: [
+    { appId: 10, kind: "Price drops", at: now - 100, expiredAt: now, viewed: true, priceCents: 499, currency: "USD", historicalLow: true },
+    { appId: 10, kind: "Price drops", at: daysAgo(1), viewed: true, priceCents: 999, currency: "USD", nearLow: true },
+  ] };
+  await act(async () => rerender());
+  assert.deepEqual(sections(), ["Seen yesterday"]);
+  assert.equal(cardProps()[0].dealEnded, false);
+  logState = before;
 
   // A batch can have one timestamp for visible cards, filtered offers and
   // another page. Only cards actually shown should survive as expired.
-  await select("unseen");
   const batch = Array.from({ length: 32 }, (_, i) => ({ ...games[0], appId: 100 + i }));
   games.push(...batch);
   logState = {
@@ -324,7 +320,6 @@ test("New Deals shows the prior record and separates seen expired offers from ac
   assert.equal(logState.events[30].viewed, true);
   logState = changesMod.observe({ ...logState, region: "US", prices: "scope" },
     batch.map(g => ({ ...g, priceCents: 1999 })), "US", "scope", true, now + 1);
-  await select("expired");
   await act(async () => root.render(React.createElement(Capture, { filterMode: "any" })));
   assert.deepEqual(gamesRef.current.map(g => g.appId), batch.slice(0, 31).map(g => g.appId));
 
