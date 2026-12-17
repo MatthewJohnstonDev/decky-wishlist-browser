@@ -1,5 +1,6 @@
 import { getSession, updateSession, publishSettings, useSessionField } from "./browserSession";
 import { BackupPanel } from "./BackupPanel";
+import { ServiceStatus } from "./ServiceStatus";
 import { WaitlistLink } from "./Waitlist";
 import { stores, useHeroic } from "./heroic";
 import React, { useEffect, useRef, useState } from "react";
@@ -589,6 +590,8 @@ export function ServiceSettings({ onReset }: { onReset: (settings: WishlistSetti
           </PanelSectionRow>
         </>}
       </PanelSection>
+
+      <ServiceStatus services={diag?.services} onRefresh={refreshDiagnostics} />
 
       {/* Section: Data & Maintenance */}
       <PanelSection title="Data & Maintenance">

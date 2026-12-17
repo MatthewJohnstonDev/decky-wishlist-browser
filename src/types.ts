@@ -269,6 +269,15 @@ export interface GameDealsResponse {
   itadError: string | null;
 }
 
+export interface ServiceHealth {
+  id: string;
+  name: string;
+  status: "unused" | "ok" | "error";
+  lastSuccessAt: number | null;
+  lastErrorAt: number | null;
+  lastError: string | null;
+}
+
 export interface DiagnosticsResponse {
   storeCachedCount: number;
   itadIdCount: number;
@@ -280,6 +289,7 @@ export interface DiagnosticsResponse {
   itadConfigured: boolean;
   country: string;
   lastError: string | null;
+  services?: ServiceHealth[];
 }
 
 export interface IgnoredAppEntry {

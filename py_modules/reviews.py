@@ -8,6 +8,7 @@ import urllib.error
 import urllib.parse
 from typing import Any, Callable, Dict, List, Optional
 
+from .service_health import describe_error
 from .steam import to_float, to_int
 
 STEAM_REVIEW_FILTERS: Dict[str, int] = {
@@ -374,8 +375,9 @@ def fetch_metacritic_reviews_sync(
             "summary": None,
             "reviews": [],
             "message": f"Metacritic is temporarily unavailable (HTTP {exc.code}).",
+            "failure": describe_error(exc, page_url),
         }
-    except Exception:
+    except Exception as exc:
         return {
             "status": "error",
             "kind": clean_kind,
@@ -383,6 +385,18 @@ def fetch_metacritic_reviews_sync(
             "summary": None,
             "reviews": [],
             "message": "Could not load Metacritic reviews. Try again later.",
+            "failure": describe_error(exc, page_url),
+        }
+
+    if not _NUXT_DATA_RE.search(body or ""):
+        return {
+            "status": "error",
+            "kind": clean_kind,
+            "pageUrl": page_url,
+            "summary": None,
+            "reviews": [],
+            "message": "Could not read Metacritic's page. The site may have changed.",
+            "failure": "No review data in the page. The site may have changed",
         }
 
     parsed = parse_metacritic_page(body, kind=clean_kind)

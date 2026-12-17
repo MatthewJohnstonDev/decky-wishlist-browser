@@ -71,6 +71,7 @@ test("Quick Access and browser settings share tabs, controller wraparound and sa
     "./steamClient": {
       detectCurrentSteamId: () => "", detectCountryCode: async () => "US",
       fetchSteamFamilyLibrary: async () => ({}), readClientWishlistAppIds: () => [],
+      findMissingSteamParts: () => [],
     },
     "@decky/ui": {
       ...deckyUi, PanelSection: "section", PanelSectionRow: "div", Field: "div",
@@ -126,6 +127,7 @@ test("Settings hydrates cold-start session updates, preserves dirty drafts, and 
     "./steamClient": {
       detectCurrentSteamId: () => "", detectCountryCode: async () => "US",
       fetchSteamFamilyLibrary: async () => ({}), readClientWishlistAppIds: () => [],
+      findMissingSteamParts: () => [],
     },
     "@decky/ui": {
       ...deckyUi, PanelSection: "section", PanelSectionRow: "div", Field: "div",

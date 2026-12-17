@@ -395,7 +395,11 @@ class HltbClient:
 
             try:
                 res = self._http_post_json(search_url, payload, headers=extra_headers)
-                best = select_best_hltb_match((res or {}).get("data"), app_id, game_name)
+                results = res.get("data") if isinstance(res, dict) else None
+                if not isinstance(results, list):
+                    # Don't cache a changed API as "not found" for two weeks.
+                    raise ValueError("Unexpected search response. The site may have changed")
+                best = select_best_hltb_match(results, app_id, game_name)
                 return parse_hltb_entry(best)
             except urllib.error.HTTPError as exc:
                 exc.close()

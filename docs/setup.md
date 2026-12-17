@@ -24,6 +24,12 @@ An API key for price data and OAuth access to a personal Waitlist are separate. 
 3. Open **Wishlist → ITAD Waitlist** to review Steam, ITAD, both lists or differences. Select a game or review the matching batch, deselect unwanted titles and confirm. Only unique Steam app matches are offered for import. **Game actions → ITAD Waitlist** handles individual additions and removals. Discover also offers **Add to both**.
 4. Optionally enable copying new Steam additions made through Wishlist Browser to ITAD. Removals never propagate automatically. Manage notification rules at ITAD. Disconnect in Settings to remove local OAuth credentials for this Steam account.
 
+## Service status
+
+**Services & data → Service Status** shows whether the latest lookup worked for Steam, IsThereAnyDeal, HowLongToBeat, Metacritic and ProtonDB. If one failed, it shows the reason and when the service last worked. **Steam client** names any internal Steam parts the plugin can no longer find, usually after a Steam update.
+
+The list starts again when Decky restarts. A service stays on **Not contacted yet** while its data comes from the cache. Open a game's details to trigger new lookups, then choose **Refresh status**. The first failure of each outage is also written to the plugin's Decky log.
+
 ## Backup and restore
 
 **Services & data → Data & Maintenance → Backup & restore** saves JSON files to `~/Downloads/Wishlist Browser/`. Copy a file to the same folder on another device, sign in to the same Steam account, refresh the file list and select a backup to preview it. Weekly backups run on browser open when enabled. The newest five automatic backups are kept separately from manual files.

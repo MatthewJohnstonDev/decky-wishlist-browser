@@ -10,6 +10,7 @@ from tests.backend.hltb import HltbTest
 from tests.backend.http_pool import HttpPoolTest
 from tests.backend.itad import ItadTest
 from tests.backend.parsing import PureHelpersTest
+from tests.backend.service_health import ServiceHealthTest
 from tests.backend.steam import SteamTest
 from tests.backend.waitlist import WaitlistTest
 

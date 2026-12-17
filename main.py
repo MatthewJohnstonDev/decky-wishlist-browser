@@ -112,6 +112,7 @@ from py_modules.key_server import (  # noqa: E402
     detect_lan_ip,
     extract_api_key_from_text,
 )
+from py_modules.service_health import ServiceHealth, describe_error  # noqa: E402
 from py_modules.steam import (  # noqa: E402
     ALLOWED_HLTB_MODES,
     ALLOWED_ITAD_DRM_FILTERS,
@@ -159,6 +160,7 @@ class Plugin:
         self._settings_lock = threading.Lock()
         self._ssl_ctx = build_ssl_context()
         self._http_pool = HttpConnectionPool(self._ssl_ctx)
+        self._health = ServiceHealth()
         self._io_pool = concurrent.futures.ThreadPoolExecutor(
             max_workers=12, thread_name_prefix="dwb-io"
         )
@@ -338,20 +340,22 @@ class Plugin:
     def _http_get_text(
         self, url: str, headers: Optional[Dict[str, str]] = None
     ) -> str:
-        return self._http_pool.get_text(url, headers=headers)
+        return self._health.track(url, lambda: self._http_pool.get_text(url, headers=headers))
 
     def _http_get_json(self, url: str, headers: Optional[Dict[str, str]] = None) -> Any:
         raw = self._http_get_text(
             url,
             headers={"Accept": "application/json", **(headers or {})},
         )
-        return json.loads(raw)
+        return self._health.track(url, lambda: json.loads(raw))
 
     def _http_post_json(
         self, url: str, body: Any, headers: Optional[Dict[str, str]] = None
     ) -> Any:
         # This callback is reserved for read-only ITAD and HLTB lookups.
-        return self._http_pool.post_json(url, body, headers=headers, retry_stale=True)
+        return self._health.track(
+            url, lambda: self._http_pool.post_json(url, body, headers=headers, retry_stale=True)
+        )
 
     # ------------------------------------------------------------------
     # Thin Cache / Fetcher Delegates (preserved for unit test compatibility)
@@ -375,7 +379,15 @@ class Plugin:
         self._cache.write_metacritic_batch([(app_id, score, url)])
 
     def _query_hltb_sync(self, app_id: int, game_name: str) -> Dict[str, Any]:
-        return self._hltb.query_sync(app_id, game_name)
+        try:
+            result = self._hltb.query_sync(app_id, game_name)
+        except Exception as exc:
+            self._health.failed("hltb", describe_error(exc))
+            raise
+        # Cooldowns and names without searchable text return before reaching the site.
+        if result["status"] != "error" and normalize_game_title(game_name):
+            self._health.succeeded("hltb")
+        return result
 
     def _lookup_steam_ids_from_itad_sync(self, itad_ids: List[str]) -> Dict[str, List[int]]:
         return lookup_steam_ids_from_itad_sync(
@@ -1002,6 +1014,7 @@ class Plugin:
         try:
             result = await asyncio.to_thread(self._store_pool.run, _fetch)
         except Exception as exc:
+            self._health.failed("metacritic", describe_error(exc))
             decky.logger.info(f"Metacritic reviews fetch failed for app {app_id}: {exc}")
             return {
                 "status": "error",
@@ -1011,6 +1024,12 @@ class Plugin:
                 "reviews": [],
                 "message": "Could not load Metacritic reviews. Try again later.",
             }
+
+        failure = result.pop("failure", None)
+        if failure:
+            self._health.failed("metacritic", failure)
+        elif result["summary"] or result["reviews"]:
+            self._health.succeeded("metacritic")
 
         if result.get("status") == "ok":
             self._reviews_cache[key] = (time.monotonic() + 1800, result)
@@ -1211,6 +1230,7 @@ class Plugin:
             "itadConfigured": bool(settings["itadApiKey"]),
             "country": settings["country"],
             "lastError": self._last_error,
+            "services": self._health.snapshot(),
         }
 
     # ------------------------------------------------------------------

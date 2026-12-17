@@ -81,8 +81,21 @@ const shared = {
 // Keep unused dependencies local to the component that imports them.
 const isolated = {
   "GameOverview.tsx": { "./steamClient": {}, "./GameReviews": {}, dashjs: {} },
-  "steamStore.ts": { "./steamFamily": {} },
+  "steamClient.ts": { "./steamFamily": {} },
+  "steamLibrary.ts": { "./steamFamily": {} },
+  "steamMessages.ts": { "./steamFamily": {} },
 };
+
+// These modules share one account cache, so each set of mocks gets a single instance of them.
+const steamParts = new Set(["./steamAccount", "./steamActions", "./steamLibrary", "./steamMessages", "./steamNavigation"]);
+const steamInstances = new WeakMap();
+
+function loadSteamPart(key, modules) {
+  if (!steamInstances.has(modules)) steamInstances.set(modules, new Map());
+  const instances = steamInstances.get(modules);
+  if (!instances.has(key)) instances.set(key, load(key.slice(2) + ".ts", modules));
+  return instances.get(key);
+}
 
 export const detailCache = load("detailCache.ts", { react: React });
 
@@ -94,6 +107,8 @@ function resolveModule(file, key, modules) {
   if (key === "./dealJournal") return load("dealJournal.ts", modules);
   if (key === "./wishlistRequest") return load("wishlistRequest.ts", modules);
   if (key === "./steamModules") return load("steamModules.ts", modules);
+  if (key === "./ServiceStatus") return load("ServiceStatus.tsx", modules);
+  if (steamParts.has(key)) return loadSteamPart(key, modules);
   if (key === "./detailCache") return detailCache;
   if (Object.hasOwn(shared, key)) return shared[key];
   throw new Error(`Unmocked import "${key}" in ${file}`);

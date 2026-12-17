@@ -65,7 +65,7 @@ test("Steam ES modules expose the message wrapper but keep Family, wishlist and 
   };
   modules["./steamTransport"] = load("steamTransport.ts", modules);
   const family = load("steamFamily.ts", modules);
-  const store = load("steamStore.ts", modules);
+  const store = load("steamClient.ts", modules);
   assert.deepEqual((await family.fetchSteamFamilyLibrary()).copiesByAppId, { 100: 2 });
   assert.equal((await store.addAppToSteamWishlist(200)).method, "cm_wishlist_svc");
   assert.equal((await store.removeAppFromSteamWishlist(200)).method, "cm_wishlist_svc");
@@ -97,7 +97,7 @@ test("library titles refresh the dynamic store when called first after an accoun
   let account = "76561198000000001";
   const original = window.dynamicStore;
   t.after(() => { window.dynamicStore = original; });
-  const store = load("steamStore.ts", {
+  const store = load("steamClient.ts", {
     "./steamTransport": { detectCurrentSteamId: () => account },
     "./steamFamily": {
       getAppStoreObject: () => ({ GetAppOverviewByAppID: appid => ({ appid, name: "Game " + appid }) }),
@@ -116,7 +116,7 @@ test("refresh keeps the last country only for the same account when Steam is una
   const original = globalThis.SteamClient;
   t.after(() => { globalThis.SteamClient = original; });
   let account = "A", country = "GB", calls = 0;
-  const store = load("steamStore.ts", { "./steamTransport": { detectCurrentSteamId: () => account } });
+  const store = load("steamClient.ts", { "./steamTransport": { detectCurrentSteamId: () => account } });
   globalThis.SteamClient = { User: { GetIPCountry: async () => {
     calls++;
     if (!country) throw new Error("offline");
@@ -140,7 +140,7 @@ test("a late country lookup cannot overwrite a fresh result after an A to B to A
   const original = globalThis.SteamClient;
   t.after(() => { globalThis.SteamClient = original; });
   let account = "A", calls = 0, finishFirst;
-  const store = load("steamStore.ts", { "./steamTransport": { detectCurrentSteamId: () => account } });
+  const store = load("steamClient.ts", { "./steamTransport": { detectCurrentSteamId: () => account } });
   globalThis.SteamClient = { User: { GetIPCountry: () =>
     ++calls === 1 ? new Promise(resolve => { finishFirst = resolve; }) : Promise.resolve("NZ")
   } };
@@ -161,7 +161,7 @@ test("country lookups retry an account change once, including failed requests", 
   t.after(() => { globalThis.SteamClient = original; });
   for (const mode of ["success", "failure", "repeated switch"]) {
     let account = "A", calls = 0;
-    const store = load("steamStore.ts", { "./steamTransport": { detectCurrentSteamId: () => account } });
+    const store = load("steamClient.ts", { "./steamTransport": { detectCurrentSteamId: () => account } });
     globalThis.SteamClient = { User: { GetIPCountry: async () => {
       calls++;
       if (calls === 1) {
@@ -194,7 +194,7 @@ test("no-cors opaque wishlist mutation requires authoritative CM verification be
   });
 
   let verifyCalls = 0;
-  const storeMod = load("steamStore.ts", {
+  const storeMod = load("steamClient.ts", {
     "@decky/ui": {
       findModule: () => null,
       findModuleExport: (pred) => {
@@ -288,7 +288,7 @@ test("late wishlist and ignore mutations after an account switch do not corrupt 
     },
   });
 
-  const storeMod = load("steamStore.ts", {
+  const storeMod = load("steamClient.ts", {
     "@decky/ui": {
       findModule: () => null,
       findModuleExport: () => null,
@@ -385,7 +385,7 @@ test("wishlist mutations abort before sending RPC when account switches during t
   let sendCalls = 0;
   let svcCalls = 0;
 
-  const storeMod = load("steamStore.ts", {
+  const storeMod = load("steamClient.ts", {
     "@decky/ui": {
       findModule: () => null,
       findModuleExport: (pred) => {
@@ -469,7 +469,7 @@ test("clearSteamClientCaches invalidates in-flight Steam reads without aborting 
   };
   window.dynamicStore = { m_setWishlistedApps: new Set(), m_setIgnoredApps: new Set(), m_mapIgnoredApps: new Map() };
 
-  const storeMod = load("steamStore.ts", {
+  const storeMod = load("steamClient.ts", {
     "@decky/ui": { findModule: () => null, findModuleExport: () => null, Navigation: {} },
     "./steamTransport": {
       detectCurrentSteamId: () => accountId,
@@ -572,7 +572,7 @@ test("wishlist refresh removes personal purchases even with stale Steam IDs and 
   const modules = { "./steamTransport": { detectCurrentSteamId: () => account } };
   modules["./steamFamily"] = { ...load("steamFamily.ts", modules),
     getAppStoreObject: () => ({ GetAppOverviewByAppID: id => library[id] }) };
-  modules["./steamClient"] = load("steamStore.ts", modules);
+  modules["./steamClient"] = load("steamClient.ts", modules);
   const response = { status: "ok", steamId: account, source: "merged", totalCount: 7, items };
   modules["@decky/api"] = { call: async (method, ...args) => {
     assert.equal(method, "get_wishlist");
@@ -593,4 +593,77 @@ test("wishlist refresh removes personal purchases even with stale Steam IDs and 
   const originalAccount = account;
   account = other;
   assert.equal(withoutPurchasedGames(items, originalAccount), items);
+});
+
+test("ignore and unignore share confirmation rules and only report a sync Steam accepted", async t => {
+  const original = { store: window.dynamicStore, client: globalThis.SteamClient, fetch: globalThis.fetch, warn: console.warn };
+  t.after(() => {
+    window.dynamicStore = original.store;
+    globalThis.SteamClient = original.client;
+    globalThis.fetch = original.fetch;
+    console.warn = original.warn;
+  });
+  console.warn = () => {};
+  let reply, interest;
+  const sent = [];
+  globalThis.SteamClient = { URL: { GetWebSessionID: async () => "session" } };
+  globalThis.fetch = async (_, { body }) => {
+    sent.push(body.get("remove"));
+    return { ok: true, json: async () => reply };
+  };
+  for (const [name, ignored] of [["ignoreAppInSteamClient", true], ["unignoreAppInSteamClient", false]]) {
+    const store = load("steamClient.ts", {
+      "@decky/ui": { findModule: () => null, findModuleExport: () => null },
+      "./steamTransport": {
+        detectCurrentSteamId: () => "76561198000000001",
+        resolveServiceTransport: () => ({ SendMsg: async () => interest === null ? { GetEResult: () => 2 } : {
+          GetEResult: () => 1, Body: () => ({ ignored: () => interest }),
+        } }),
+        resolveProtoMsgClass: () => ({ Init: () => ({}) }),
+        resolveProtoClassByName: () => null,
+      },
+    });
+    window.dynamicStore = { m_setIgnoredApps: new Set(ignored ? [] : [9]) };
+    for (const [answer, state, method] of [
+      [{ success: false }, null, "none"],
+      [{}, null, "none"],
+      [{}, !ignored, "none"],
+      [{}, ignored, "web_session_verified"],
+      [{ success: true }, null, "web_session"],
+    ]) {
+      reply = answer;
+      interest = state;
+      const result = await store[name](9);
+      assert.equal(result.method, method, name);
+      assert.equal(result.synced, method !== "none");
+    }
+    assert.equal(window.dynamicStore.m_setIgnoredApps.has(9), ignored);
+    assert.deepEqual(new Set(sent.splice(0)), new Set([ignored ? "0" : "1"]));
+  }
+});
+
+test("service status explains failures, recoveries and missing Steam parts", t => {
+  const original = window.dynamicStore;
+  t.after(() => { window.dynamicStore = original; });
+  window.dynamicStore = {};
+  const modules = {
+    "@decky/ui": { findModule: () => null, findModuleExport: () => null },
+    "./steamTransport": {
+      detectCurrentSteamId: () => "", resolveServiceTransport: () => null, resolveProtoMsgClass: () => class {},
+    },
+    "./steamFamily": { getAppStoreObject: () => ({}) },
+  };
+  modules["./steamClient"] = load("steamClient.ts", modules);
+  assert.deepEqual(modules["./steamClient"].findMissingSteamParts(), ["account connection"]);
+  const { ServiceStatus, describeService } = load("ServiceStatus.tsx", modules);
+  assert.ok(ServiceStatus({ onRefresh() {} }));
+  const now = Date.now() / 1000;
+  const service = { status: "error", lastSuccessAt: null, lastErrorAt: now, lastError: "HTTP 500" };
+  assert.equal(describeService(service).label, "Lookup failed");
+  assert.match(describeService(service).detail, /^HTTP 500 .*Hasn’t worked/);
+  assert.match(describeService({ ...service, lastSuccessAt: now }).detail, /Last worked/);
+  const recovered = describeService({ ...service, status: "ok", lastSuccessAt: now });
+  assert.match(recovered.label, /^Working/);
+  assert.match(recovered.detail, /^Last problem: HTTP 500/);
+  assert.equal(describeService({ ...service, status: "unused", lastErrorAt: null }).label, "Not contacted yet");
 });
