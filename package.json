@@ -56,6 +56,7 @@
     "copy": {
       "node_modules/dashjs/LICENSE.md": "dashjs-LICENSE.md",
       "node_modules/dashjs/dist/modern/esm/dash.all.min.js.LICENSE.txt": "dashjs-notices.txt"
-    }
+    },
+    "strict": true
   }
 }
