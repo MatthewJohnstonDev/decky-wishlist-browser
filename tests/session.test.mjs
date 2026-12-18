@@ -100,8 +100,8 @@ test("Quick Access and browser settings share tabs, controller wraparound and sa
   await renderProbe(t, () => { tree = modal.type(modal.props); return null; });
   const service = nodes(tree).find(n => n.type === modules["./ServiceSettings"].ServiceSettings);
   await renderProbe(t, () => { services = service.type(service.props); return null; });
-  const sections = nodes(services).filter(n => n.type === "section").map(n => n.props.title);
-  for (const label of ["IsThereAnyDeal", "Account", "Connected Libraries", "Data & Maintenance"]) {
+  const sections = nodes(services).filter(n => n.type?.name === "SettingsCard").map(n => n.props.title);
+  for (const label of ["IsThereAnyDeal", "Steam Account", "Connected Libraries", "Data & Maintenance"]) {
     assert.ok(sections.includes(label), label);
   }
   const press = button => act(async () => nodes(tree).find(n => n.props.onButtonDown)
@@ -180,4 +180,57 @@ test("Settings hydrates cold-start session updates, preserves dirty drafts, and 
   await press(5); // display -> services
   assert.equal(summary(), "Unsaved changes in Display / Functionality");
   assert.equal(hasApply(), true);
+});
+
+test("Services tab confirms reset, picks ITAD storefronts with tiles and returns with the back pill", async t => {
+  resetSession();
+  cache.selectBrowserAccount("");
+  const saves = [];
+  let services, modal;
+  const modules = {
+    "./uiStateCache": cache, "./BackupPanel": { BackupPanel: "div" },
+    "./ItadSetupModal": { ItadSetupModal: "div" },
+    "./heroic": { useHeroic: () => ({ enabled: false }) },
+    "./steamClient": {
+      detectCurrentSteamId: () => "", detectCountryCode: async () => "US",
+      findMissingSteamParts: () => [],
+    },
+    "@decky/ui": { ...deckyUi, TextField: "input", showModal: value => modal = value },
+    "@decky/api": { toaster: { toast() {} }, call: async (method, arg) => {
+      if (method === "get_diagnostics") return {};
+      if (method === "get_itad_shops") return [{ id: 61, title: "Steam" }, { id: 35, title: "GOG" }, { id: 6, title: "Fanatical" }];
+      if (method === "save_settings") { saves.push(arg); return { ...getSession().settings, ...arg }; }
+      if (method === "reset_settings") { saves.push("reset"); return DEFAULT_SETTINGS; }
+      throw new Error(method);
+    } },
+  };
+  const { ServiceSettings } = load("ServiceSettings.tsx", modules);
+  publishSettings({ ...DEFAULT_SETTINGS, itadShops: [61, 35] });
+  await renderProbe(t, () => { services = ServiceSettings({ onReset() {} }); return null; });
+  const text = n => React.isValidElement(n)
+    ? React.Children.toArray(n.props.children).map(text).join("") : typeof n === "string" ? n : "";
+  const card = title => nodes(services).find(n => n.type?.name === "SettingsCard" && n.props.title === title);
+  const pill = (scope, label) => nodes(scope).find(n => n.type?.name === "Pill" && text(n).startsWith(label));
+
+  assert.equal(card("IsThereAnyDeal").props.meta, "No key");
+
+  await act(async () => pill(card("IsThereAnyDeal"), "2 Storefronts").props.onPress());
+  const tiles = () => nodes(services).filter(n => n.type?.name === "CheckTile");
+  assert.deepEqual(tiles().map(n => [n.props.label, n.props.checked]),
+    [["Steam", true], ["GOG", true], ["Fanatical", false]]);
+  await act(async () => tiles()[2].props.onChange(true));
+  assert.deepEqual(saves.at(-1), { itadShops: [6, 35, 61] });
+
+  await act(async () => pill(services, "Services").props.onPress());
+  assert.ok(card("Steam Account"));
+
+  saves.length = 0;
+  const reset = pill(card("Data & Maintenance"), "Reset");
+  assert.equal(reset.props.tone, "danger");
+  await act(async () => reset.props.onPress());
+  assert.deepEqual(saves, [], "Reset waits for confirmation");
+  assert.equal(modal.props.strOKButtonText, "Reset");
+  assert.ok(modal.props.bDestructiveWarning);
+  await act(async () => modal.props.onOK());
+  assert.deepEqual(saves, ["reset"]);
 });

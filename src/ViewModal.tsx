@@ -454,6 +454,95 @@ const SETTINGS_MODAL_CSS = `
 .dwb-settings-toggle-row.is-active .dwb-settings-switch-text {
   color: #8fd3ff;
 }
+.dwb-service-settings .dwb-settings-pill.is-disabled {
+  opacity: 0.5;
+}
+.dwb-settings-pill.is-danger {
+  color: #f4b8b6;
+  background: rgba(217, 83, 79, 0.14);
+}
+.dwb-settings-pill.is-danger.dwb-focused,
+.dwb-settings-pill.is-danger.gpfocus {
+  background: rgba(217, 83, 79, 0.3);
+  color: #ffffff;
+}
+.dwb-settings-toggle-row.is-disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+.dwb-settings-subhead {
+  display: flex !important;
+  align-items: center;
+  gap: 10px;
+}
+.dwb-settings-subhead-title {
+  font-size: 14px;
+  font-weight: 800;
+  color: #ffffff;
+}
+.dwb-settings-input-row {
+  display: flex !important;
+  align-items: center;
+  gap: 8px;
+}
+.dwb-settings-input {
+  flex: 1;
+  min-width: 0;
+}
+.dwb-settings-input > div,
+.dwb-settings-input input {
+  width: 100% !important;
+  box-sizing: border-box !important;
+}
+.dwb-settings-status-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: rgba(0, 0, 0, 0.2);
+}
+.dwb-settings-status-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.dwb-settings-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: #6c8297;
+}
+.dwb-settings-status-dot.is-ok { background: #8fd18b; }
+.dwb-settings-status-dot.is-error { background: #e06c66; }
+.dwb-settings-status-dot.is-pending { background: #66c0f4; }
+.dwb-settings-status-name {
+  font-weight: 700;
+  color: #eaf2f8;
+}
+.dwb-settings-status-state {
+  margin-left: auto;
+  text-align: right;
+  color: #93abc0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dwb-settings-status-state.is-ok { color: #8fd18b; }
+.dwb-settings-status-state.is-error { color: #f4b8b6; }
+.dwb-settings-status-detail {
+  margin: 1px 0 2px 16px;
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: #8aa3b8;
+  overflow-wrap: anywhere;
+}
+.dwb-service-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
 .dwb-settings-dropdown {
   flex: 0 0 235px;
   min-width: 0;
@@ -483,6 +572,7 @@ const SETTINGS_MODAL_CSS = `
   flex-shrink: 0 !important;
   margin-top: 12px !important;
   padding-top: 10px !important;
+  padding-bottom: 8px !important;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 .dwb-settings-footer-bar {

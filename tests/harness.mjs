@@ -108,6 +108,7 @@ function resolveModule(file, key, modules) {
   if (key === "./wishlistRequest") return load("wishlistRequest.ts", modules);
   if (key === "./steamModules") return load("steamModules.ts", modules);
   if (key === "./ServiceStatus") return load("ServiceStatus.tsx", modules);
+  if (key === "./settingsControls") return load("settingsControls.tsx", modules);
   if (steamParts.has(key)) return loadSteamPart(key, modules);
   if (key === "./detailCache") return detailCache;
   if (Object.hasOwn(shared, key)) return shared[key];

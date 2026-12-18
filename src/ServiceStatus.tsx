@@ -1,9 +1,8 @@
 import React from "react";
-import { ButtonItem, PanelSection, PanelSectionRow } from "@decky/ui";
+import { FaHeartbeat, FaSyncAlt } from "react-icons/fa";
+import { ActionRow, Divider, Pill, SettingsCard, StatusLine } from "./settingsControls";
 import { findMissingSteamParts } from "./steamClient";
 import type { ServiceHealth } from "./types";
-
-const COLORS = { ok: "#8fd18b", error: "#f4b8b6", unused: "#8aa3b8" };
 
 function formatTime(seconds: number): string {
   const date = new Date(seconds * 1000);
@@ -42,24 +41,20 @@ export function ServiceStatus({ services, onRefresh }: {
     },
     ...(services ?? []).map(service => ({ ...service, ...describeService(service) })),
   ];
+  const failing = rows.filter(row => row.status === "error").length;
   return (
-    <PanelSection title="Service Status">
-      <PanelSectionRow>
-        <div style={{ fontSize: 13, width: "100%", lineHeight: 1.5 }}>
-          {rows.map(({ id, name, status, label, detail }) => (
-            <div key={id}>
-              <b>{name}</b> · <span style={{ color: COLORS[status] }}>{label}</span>
-              {detail && <div style={{ color: "#8aa3b8", fontSize: 11.5, overflowWrap: "anywhere" }}>{detail}</div>}
-            </div>
-          ))}
-        </div>
-      </PanelSectionRow>
-      <PanelSectionRow>
-        <ButtonItem layout="below" onClick={onRefresh}
-          description="Shows the latest lookup for each service since Decky started. Saved data doesn’t contact a service.">
-          Refresh status
-        </ButtonItem>
-      </PanelSectionRow>
-    </PanelSection>
+    <SettingsCard icon={<FaHeartbeat size={10} aria-hidden="true" />} title="Service Status"
+      meta={failing ? `${failing} need${failing === 1 ? "s" : ""} attention` : "All OK"}>
+      <div className="dwb-settings-status-list">
+        {rows.map(({ id, name, status, label, detail }) => (
+          <StatusLine key={id} name={name} tone={status} state={label} detail={detail} />
+        ))}
+      </div>
+      <Divider />
+      <ActionRow label="Refresh status"
+        desc="Shows the latest lookup for each service since Decky started. Saved data doesn’t contact a service.">
+        <Pill onPress={onRefresh}><FaSyncAlt size={10} aria-hidden="true" /><span>Refresh</span></Pill>
+      </ActionRow>
+    </SettingsCard>
   );
 }

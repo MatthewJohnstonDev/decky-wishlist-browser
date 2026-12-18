@@ -4,15 +4,31 @@ import { ServiceStatus } from "./ServiceStatus";
 import { stores, useHeroic } from "./heroic";
 import React, { useEffect, useRef, useState } from "react";
 import { call, openFilePicker, toaster } from "@decky/api";
+import { ConfirmModal, Focusable, NavEntryPositionPreferences, showModal, TextField } from "@decky/ui";
 import {
-  ButtonItem,
-  Field,
-  PanelSection,
-  PanelSectionRow,
-  showModal,
-  TextField,
-  ToggleField,
-} from "@decky/ui";
+  FaChevronLeft,
+  FaChevronRight,
+  FaDatabase,
+  FaEyeSlash,
+  FaFileImport,
+  FaLink,
+  FaQrcode,
+  FaSteam,
+  FaStore,
+  FaSyncAlt,
+  FaTag,
+} from "react-icons/fa";
+import {
+  ActionRow,
+  CheckTile,
+  Divider,
+  Pill,
+  SettingsCard,
+  SettingsLabel,
+  StatusLine,
+  ToggleRow,
+  type StatusTone,
+} from "./settingsControls";
 import { ItadSetupModal } from "./ItadSetupModal";
 import {
   clearSteamClientCaches,
@@ -357,6 +373,19 @@ export function ServiceSettings({ onReset }: { onReset: (settings: WishlistSetti
     }
   };
 
+  const confirmResetSettings = () => {
+    showModal(
+      <ConfirmModal
+        strTitle="Reset settings?"
+        strDescription="Every setting returns to its default, including your IsThereAnyDeal key and Heroic link. Collections and backups are kept."
+        strOKButtonText="Reset"
+        strCancelButtonText="Cancel"
+        bDestructiveWarning
+        onOK={() => { void handleResetSettings(); }}
+      />
+    );
+  };
+
   const itadShopSummary =
     settings.itadShops.length === 0
       ? "All Storefronts"
@@ -364,260 +393,217 @@ export function ServiceSettings({ onReset }: { onReset: (settings: WishlistSetti
 
   const ignoredAppsCount = diag?.ignoredAppsCount ?? 0;
 
+  const backRow = (title: string) => (
+    <Focusable flow-children="row" className="dwb-settings-subhead">
+      <Pill onPress={() => setView("settings")}>
+        <FaChevronLeft size={10} aria-hidden="true" /><span>Services</span>
+      </Pill>
+      <span className="dwb-settings-subhead-title">{title}</span>
+    </Focusable>
+  );
+
   if (view === "ignored_apps") {
     return (
-      <div>
-        <PanelSection title="Ignored Apps">
-          <PanelSectionRow>
-            <ButtonItem layout="below" onClick={() => setView("settings")}>
-              ← Back to Services
-            </ButtonItem>
-          </PanelSectionRow>
-
-          {ignoredApps.length > 1 && (
-            <PanelSectionRow>
-              <ButtonItem
-                layout="below"
-                disabled={busy || restoringAppId !== null}
-                onClick={handleRestoreAllIgnoredApps}
-              >
-                {busy ? "Restoring..." : `Restore All (${ignoredApps.length})`}
-              </ButtonItem>
-            </PanelSectionRow>
-          )}
-        </PanelSection>
-
-        <PanelSection
-          title={
-            ignoredLoading
-              ? "Loading Ignored Apps..."
-              : `Hidden from Discover (${ignoredApps.length})`
-          }
-        >
+      <div className="dwb-service-settings">
+        {backRow("Ignored Apps")}
+        <SettingsCard icon={<FaEyeSlash size={10} aria-hidden="true" />} title="Hidden from Discover"
+          meta={ignoredLoading ? "Loading…" : `${ignoredApps.length} ${ignoredApps.length === 1 ? "game" : "games"}`}>
+          {ignoredApps.length > 1 && <>
+            <ActionRow label="Restore everything" desc="Show every hidden game in Discover again.">
+              <Pill disabled={busy || restoringAppId !== null} onPress={handleRestoreAllIgnoredApps}>
+                <span>{busy ? "Restoring…" : `Restore all (${ignoredApps.length})`}</span>
+              </Pill>
+            </ActionRow>
+            <Divider />
+          </>}
           {!ignoredLoading && ignoredApps.length === 0 ? (
-            <PanelSectionRow>
-              <Field
-                label="No Ignored Apps"
-                childrenLayout="below"
-                description="Games you hide in Discover are saved here so you can restore them anytime."
-              />
-            </PanelSectionRow>
+            <SettingsLabel label="No ignored apps"
+              desc="Games you hide in Discover are saved here so you can restore them anytime." />
           ) : (
             ignoredApps.map((entry) => (
-              <PanelSectionRow key={entry.appId}>
-                <ButtonItem
-                  layout="below"
-                  disabled={busy || restoringAppId === entry.appId}
-                  description={formatIgnoredMeta(entry)}
-                  onClick={() => handleRestoreIgnoredApp(entry)}
-                >
-                  {restoringAppId === entry.appId ? "Restoring..." : `Restore: ${entry.name}`}
-                </ButtonItem>
-              </PanelSectionRow>
+              <ActionRow key={entry.appId} label={entry.name} desc={formatIgnoredMeta(entry)}>
+                <Pill disabled={busy || restoringAppId === entry.appId}
+                  onPress={() => handleRestoreIgnoredApp(entry)}>
+                  <span>{restoringAppId === entry.appId ? "Restoring…" : "Restore"}</span>
+                </Pill>
+              </ActionRow>
             ))
           )}
-        </PanelSection>
+        </SettingsCard>
       </div>
     );
   }
 
   if (view === "itad_shops") {
     const allEnabled = settings.itadShops.length === 0;
+    const steamKeysOnly = !allEnabled &&
+      settings.itadShops.length === STEAM_KEY_RETAILER_IDS.length &&
+      STEAM_KEY_RETAILER_IDS.every(id => settings.itadShops.includes(id));
+    const rows: ItadShop[][] = [];
+    for (let i = 0; i < shops.length; i += 2) rows.push(shops.slice(i, i + 2));
     return (
-      <div>
-        <PanelSection title="ITAD Storefronts">
-          <PanelSectionRow>
-            <ButtonItem layout="below" onClick={() => setView("settings")}>
-              ← Back to Services
-            </ButtonItem>
-          </PanelSectionRow>
-
-          <PanelSectionRow>
-            <ToggleField
-              label="All ITAD Storefronts"
-              description="Query every digital storefront tracked by IsThereAnyDeal."
-              checked={allEnabled}
-              onChange={(checked) => {
-                updateSettings({
-                  itadShops: checked ? [] : INITIAL_SUBSET_SHOP_IDS,
-                });
-              }}
-            />
-          </PanelSectionRow>
-
-          <PanelSectionRow>
-            <ButtonItem
-              layout="below"
-              onClick={() => updateSettings({ itadShops: STEAM_KEY_RETAILER_IDS })}
-            >
-              Preset: Steam Key Retailers Only
-            </ButtonItem>
-          </PanelSectionRow>
-        </PanelSection>
-
-        <PanelSection title={shopsLoading ? "Loading Storefronts..." : "Individual Storefronts"}>
-          {shops.map((shop) => (
-            <PanelSectionRow key={shop.id}>
-              <ToggleField
-                label={shop.title}
-                checked={allEnabled || settings.itadShops.includes(shop.id)}
-                onChange={(checked) => handleToggleShop(shop.id, checked)}
-              />
-            </PanelSectionRow>
-          ))}
-        </PanelSection>
+      <div className="dwb-service-settings">
+        {backRow("ITAD Storefronts")}
+        <SettingsCard icon={<FaStore size={10} aria-hidden="true" />} title="Storefronts" meta={itadShopSummary}>
+          <ToggleRow label="All ITAD storefronts"
+            desc="Query every digital storefront tracked by IsThereAnyDeal."
+            checked={allEnabled}
+            onChange={(checked) => updateSettings({ itadShops: checked ? [] : INITIAL_SUBSET_SHOP_IDS })} />
+          <ActionRow label="Preset" desc="Only stores that sell Steam keys.">
+            <Pill active={steamKeysOnly} onPress={() => updateSettings({ itadShops: STEAM_KEY_RETAILER_IDS })}>
+              <span>Steam key retailers</span>
+            </Pill>
+          </ActionRow>
+          <Divider />
+          <div className="dwb-settings-row is-stacked">
+            <span className="dwb-settings-desc">
+              {shopsLoading ? "Loading storefronts…" : "Include quotes from"}
+            </span>
+            <div className="dwb-settings-field-grid">
+              {rows.map((pair) => (
+                <Focusable key={pair[0].id} flow-children="row" className="dwb-settings-field-row"
+                  navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
+                  {pair.map((shop) => (
+                    <CheckTile key={shop.id} label={shop.title}
+                      checked={allEnabled || settings.itadShops.includes(shop.id)}
+                      onChange={(checked) => handleToggleShop(shop.id, checked)} />
+                  ))}
+                </Focusable>
+              ))}
+            </div>
+          </div>
+        </SettingsCard>
       </div>
     );
   }
 
+  const heroicTitles = heroic.enabled && heroic.libraries
+    ? stores.reduce((total, store) => {
+      const library = heroic.libraries?.[store];
+      return total + (library?.status === "ready" ? library.titles.length : 0);
+    }, 0)
+    : 0;
+  const heroicStatus = (store: string): { tone: StatusTone; state: string } => {
+    const library = heroic.libraries?.[store];
+    if (heroic.failed) return { tone: "error", state: "Could not read library" };
+    if (!heroic.libraries) return { tone: "pending", state: "Checking…" };
+    if (library?.status === "ready") {
+      return {
+        tone: "ok",
+        state: `${library.titles.length} titles · ${new Date((library.updated ?? 0) * 1000).toLocaleString()}`,
+      };
+    }
+    if (library?.status === "error") return { tone: "error", state: "Unreadable cache" };
+    return { tone: "unused", state: "No local library" };
+  };
+  const keyDirty = itadDraft.trim() !== (settings.itadApiKey || "");
+  const steamIdDirty = steamIdDraft.trim() !== (settings.steamIdOverride || "");
+
   return (
     <div className="dwb-service-settings">
-      <div className="dwb-settings-note">Service changes save immediately. Display and Functionality use Apply.</div>
-      <PanelSection title="IsThereAnyDeal">
-        <PanelSectionRow>
-          <TextField
-            label="IsThereAnyDeal API Key"
-            description="Free key at isthereanydeal.com/dev/app/ for Historical Lows & multi-store prices."
-            value={itadDraft}
-            bIsPassword
-            bShowClearAction
-            onChange={(e) => setItadDraft(e.target.value)}
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <ButtonItem layout="below" disabled={busy} onClick={handleTestItadKey}>
-            Save & Test ITAD Key
-          </ButtonItem>
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <ButtonItem
-            layout="below"
-            disabled={busy}
-            description="Open a QR link from your phone or PC on the same Wi-Fi to paste the key."
-            onClick={handleOpenQrSetup}
-          >
-            Setup ITAD Key from Phone / PC (QR)
-          </ButtonItem>
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <ButtonItem
-            layout="below"
-            disabled={busy}
-            description="Pick a .txt file (e.g. itad-key.txt in /home/deck/Downloads) containing your key."
-            onClick={handleImportKeyFromFile}
-          >
-            Import ITAD Key from .txt File
-          </ButtonItem>
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <ButtonItem
-            layout="below"
-            description={`Active: ${itadShopSummary}. Choose which storefronts ITAD quotes come from.`}
-            onClick={handleOpenItadShops}
-          >
-            ITAD Storefronts ({itadShopSummary})
-          </ButtonItem>
-        </PanelSectionRow>
-      </PanelSection>
-
-      <PanelSection title="Account">
-        <PanelSectionRow>
-          <TextField
-            label="SteamID64 Override (Optional)"
-            description="Leave blank to use your currently signed-in Steam account."
-            value={steamIdDraft}
-            bShowClearAction
-            onChange={(e) => setSteamIdDraft(e.target.value)}
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <ButtonItem
-            layout="below"
-            disabled={busy}
-            onClick={() => updateSettings({ steamIdOverride: steamIdDraft.trim() })}
-          >
-            Save SteamID Override
-          </ButtonItem>
-        </PanelSectionRow>
-      </PanelSection>
-
-      <PanelSection title="Connected Libraries">
-        <PanelSectionRow>
-          <ToggleField label="Read Heroic libraries" checked={heroic.enabled}
-            disabled={!detectedSteamId}
-            description="Use this device’s Epic, GOG and Amazon game lists for the current Steam account. Only one Steam account can be linked at a time."
-            onChange={enabled => updateSettings({ heroicAccount: enabled ? detectedSteamId : "",
-              heroicHideRecommendations: false })} />
-        </PanelSectionRow>
-        {heroic.enabled && <>
-          <PanelSectionRow>
-            <div style={{ fontSize: 13, width: "100%", lineHeight: 1.5 }}>
-              {stores.map(store => {
-                const library = heroic.libraries?.[store];
-                return <div key={store}><b>{store}</b> · {heroic.failed ? "Could not read library" :
-                  !heroic.libraries ? "Checking…" : library?.status === "ready" ?
-                    library.titles.length + " titles · " + new Date((library.updated ?? 0) * 1000).toLocaleString() :
-                    library?.status === "error" ? "Unreadable cache" : "No local library"}</div>;
-              })}
+      <SettingsCard icon={<FaTag size={10} aria-hidden="true" />} title="IsThereAnyDeal"
+        meta={settings.itadApiKey ? "Key saved" : "No key"}>
+        <div className="dwb-settings-row is-stacked">
+          <SettingsLabel label="API key"
+            desc="A free key from isthereanydeal.com/dev/app/ unlocks Historical Lows and multi-store prices." />
+          <Focusable flow-children="row" className="dwb-settings-input-row">
+            <div className="dwb-settings-input">
+              <TextField value={itadDraft} bIsPassword bShowClearAction
+                onChange={(e) => setItadDraft(e.target.value)} />
             </div>
-          </PanelSectionRow>
-          <PanelSectionRow>
-            <ButtonItem layout="below" onClick={refreshHeroic}
-              description="Refresh your games in Heroic first. Dates show when Heroic wrote each local list.">
-              Rescan libraries
-            </ButtonItem>
-          </PanelSectionRow>
-          <PanelSectionRow>
-            <ToggleField label="Hide owned games in For You" checked={!!settings.heroicHideRecommendations}
-              description="Also applies to similar games. Other editions stay visible."
-              onChange={heroicHideRecommendations => updateSettings({ heroicHideRecommendations })} />
-          </PanelSectionRow>
+            <Pill active={keyDirty} disabled={busy} onPress={handleTestItadKey}>
+              <span>{busy ? "Working…" : "Save & test"}</span>
+            </Pill>
+          </Focusable>
+        </div>
+        <ActionRow label="Other ways to add a key"
+          desc="Scan a QR code from a phone or PC on the same Wi-Fi, or pick itad-key.txt from Downloads.">
+          <Pill disabled={busy} onPress={handleOpenQrSetup}>
+            <FaQrcode size={11} aria-hidden="true" /><span>Phone / PC</span>
+          </Pill>
+          <Pill disabled={busy} onPress={handleImportKeyFromFile}>
+            <FaFileImport size={11} aria-hidden="true" /><span>.txt file</span>
+          </Pill>
+        </ActionRow>
+        <Divider />
+        <ActionRow label="Storefronts" desc="Choose which stores ITAD quotes come from.">
+          <Pill onPress={handleOpenItadShops}>
+            <span>{itadShopSummary}</span><FaChevronRight size={10} aria-hidden="true" />
+          </Pill>
+        </ActionRow>
+      </SettingsCard>
+
+      <SettingsCard icon={<FaSteam size={10} aria-hidden="true" />} title="Steam Account"
+        meta={settings.steamIdOverride ? "Override active" : "Signed-in account"}>
+        <div className="dwb-settings-row is-stacked">
+          <SettingsLabel label="SteamID64 override"
+            desc="Optional. Leave blank to use the Steam account you are signed in to." />
+          <Focusable flow-children="row" className="dwb-settings-input-row">
+            <div className="dwb-settings-input">
+              <TextField value={steamIdDraft} bShowClearAction
+                onChange={(e) => setSteamIdDraft(e.target.value)} />
+            </div>
+            <Pill active={steamIdDirty} disabled={busy}
+              onPress={() => updateSettings({ steamIdOverride: steamIdDraft.trim() })}>
+              <span>Save</span>
+            </Pill>
+          </Focusable>
+        </div>
+      </SettingsCard>
+
+      <SettingsCard icon={<FaLink size={10} aria-hidden="true" />} title="Connected Libraries"
+        meta={heroic.enabled ? (heroic.libraries ? `Heroic · ${heroicTitles} titles` : "Heroic") : "Off"}>
+        <ToggleRow label="Read Heroic libraries" checked={heroic.enabled}
+          disabled={!detectedSteamId}
+          desc="Use this device’s Epic, GOG and Amazon game lists for the current Steam account. Only one Steam account can be linked at a time."
+          onChange={enabled => updateSettings({ heroicAccount: enabled ? detectedSteamId : "",
+            heroicHideRecommendations: false })} />
+        {heroic.enabled && <>
+          <div className="dwb-settings-status-list">
+            {stores.map(store => {
+              const { tone, state } = heroicStatus(store);
+              return <StatusLine key={store} name={store} tone={tone} state={state} />;
+            })}
+          </div>
+          <ActionRow label="Rescan libraries"
+            desc="Refresh your games in Heroic first. Dates show when Heroic wrote each local list.">
+            <Pill onPress={refreshHeroic}><FaSyncAlt size={10} aria-hidden="true" /><span>Rescan</span></Pill>
+          </ActionRow>
+          <Divider />
+          <ToggleRow label="Hide owned games in For You" checked={!!settings.heroicHideRecommendations}
+            desc="Also applies to similar games. Other editions stay visible."
+            onChange={heroicHideRecommendations => updateSettings({ heroicHideRecommendations })} />
         </>}
-      </PanelSection>
+      </SettingsCard>
 
       <ServiceStatus services={diag?.services} onRefresh={refreshDiagnostics} />
 
-      {/* Section: Data & Maintenance */}
-      <PanelSection title="Data & Maintenance">
-        <PanelSectionRow>
-          <ButtonItem
-            layout="below"
-            disabled={busy}
-            description="Export or restore collections, presets, feedback, and browser preferences."
-            onClick={() => showModal(<BackupPanel onRestore={() => reloadSettingsFromBackend(true)} />)}
-          >
-            Backup &amp; restore
-          </ButtonItem>
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <ButtonItem
-            layout="below"
-            disabled={busy}
-            description="Inspect and restore games hidden from Discover."
-            onClick={handleOpenIgnoredApps}
-          >
-            {ignoredAppsCount > 0 ? `Ignored Apps (${ignoredAppsCount})` : "Ignored Apps"}
-          </ButtonItem>
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <ButtonItem layout="below" disabled={busy} onClick={handleClearCache}>
-            Clear Cached Store, ITAD & HLTB Data
-          </ButtonItem>
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <ButtonItem layout="below" disabled={busy} onClick={handleResetSettings}>
-            Reset Settings to Defaults
-          </ButtonItem>
-        </PanelSectionRow>
-      </PanelSection>
+      <SettingsCard icon={<FaDatabase size={10} aria-hidden="true" />} title="Data & Maintenance">
+        <ActionRow label="Backup & restore"
+          desc="Export or restore collections, presets, feedback and browser preferences.">
+          <Pill disabled={busy}
+            onPress={() => showModal(<BackupPanel onRestore={() => reloadSettingsFromBackend(true)} />)}>
+            <span>Open</span><FaChevronRight size={10} aria-hidden="true" />
+          </Pill>
+        </ActionRow>
+        <Divider />
+        <ActionRow label="Ignored apps" desc="Inspect and restore games hidden from Discover.">
+          <Pill disabled={busy} onPress={handleOpenIgnoredApps}>
+            <span>{ignoredAppsCount > 0 ? `Manage (${ignoredAppsCount})` : "Manage"}</span>
+            <FaChevronRight size={10} aria-hidden="true" />
+          </Pill>
+        </ActionRow>
+        <Divider />
+        <ActionRow label="Clear cached data"
+          desc="Store, ITAD, HLTB and Metacritic data is fetched again when needed.">
+          <Pill disabled={busy} onPress={handleClearCache}><span>Clear</span></Pill>
+        </ActionRow>
+        <Divider />
+        <ActionRow label="Reset settings"
+          desc="Return every setting to its default, including the ITAD key. Collections and backups are kept.">
+          <Pill tone="danger" disabled={busy} onPress={confirmResetSettings}><span>Reset</span></Pill>
+        </ActionRow>
+      </SettingsCard>
     </div>
   );
 }

@@ -9,17 +9,17 @@ Open **Settings** in Quick Access, or press **Y** in the browser and switch to *
 1. Visit [isthereanydeal.com/dev/app/](https://isthereanydeal.com/dev/app/) and create a free app/API key.
 2. Open **Services & data → IsThereAnyDeal**.
 3. Choose how to add your key.
-   - **Phone / PC (QR)**: Select **Setup ITAD Key from Phone / PC (QR)** and scan the QR code from a device on the same trusted Wi-Fi network. The temporary setup server expires automatically.
-   - **`.txt` File Import**: Save the key into `/home/deck/Downloads/itad-key.txt` and select **Import ITAD Key from .txt File**.
-   - **Paste / Type**: Enter the key in **IsThereAnyDeal API Key** and select **Save & Test ITAD Key**.
+   - **Phone / PC (QR)**: Select **Phone / PC** and scan the QR code from a device on the same trusted Wi-Fi network. The temporary setup server expires automatically.
+   - **`.txt` File Import**: Save the key into `/home/deck/Downloads/itad-key.txt` and select **.txt file**.
+   - **Paste / Type**: Enter the key in **API key** and select **Save & test**.
 
-Choose **ITAD Storefronts** under **Services & data** to limit the shops included in comparisons. Press **Y** in the browser and open **Functionality** to change your DRM preference.
+Select **Storefronts** in the IsThereAnyDeal card to limit the shops included in comparisons. Press **Y** in the browser and open **Functionality** to change your DRM preference.
 
 ## Service status
 
 **Services & data → Service Status** shows whether the latest lookup worked for Steam, IsThereAnyDeal, HowLongToBeat, Metacritic and ProtonDB. If one failed, it shows the reason and when the service last worked. **Steam client** names any internal Steam parts the plugin can no longer find, usually after a Steam update.
 
-The list starts again when Decky restarts. A service stays on **Not contacted yet** while its data comes from the cache. Open a game's details to trigger new lookups, then choose **Refresh status**. The first failure of each outage is also written to the plugin's Decky log.
+The list starts again when Decky restarts. A service stays on **Not contacted yet** while its data comes from the cache. Open a game's details to trigger new lookups, then select **Refresh**. The first failure of each outage is also written to the plugin's Decky log.
 
 ## Backup and restore
 
@@ -31,7 +31,7 @@ The list starts again when Decky restarts. A service stays on **Not contacted ye
 
 1. Sign in to Epic, GOG or Amazon in Heroic Games Launcher and refresh the library there.
 2. Open **Services & data → Connected Libraries**. Enable **Read Heroic libraries** for the current Steam account.
-3. Check the title count and cache date for each store. **Rescan libraries** reads the local files again. Opening or refreshing the browser also reads them.
+3. Check the title count and cache date for each store. **Rescan** reads the local files again. Opening or refreshing the browser also reads them.
 
 Cards show store icons and Game Details lists the matching platforms alongside Steam Family availability. Use **Filters → Owned elsewhere** in Wishlist or Discover to hide matches or show only matches. **Hide owned games in For You** also applies to similar games. Selecting **Owned only** overrides this preference. The recommendation preference starts off.
 
