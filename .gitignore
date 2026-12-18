@@ -1,7 +1,6 @@
 node_modules/
 dist/
 build/
-test-builds/
 __pycache__/
 *.pyc
 *.pyo
@@ -13,3 +12,4 @@ settings.json
 Thumbs.db
 Agents.md
 AGENTS.md
+test-builds/
