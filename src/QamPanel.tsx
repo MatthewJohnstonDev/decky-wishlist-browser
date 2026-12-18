@@ -2,7 +2,7 @@ import { requestWishlist } from "./wishlistRequest";
 import React, { useEffect, useState } from "react";
 import { call, toaster } from "@decky/api";
 import { ButtonItem, Field, Navigation, PanelSection, PanelSectionRow } from "@decky/ui";
-import { getSession, useSessionField } from "./browserSession";
+import { getSession, updateSession, useSessionField } from "./browserSession";
 import { openSettings } from "./ViewModal";
 import { detectCountryCode, detectCurrentSteamId, fetchSteamFamilyLibrary, readClientWishlistAppIds } from "./steamClient";
 import { WISHLIST_ROUTE, type DiagnosticsResponse, type WishlistSettings } from "./types";
@@ -90,6 +90,8 @@ export const QamPanel: React.FC = () => {
   }, [detectedSteamId]);
 
   const handleOpenWishlist = () => {
+    // Each visit lists the deals found since the last one as new.
+    updateSession({ newDealsSince: null });
     // Decky needs the focused window until navigation starts in Big Picture.
     Navigation.Navigate(WISHLIST_ROUTE);
     try {

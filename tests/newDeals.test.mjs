@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import * as ui from "../src/uiStateCache.ts";
 import * as utils from "../src/utils.ts";
 import { defaults, load } from "./harness.mjs";
+import * as session from "../src/browserSession.ts";
 
 test("Decky 4 finds Steam's SleepManager wake notification and releases it on cleanup", t => {
   const original = globalThis.SteamClient;
@@ -172,7 +173,8 @@ test("boundary clock schedules 30-, 90-, and 365-day release-date filter thresho
   assert.ok(active[0].ms >= 61_000 && active[0].ms <= 62_000, `expected ~61.25s delay, got ${active[0].ms}ms`);
 });
 
-test("New Deals groups each game by the day it was seen, keeps seen expired offers and omits missed ones", async (t) => {
+test("New Deals leads with deals found since the last visit, then earlier days, then seen deals that ended", async (t) => {
+  session.resetSession();
   const changesMod = load("changes.ts", { "./utils.ts": utils });
   const typesMod = load("types.ts", {});
   function FakeGameCard(props) {
@@ -230,10 +232,11 @@ test("New Deals groups each game by the day it was seen, keeps seen expired offe
   t.after(() => act(async () => root.unmount()));
 
   let captured;
-  function Capture({ filterMode = "any" }) {
+  function Capture({ filterMode = "any", onFilterChange }) {
     const [, bump] = React.useState(0);
     rerender = () => bump(n => n + 1);
     const journal = {
+      account: "acct",
       log: logState,
       error: false,
       update: (fn) => {
@@ -247,6 +250,7 @@ test("New Deals groups each game by the day it was seen, keeps seen expired offe
       journal,
       games,
       filterMode,
+      onFilterChange,
       country: "GB",
       hltbDisplay: "main",
       cardsPerRow: 2,
@@ -261,23 +265,30 @@ test("New Deals groups each game by the day it was seen, keeps seen expired offe
   const allNodes = (e) => React.isValidElement(e) ? [e, ...React.Children.toArray(e.props.children).flatMap(allNodes)] : [];
   const text = (e) => React.isValidElement(e) ? React.Children.toArray(e.props.children).map(text).join("") : String(e ?? "");
   const cardProps = () => allNodes(captured).filter((n) => n.type === FakeGameCard).map((n) => n.props);
-  const sections = () => allNodes(captured).filter((n) => /^Seen (today|yesterday|on )/.test(text(n)) && n.type === "span").map(text);
+  const sections = () => allNodes(captured).filter((n) => n.props?.["data-section"]).map(text);
+  const caughtUp = () => allNodes(captured).filter((n) => n.type === "span" && text(n).startsWith("You’re caught up")).map(text);
+  const NEW = "New since your last visit";
+  const pills = () => allNodes(captured).filter((n) => n.type === "span" && n.props.style?.borderRadius === "999px").map(text);
   const cardIds = () => cardProps().map((c) => c.game.appId);
-  const older = "Seen on " + new Date(daysAgo(15)).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const older = new Date(daysAgo(15)).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
 
-  // Opening New Deals marks everything as seen once
+  // Opening New Deals marks everything as seen once, but the New section
+  // holds for the visit after the seen time moves past it.
   assert.equal(seenUpdates, 1);
   assert.equal(logState.seen, now - 500);
-  // Each game appears once, lows first and ended deals last within its day.
-  // Removed app 999 and app 60, which ended before it was seen, are left out.
-  assert.deepEqual(sections(), ["Seen today", "Seen yesterday", older]);
-  assert.deepEqual(cardIds(), [10, 20, 50, 30, 40]);
-  assert.deepEqual(gamesRef.current.map((g) => g.appId), [10, 20, 50, 30, 40]);
+  assert.deepEqual(session.getSession().newDealsSince, { account: "acct", at: now - 3600_000 });
+  // Each game appears once, lows first. Removed app 999 and app 60, which
+  // ended before it was seen, are left out.
+  assert.deepEqual(sections(), [NEW, "Yesterday", older, "Ended"]);
+  assert.deepEqual(pills(), ["2", "1", "1", "1"]);
+  assert.deepEqual(caughtUp(), ["You’re caught up · Earlier deals"]);
+  assert.deepEqual(cardIds(), [10, 20, 30, 40, 50]);
+  assert.deepEqual(gamesRef.current.map((g) => g.appId), [10, 20, 30, 40, 50]);
   assert.equal(cardProps()[0].country, "GB");
   assert.equal(cardProps()[0].dealNote, "Previous low $11.99");
-  assert.deepEqual(cardProps().map((c) => c.dealEnded), [false, false, true, false, false]);
-  assert.equal(cardProps()[2].dealNote, "Expired · Was $14.99");
-  assert.equal(cardProps()[2].game.priceCents, 2999);
+  assert.deepEqual(cardProps().map((c) => c.dealEnded), [false, false, false, false, true]);
+  assert.equal(cardProps()[4].dealNote, "Expired · Was $14.99");
+  assert.equal(cardProps()[4].game.priceCents, 2999);
   assert.ok(allNodes(captured).some((n) => n.props?.style?.gridTemplateColumns === "repeat(2, minmax(0, 1fr))"));
 
   // Clicking a card invokes open(game)
@@ -286,9 +297,25 @@ test("New Deals groups each game by the day it was seen, keeps seen expired offe
 
   await act(async () => root.render(React.createElement(Capture, { filterMode: "all_time_low" })));
   assert.deepEqual(cardIds(), [10, 50]);
-  assert.deepEqual(sections(), ["Seen today"]);
+  assert.deepEqual(sections(), [NEW, "Ended"]);
   await act(async () => root.render(React.createElement(Capture, { filterMode: "near_low" })));
-  assert.deepEqual(cardIds(), [10, 50, 30, 40]);
+  assert.deepEqual(cardIds(), [10, 30, 40, 50]);
+
+  // The filter row shows how many games each tier lists and reports the choice.
+  const chosen = [];
+  const chips = () => allNodes(captured).filter((n) => n.props?.["aria-pressed"] !== undefined);
+  assert.equal(chips().length, 0);
+  await act(async () => root.render(React.createElement(Capture, { filterMode: "near_low", onFilterChange: (m) => chosen.push(m) })));
+  assert.deepEqual(chips().map(text), ["Any price drop (5)", "Near low (4)R3", "All-time low (2)"]);
+  assert.deepEqual(chips().map((c) => c.props["aria-pressed"]), [false, true, false]);
+  chips()[2].props.onActivate();
+  assert.deepEqual(chosen, ["all_time_low"]);
+  const { nextNewDealsFilter } = load("ChangeLog.tsx", {
+    react: React, "./GameCard": { GameCard: FakeGameCard }, "./types": typesMod, "./changes": changesMod, "./utils": utils,
+    "./userData": {}, "@decky/api": { toaster: {} },
+  });
+  assert.deepEqual(["any", "near_low", "all_time_low", undefined].map(nextNewDealsFilter),
+    ["near_low", "all_time_low", "any", "all_time_low"]);
 
   // A live offer wins over a later, lower price that has ended.
   const before = logState;
@@ -297,9 +324,22 @@ test("New Deals groups each game by the day it was seen, keeps seen expired offe
     { appId: 10, kind: "Price drops", at: daysAgo(1), viewed: true, priceCents: 999, currency: "USD", nearLow: true },
   ] };
   await act(async () => rerender());
-  assert.deepEqual(sections(), ["Seen yesterday"]);
+  assert.deepEqual(sections(), ["Yesterday"]);
   assert.equal(cardProps()[0].dealEnded, false);
+
   logState = before;
+
+  // Mark all seen moves the new deals under the day they were found.
+  await act(async () => rerender());
+  assert.deepEqual(sections(), [NEW, "Yesterday", older, "Ended"]);
+  const markAll = allNodes(captured).find((n) => n.props.onClick && text(n).startsWith("Mark all seen"));
+  await act(async () => markAll.props.onClick());
+  assert.deepEqual(sections(), ["Today", "Yesterday", older, "Ended"]);
+  assert.deepEqual(cardIds(), [10, 30, 40, 50]);
+  // The next visit starts from the seen time, which already covers them.
+  await act(async () => session.updateSession({ newDealsSince: null }));
+  assert.deepEqual(sections(), ["Today", "Yesterday", older, "Ended"]);
+  assert.deepEqual(caughtUp(), ["You’re caught up · No new near-low deals since your last visit"]);
 
   // A batch can have one timestamp for visible cards, filtered offers and
   // another page. Only cards actually shown should survive as expired.
@@ -313,6 +353,8 @@ test("New Deals groups each game by the day it was seen, keeps seen expired offe
   };
   await act(async () => rerender());
   assert.equal(cardProps().length, 30);
+  // App 131 is filtered out by Near low.
+  assert.deepEqual(pills(), ["30 of 31"]);
   assert.equal(logState.events[30].viewed, false);
   assert.equal(logState.events[31].viewed, false);
   const loadMore = allNodes(captured).find(n => n.props.onClick && text(n).startsWith("Load More"));

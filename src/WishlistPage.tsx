@@ -1,8 +1,8 @@
-import { getSession, updateSession, useSessionField } from "./browserSession";
+import { getSession, publishSettings, updateSession, useSessionField } from "./browserSession";
 import { StoreSearch } from "./StoreSearch";
 import { addAppToSteamWishlist, ownedSteamIds } from "./steamClient";
-import { ChangeLog, useJournal } from "./ChangeLog";
-import { dealPriceScope, groupDealsByDay, normalizeNewDealsFilter } from "./changes";
+import { ChangeLog, markNewDealsSeen, nextNewDealsFilter, useJournal, useNewDealsSince } from "./ChangeLog";
+import { dealPriceScope, newDealsSections, normalizeNewDealsFilter } from "./changes";
 import { Bundles } from "./Bundles";
 import { Waitlist, autoPush } from "./Waitlist";
 import { useHeroic } from "./heroic";
@@ -14,7 +14,7 @@ import { BrowserToolbar, SORT_OPTIONS } from "./BrowserToolbar";
 import { focusGamepadElement } from "./gamepadFocus";
 import { DEFAULT_VIEW } from "./types";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { toaster } from "@decky/api";
+import { call, toaster } from "@decky/api";
 import {
   GamepadButton,
   ConfirmModal,
@@ -52,9 +52,11 @@ import type {
   BrowserTab,
   DiscoverDetails,
   HotDealsSortMode,
+  NewDealsFilterMode,
   SteamFamilyLibrary,
   WishlistFilters,
   WishlistGame,
+  WishlistSettings,
 } from "./types";
 import {
   createResetFilters,
@@ -199,6 +201,7 @@ export const WishlistPage: React.FC = () => {
     settings.newDealsNotify,
     nowEpochSec
   );
+  const newDealsSince = useNewDealsSince(journal.account, journal.log);
   const familyLibraryRef = useRef(familyLibrary);
   familyLibraryRef.current = familyLibrary;
 
@@ -299,15 +302,30 @@ export const WishlistPage: React.FC = () => {
     openSteamStorePage(game.appId);
   }, []);
 
+  // The New Deals filter is the same setting as Settings → Show in New Deals,
+  // so the tab count always matches the list.
+  const chooseNewDealsFilter = useCallback(async (mode: NewDealsFilterMode) => {
+    const before = getSession().settings;
+    if (normalizeNewDealsFilter(before.newDealsFilter) === mode) return;
+    publishSettings({ ...before, newDealsFilter: mode });
+    try {
+      publishSettings(await call<[Partial<WishlistSettings>], WishlistSettings>("save_settings", { newDealsFilter: mode }));
+    } catch {
+      if (getSession().settings.newDealsFilter === mode) publishSettings({ ...getSession().settings, newDealsFilter: before.newDealsFilter });
+      toaster.toast({ title: "Wishlist Browser", body: "Couldn’t save the New Deals filter." });
+    }
+  }, []);
+
   const { mergeHltbUpdates, mergeMetacriticUpdates } = useMetadataUpdates(setGames);
 
   const newDealsMetadataGames = useMemo(() => {
     if (!isNewDeals || !journal.log?.events?.length) return visibleGames;
     // Load card details in the order New Deals shows them.
-    const out = groupDealsByDay(journal.log, gamesWithFamily, normalizeNewDealsFilter(settings.newDealsFilter),
-      journal.complete, nowEpochSec).flatMap(day => day.deals.map(deal => deal.game)).slice(0, PAGE_SIZE);
+    const out = newDealsSections(journal.log, gamesWithFamily, normalizeNewDealsFilter(settings.newDealsFilter),
+      journal.complete, nowEpochSec, newDealsSince).flatMap(s => s.deals.map(deal => deal.game)).slice(0, PAGE_SIZE);
     return out.length ? out : visibleGames;
-  }, [isNewDeals, journal.log, journal.complete, gamesWithFamily, visibleGames, settings.newDealsFilter, nowEpochSec]);
+  }, [isNewDeals, journal.log, journal.complete, gamesWithFamily, visibleGames, settings.newDealsFilter, nowEpochSec,
+    newDealsSince]);
 
   const onWishlist = activeTab === "wishlist";
   const onRecent = activeTab === "calendar" && calendarSubTab === "recent";
@@ -800,6 +818,19 @@ export const WishlistPage: React.FC = () => {
             }
           } else if (button === GamepadButton.LSTICK_CLICK) {
             if (!is_repeat) handleOpenSearch();
+          } else if (isNewDeals && button === GamepadButton.SECONDARY) {
+            if (!is_repeat) {
+              // Keep focus on the same game as its card moves out of the New section.
+              const doc = scrollContainerRef.current?.ownerDocument;
+              const appId = Number((doc?.activeElement as HTMLElement | null)?.closest<HTMLElement>("[data-dwb-appid]")?.dataset.dwbAppid);
+              markNewDealsSeen(journal.account, journal.log);
+              if (appId) window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+                const card = doc?.querySelector<HTMLElement>(`[data-dwb-appid="${appId}"]`) ?? null;
+                if (card) focusGamepadElement(cardNavRefs.current.get(appId), card);
+              }));
+            }
+          } else if (isNewDeals && button === GamepadButton.RSTICK_CLICK) {
+            if (!is_repeat) void chooseNewDealsFilter(nextNewDealsFilter(settings.newDealsFilter));
           } else if ((activeTab === "wishlist" && !isNewDeals || activeTab === "hot_deals" && hotDealsSort !== "bundles") && button === GamepadButton.RSTICK_CLICK) {
             if (!is_repeat) handleOpenFilters();
           } else if ((activeTab === "wishlist" && !isNewDeals || activeTab === "hot_deals" && hotDealsSort !== "bundles") && button === GamepadButton.SECONDARY) {
@@ -961,6 +992,7 @@ export const WishlistPage: React.FC = () => {
           journal={journal}
           games={gamesWithFamily}
           filterMode={settings.newDealsFilter}
+          onFilterChange={chooseNewDealsFilter}
           country={country}
           hltbDisplay={settings.hltbDisplay}
           view={view}

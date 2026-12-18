@@ -115,21 +115,45 @@ export function wasViewed(change: Change, seen: number): boolean {
   return change.viewed ?? change.at <= seen;
 }
 
-export interface DealDay {
-  key: string;
-  title: string;
-  deals: { game: WishlistGame; change: Change; ended: boolean }[];
+const WINDOW_MS = 30 * 86400000;
+
+export interface ListedDeal {
+  game: WishlistGame;
+  change: Change;
+  ended: boolean;
 }
 
-/** Group each game's latest deal by the local day it was recorded, newest day first. */
-export function groupDealsByDay(
-  log: Journal, games: WishlistGame[], mode: NewDealsFilterMode, complete: boolean, nowSec: number
-): DealDay[] {
+export interface DealSection {
+  key: string;
+  kind: "new" | "day" | "ended";
+  title: string;
+  deals: ListedDeal[];
+}
+
+function dayTitle(date: Date, now: Date): string {
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (date.toDateString() === now.toDateString()) return "Today";
+  if (date.toDateString() === yesterday.toDateString()) return "Yesterday";
+  return date.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+}
+
+// Sales can add hundreds of games at once, so lead with the best offers.
+const rank = ({ change }: ListedDeal) => change.historicalLow ? 0 : isNotableDeal(change) ? 1 : 2;
+const byQuality = (a: ListedDeal, b: ListedDeal) => rank(a) - rank(b) || b.change.at - a.change.at;
+
+/**
+ * Lay out New Deals: deals found after `newAfter` first, then the rest of the
+ * last 30 days by the day they were found, then deals you saw that have ended.
+ */
+export function newDealsSections(
+  log: Journal, games: WishlistGame[], mode: NewDealsFilterMode, complete: boolean, nowSec: number,
+  newAfter: number
+): DealSection[] {
   const byId = new Map(games.map(g => [g.appId, g]));
-  const latest = new Map<number, DealDay["deals"][number]>();
+  const latest = new Map<number, ListedDeal>();
   // Events are newest first. An offer that is still live beats a later one that ended.
   for (const change of log.events) {
-    if (change.at < nowSec * 1000 - 30 * 86400000 || !matchesDealThreshold(change, mode)) continue;
+    if (change.at < nowSec * 1000 - WINDOW_MS || !matchesDealThreshold(change, mode)) continue;
     const game = byId.get(change.appId);
     const known = latest.get(change.appId);
     if (!game || (known && !known.ended)) continue;
@@ -141,26 +165,27 @@ export function groupDealsByDay(
     }
   }
 
+  const fresh: ListedDeal[] = [];
+  const ended: ListedDeal[] = [];
+  const days = new Map<string, DealSection>();
   const today = new Date(nowSec * 1000);
-  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
-  const days = new Map<string, DealDay>();
   for (const deal of Array.from(latest.values()).sort((a, b) => b.change.at - a.change.at)) {
-    const date = new Date(deal.change.at);
-    const key = date.toDateString();
-    let day = days.get(key);
-    if (!day) {
-      const title = key === today.toDateString() ? "Seen today"
-        : key === yesterday.toDateString() ? "Seen yesterday"
-          : "Seen on " + date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-      days.set(key, day = { key, title, deals: [] });
+    if (deal.ended) ended.push(deal);
+    else if (deal.change.at > newAfter) fresh.push(deal);
+    else {
+      const date = new Date(deal.change.at);
+      const key = date.toDateString();
+      let day = days.get(key);
+      if (!day) days.set(key, day = { key, kind: "day", title: dayTitle(date, today), deals: [] });
+      day.deals.push(deal);
     }
-    day.deals.push(deal);
   }
-  // Sales can add hundreds of games in a day, so lead with the best live offers.
-  const rank = ({ change, ended }: DealDay["deals"][number]) =>
-    ended ? 3 : change.historicalLow ? 0 : isNotableDeal(change) ? 1 : 2;
-  for (const day of days.values()) day.deals.sort((a, b) => rank(a) - rank(b));
-  return Array.from(days.values());
+  for (const day of days.values()) day.deals.sort(byQuality);
+  return [
+    ...(fresh.length ? [{ key: "new", kind: "new" as const, title: "New since your last visit", deals: fresh.sort(byQuality) }] : []),
+    ...days.values(),
+    ...(ended.length ? [{ key: "ended", kind: "ended" as const, title: "Ended", deals: ended }] : []),
+  ];
 }
 
 export const emptyJournal = (): Journal => ({ previous: {}, events: [], seen: 0 });
@@ -246,7 +271,7 @@ export function observe(old: Journal, games: WishlistGame[], region: string, pri
     }
   }
   for (const e of old.events) {
-    if (!isPriceDropEvent(e) || e.at < now - 30 * 86400000) continue;
+    if (!isPriceDropEvent(e) || e.at < now - WINDOW_MS) continue;
     if (!complete || !games.length) {
       events.push(e);
       continue;

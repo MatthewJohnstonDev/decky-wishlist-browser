@@ -33,6 +33,8 @@ interface BrowserSession {
   libraryRefresh: number;
   pricingRevision: number;
   discoverRevision: number;
+  /** Deals found after this time are listed as new until the browser is next opened from Quick Access. */
+  newDealsSince: { account: string; at: number } | null;
 }
 
 const freshSession = (): BrowserSession => ({
@@ -52,6 +54,7 @@ const freshSession = (): BrowserSession => ({
   libraryRefresh: 0,
   pricingRevision: 0,
   discoverRevision: 0,
+  newDealsSince: null,
 });
 
 let session = freshSession();

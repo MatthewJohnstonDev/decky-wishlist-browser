@@ -216,7 +216,8 @@ export async function mount(t, {
   modules["./BrowserToolbar"] = load("BrowserToolbar.tsx", modules);
   modules["./useWishlistData"] = load("useWishlistData.ts", modules);
   modules["./changes"] = load("changes.ts", { "./utils.ts": utils });
-  modules["./ChangeLog"] = { ChangeLog: "div", useJournal: () => ({ unseen: 0 }) };
+  modules["./ChangeLog"] = { ChangeLog: "div", useJournal: () => ({ unseen: 0 }), useNewDealsSince: () => 0,
+    markNewDealsSeen() {}, nextNewDealsFilter: () => "any" };
   modules["./browserStyles"] = load("browserStyles.ts", modules);
   modules["./useOrganizer"] = load("useOrganizer.ts", modules);
   modules["./useWishlistNavigation"] = load("useWishlistNavigation.ts", modules);
