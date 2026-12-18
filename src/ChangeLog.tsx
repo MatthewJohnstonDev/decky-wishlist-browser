@@ -13,8 +13,7 @@ import { updateJournal } from "./dealJournal";
 import { getSession, updateSession, useSessionField } from "./browserSession";
 import {
   emptyJournal,
-  isDealStillActive,
-  matchesDealThreshold,
+  countUnseenDeals,
   newDealsSections,
   normalizeNewDealsFilter,
   wasViewed,
@@ -81,20 +80,8 @@ export function useJournal(
     return () => clearTimeout(timer);
   }, [account, ready, games, region, prices, complete, notifyMode]);
 
-  const unseen = useMemo(() => {
-    if (!games.length) return 0;
-    const nowSec = nowEpochSec ?? Date.now() / 1000;
-    const byId = new Map(games.map(g => [g.appId, g]));
-    const mode = normalizeNewDealsFilter(filterMode);
-    const ids = new Set<number>();
-    for (const e of log.events) {
-      if (e.at <= log.seen) continue;
-      if (!matchesDealThreshold(e, mode)) continue;
-      if (!isDealStillActive(e, byId.get(e.appId), nowSec)) continue;
-      ids.add(e.appId);
-    }
-    return ids.size;
-  }, [log.events, log.seen, games, filterMode, nowEpochSec]);
+  const unseen = useMemo(() => countUnseenDeals(log, games, filterMode, nowEpochSec ?? Date.now() / 1000),
+    [log, games, filterMode, nowEpochSec]);
 
   return { account, log, error, update, unseen, complete };
 }
@@ -145,11 +132,11 @@ const noopStore = () => {};
 
 const FILTERS: { mode: NewDealsFilterMode; label: string }[] = [
   { mode: "any", label: "Any price drop" },
-  { mode: "near_low", label: "Near low" },
+  { mode: "near_low", label: "Great deals" },
   { mode: "all_time_low", label: "All-time low" },
 ];
 
-/** R3 steps through the filters: Any → Near low → All-time low → Any. */
+/** R3 steps through the filters: Any → Great deals → All-time low → Any. */
 export function nextNewDealsFilter(current: unknown): NewDealsFilterMode {
   const index = FILTERS.findIndex(({ mode }) => mode === normalizeNewDealsFilter(current));
   return FILTERS[(index + 1) % FILTERS.length].mode;
@@ -158,7 +145,7 @@ export function nextNewDealsFilter(current: unknown): NewDealsFilterMode {
 function filterDescription(mode: NewDealsFilterMode): string {
   if (mode === "all_time_low") return "all-time lows";
   if (mode === "any") return "price drops";
-  return "near-low deals";
+  return "great deals";
 }
 
 export function ChangeLog({

@@ -159,9 +159,11 @@ test("Discover feedback review supports back, individual undo and independent pl
     return kids.map(k => find(k, label)).find(Boolean);
   }
   const click = label => act(async () => find(tree, label)());
+  assert.equal(find(tree, "Review For You"), undefined);
+  await click("Recommendations");
   await click("Review For You");
-  await click("Back to presets");
-  await click("For You · Library");
+  await click("Back to recommendations");
+  await click("Library playtime");
   assert.equal(saved.usePlaytime, false);
   assert.deepEqual(saved.feedback, initial.feedback);
   await click("Review For You");
@@ -181,6 +183,10 @@ test("Discover triggers wrap feeds, preserve order and position, and leave bumpe
   const strip = nodes(bar).find(n => n.props.className?.includes("dwb-feed-bar"));
   assert.deepEqual(nodes(strip).filter(n => n.props.onActivate).map(n => n.props.children),
     ["For You", "Trending", "Popular", "Hottest Deals", "Most Wishlisted", "Ending Soon"]);
+  const locked = toolbar().type({ ...toolbar().props, itadConfigured: false });
+  assert.equal(nodes(locked).filter(n => n.props["aria-label"] === "Requires IsThereAnyDeal").length, 4);
+  assert.equal(nodes(strip).filter(n => n.props["aria-label"] === "Requires IsThereAnyDeal").length, 0);
+  assert.ok(nodes(view.page).some(n => n.props.children === "Discover"));
   const cache = ui.uiStateCache;
   assert.equal(session.getSession().hotDealsSort, "for_you");
   await act(async () => nodes(bar).find(n => n.props.rgOptions).props.onChange({ data: "price_desc" }));
@@ -386,6 +392,7 @@ test("Discover filter count shares For You, Ending Soon, and Heroic Owned-only e
   const forYouDefault = selectDiscoverFeedGames(pool, baseFilters, now, {
     sortMode: "for_you", personal: true, sources: [source], heroicHideRecommendations: true,
   });
+  assert.match(forYouDefault.reasons.get(10), /^Like Hades · /);
   assert.deepEqual(forYouDefault.orderedBase.map((g) => g.appId), [10]);
 
   const forYouHeroicOnly = selectDiscoverFeedGames(pool, { ...baseFilters, externalFilter: "only" }, now, {
@@ -493,4 +500,14 @@ test("Discover recalculates owned edition exclusions once library hydration comp
   });
 
   assert.deepEqual(unexcludedItemsRef.current.map((g) => g.appId), [11]);
+});
+
+test("Discover offers direct setup on locked feeds", async t => {
+  let opened = false;
+  const view = await mount(t, { tab: "discover", noKey: true, discoverProps: { onSetup: () => { opened = true; } } });
+  const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  const setup = nodes(view.page).find(n => n.props.children === "Set up IsThereAnyDeal");
+  assert.ok(setup);
+  setup.props.onClick();
+  assert.ok(opened);
 });

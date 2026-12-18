@@ -1,10 +1,12 @@
 import { getSession, publishSettings, useSessionField } from "./browserSession";
-import { ServiceSettings } from "./ServiceSettings";
+import { readTrailerPreference, saveTrailerPreference } from "./trailerPreferences";
+import { Divider, SettingsCard, ToggleRow } from "./settingsControls";
+import { ServiceSettings, type PendingServiceFields } from "./ServiceSettings";
 import { call } from "@decky/api";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useWheelHidesFocus } from "./wheelFocus";
 import {
-  showModal,
+  showModal, ConfirmModal,
   DialogBody,
   DialogButton,
   DialogButtonPrimary,
@@ -25,6 +27,7 @@ import {
   FaList,
   FaSlidersH,
   FaThLarge,
+  FaVideo,
 } from "react-icons/fa";
 import {
   DEFAULT_VIEW,
@@ -45,7 +48,7 @@ const DEFAULT_SORT_OPTIONS: { data: SortMode; label: string }[] = [
   { data: "price_asc", label: "Price (Low → High)" },
   { data: "best_buys", label: "Best Buys" },
   { data: "ending_soon", label: "Ending Soon" },
-  { data: "deal_score", label: "Best vs Historical Low" },
+  { data: "deal_score", label: "Best vs All-time Low" },
   { data: "reviews", label: "Highest Rated" },
   { data: "metacritic", label: "Highest Metacritic" },
   { data: "hltb_asc", label: "Shortest to Beat (HLTB)" },
@@ -76,14 +79,14 @@ const ITAD_DRM_OPTIONS: { data: ItadDrmFilter; label: string }[] = [
 
 const NEW_DEALS_FILTER_OPTIONS: { data: NewDealsFilterMode; label: string }[] = [
   { data: "any", label: "Any price drop" },
-  { data: "near_low", label: "Near low" },
+  { data: "near_low", label: "Great deals" },
   { data: "all_time_low", label: "All-time low" },
 ];
 
 const NEW_DEALS_NOTIFY_OPTIONS: { data: NewDealsNotifyMode; label: string }[] = [
   { data: "off", label: "Off" },
   { data: "any", label: "Any price drop" },
-  { data: "near_low", label: "Near low" },
+  { data: "near_low", label: "Great deals" },
   { data: "all_time_low", label: "All-time low" },
 ];
 
@@ -104,7 +107,7 @@ const FIELD_LABELS: Record<CardField, string> = {
   reviews: "Steam reviews",
   playtime: "Playtime",
   family: "Steam Family",
-  low: "Historical low",
+  low: "All-time low",
   release: "Release date",
   metacritic: "Metacritic",
   controller: "Controller support",
@@ -586,9 +589,8 @@ const SETTINGS_MODAL_CSS = `
   font-size: 12px;
   color: #9ab3c7;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.35;
+  white-space: normal;
 }
 .dwb-settings-footer-actions {
   display: flex !important;
@@ -641,6 +643,17 @@ export function ViewModal({
   const [settings, setSettings] = useState(() => (syncSession ? sessionSettings : original));
   const [initial, setInitial] = useState(() => (syncSession ? (sessionSettings.cardView ?? DEFAULT_VIEW) : initialView));
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+  const [visitedServices, setVisitedServices] = useState(initialTab === "services");
+  const [pendingFields, setPendingFields] = useState<PendingServiceFields>(null);
+  const [applied, setApplied] = useState(false);
+  const serviceBack = useRef<(() => void) | null>(null);
+  useEffect(() => { if (activeTab === "services") setVisitedServices(true); }, [activeTab]);
+  const [originalPlayback, setOriginalPlayback] = useState(() => ({
+    autoplay: readTrailerPreference("autoplay"), sound: readTrailerPreference("sound"),
+  }));
+  const [playback, setPlayback] = useState(originalPlayback);
+  const playbackKeys = ["autoplay", "sound"] as const;
+  const playbackChanged = playbackKeys.some(key => originalPlayback[key] !== playback[key]);
   const [changes, setChanges] = useState<Partial<WishlistSettings>>({});
   const draft = { ...settings, ...changes };
   const [layout, setLayout] = useState(initial.layout);
@@ -682,18 +695,45 @@ export function ViewModal({
     }
   }, [syncSession, sessionSettings]);
 
-  const hasChanges = cardViewChanged || Object.keys(changes).length > 0;
+  const hasChanges = playbackChanged || cardViewChanged || Object.keys(changes).length > 0;
+
+  useEffect(() => {
+    if (!pendingFields || hasChanges) setApplied(false);
+  }, [pendingFields, hasChanges]);
 
   const save = async () => {
     setSaving(true);
     setError(false);
     try {
       await onSave({ ...changes, cardView: { layout, fields: selected } });
-      closeModal?.();
+      for (const key of playbackKeys) {
+        if (playback[key] !== originalPlayback[key]) saveTrailerPreference(key, playback[key]);
+      }
+      if (pendingFields) {
+        setInitial({ layout, fields: selected });
+        if (!syncSession) setSettings(draft);
+        setApplied(true);
+        serviceBack.current?.();
+        setOriginalPlayback(playback);
+        setChanges({});
+        setSaving(false);
+        setActiveTab("services");
+      } else closeModal?.();
     } catch {
       setError(true);
       setSaving(false);
     }
+  };
+
+  const close = () => {
+    if (!pendingFields) return closeModal?.();
+    showModal(<ConfirmModal strTitle="Discard unsaved changes?"
+      strDescription="The API key or SteamID still needs its own Save button. Closing discards all unsaved edits."
+      strOKButtonText="Discard" strCancelButtonText="Keep editing" bDestructiveWarning onOK={() => closeModal?.()} />);
+  };
+  const back = () => {
+    if (activeTab === "services" && serviceBack.current) serviceBack.current();
+    else close();
   };
 
   const handleButtonDown = (event: any) => {
@@ -714,10 +754,20 @@ export function ViewModal({
   const fieldsSummary = matchedPreset
     ? `${matchedPreset} · ${selected.length} ${selected.length === 1 ? "field" : "fields"}`
     : `Custom · ${selected.length} ${selected.length === 1 ? "field" : "fields"}`;
+  let footerSummary = `${layoutSummary} · ${selected.length} ${selected.length === 1 ? "field" : "fields"}`;
+  if (activeTab === "services") {
+    footerSummary = "Save API key and SteamID separately. Other changes save immediately.";
+    if (hasChanges) footerSummary = "Unsaved changes in Display / Browsing & deals";
+    else if (pendingFields) {
+      footerSummary = (applied ? "Preferences saved. " : "") + `Save your ${pendingFields} separately.`;
+    }
+  } else if (pendingFields) {
+    footerSummary = `Unsaved ${pendingFields} in Services & data`;
+  }
   const playtimeEnabled = selected.includes("playtime");
 
   return (
-    <ModalRoot className="dwb-settings-modal" closeModal={closeModal} onCancel={closeModal}>
+    <ModalRoot className="dwb-settings-modal" closeModal={closeModal} onCancel={back}>
       <style>{SETTINGS_MODAL_CSS}</style>
       <Focusable
         className="dwb-settings-shell"
@@ -729,7 +779,7 @@ export function ViewModal({
           <div className="dwb-settings-title">
             <FaSlidersH color="#66c0f4" size={14} aria-hidden="true" />
             <span>Settings</span>
-            {hasChanges && <span className="dwb-settings-badge">Unsaved changes</span>}
+            {(hasChanges || pendingFields) && <span className="dwb-settings-badge">Unsaved changes</span>}
           </div>
         </div>
 
@@ -757,7 +807,7 @@ export function ViewModal({
             onClick={() => setActiveTab("functionality")}
           >
             <FaCog size={12} aria-hidden="true" />
-            <span>Functionality</span>
+            <span>Browsing &amp; deals</span>
           </Focusable>
           <Focusable
             className={`dwb-settings-tab${activeTab === "services" ? " is-active" : ""}`}
@@ -773,8 +823,8 @@ export function ViewModal({
         </Focusable>
 
         <DialogBody className="dwb-settings-body">
-          {activeTab === "services" ? (
-            <ServiceSettings onReset={saved => {
+          {(visitedServices || activeTab === "services") && (
+            <ServiceSettings active={activeTab === "services"} back={serviceBack} onDirty={setPendingFields} onReset={saved => {
               const nextView = saved.cardView ?? DEFAULT_VIEW;
               setSettings(saved);
               setInitial(nextView);
@@ -782,7 +832,8 @@ export function ViewModal({
               setLayout(nextView.layout);
               setSelected(nextView.fields);
             }} />
-          ) : activeTab === "display" ? (
+          )}
+          {activeTab === "services" ? null : activeTab === "display" ? (
             <>
               <section className="dwb-settings-card">
                 <div className="dwb-settings-card-head">
@@ -955,6 +1006,15 @@ export function ViewModal({
                   </Focusable>
                 </div>
               </section>
+              <SettingsCard icon={<FaVideo size={10} aria-hidden="true" />} title="Game trailers" meta="This device">
+                {playbackKeys.map((key, index) => <React.Fragment key={key}>
+                  {index > 0 && <Divider />}
+                  <ToggleRow disabled={saving}
+                    label={key === "autoplay" ? "Autoplay trailers" : "Trailer sound"}
+                    desc={key === "autoplay" ? "Start the trailer when opening game details." : "The player’s speaker button also updates this setting."}
+                    checked={playback[key]} onChange={value => setPlayback(prev => ({ ...prev, [key]: value }))} />
+                </React.Fragment>)}
+              </SettingsCard>
             </>
           ) : (
             <>
@@ -994,7 +1054,7 @@ export function ViewModal({
                   <div className="dwb-settings-label-col">
                     <span className="dwb-settings-label">Show in New Deals</span>
                     <span className="dwb-settings-desc">
-                      Choose which wishlist price drops appear in the New Deals tab.
+                      Choose Great deals for all-time lows, prices within 15% of the low and deep discounts when history is missing.
                     </span>
                   </div>
                   <Focusable
@@ -1156,15 +1216,9 @@ export function ViewModal({
 
         <DialogFooter className="dwb-settings-footer">
           <Focusable flow-children="row" className="dwb-settings-footer-bar">
-            <span className="dwb-settings-summary">
-              {activeTab === "services"
-                ? hasChanges
-                  ? "Unsaved changes in Display / Functionality"
-                  : "Changes on this tab save immediately"
-                : `${layoutSummary} · ${selected.length} ${selected.length === 1 ? "field" : "fields"}`}
-            </span>
+            <span className="dwb-settings-summary" role="status">{footerSummary}</span>
             <Focusable flow-children="row" className="dwb-settings-footer-actions">
-              <DialogButton onClick={closeModal}>{hasChanges ? "Cancel" : "Close"}</DialogButton>
+              <DialogButton onClick={close}>{hasChanges || pendingFields ? "Cancel" : "Close"}</DialogButton>
               {(activeTab !== "services" || hasChanges) && (
                 <DialogButtonPrimary disabled={saving || !hasChanges} onClick={save}>
                   {saving ? "Saving…" : "Apply"}

@@ -16,7 +16,9 @@ async function renderV2(t, file, component, props, api, client = {}) {
   await act(async () => root.render(React.createElement(Page)));
   const nodes = e => React.isValidElement(e) ? [e, ...React.Children.toArray(e.props.children).flatMap(nodes)] : [];
   const text = e => React.isValidElement(e) ? React.Children.toArray(e.props.children).map(text).join("") : String(e);
-  return { content: () => text(tree), click: async label => {
+  return { content: () => text(tree),
+    type: value => act(async () => nodes(tree).find(n => n.props.onChange).props.onChange({ target: { value } })),
+    click: async label => {
     const item = nodes(tree).find(n => n.props.onClick && text(n).includes(label));
     assert.ok(item, "Missing " + label + " in " + text(tree));
     await act(async () => { await item.props.onClick(); });
@@ -60,4 +62,17 @@ test("Steam search marks owned and wishlisted games and opens details for DLC on
   await ui.click("DLC · Off");
   await ui.click("Extra");
   assert.equal(opened, 3);
+});
+
+test("editing or clearing a Steam query hides the previous results, actions and status", async t => {
+  const ui = await renderV2(t, "StoreSearch.tsx", "StoreSearch", {
+    initial: "Hades", country: "GB", games: [], add: async () => true,
+  }, async (_, query) => query === "Hades" ? [{ appId: 3, name: "Hades" }] : []);
+  assert.match(ui.content(), /Hades.*[+] Wishlist/);
+  await ui.type("Portal");
+  assert.doesNotMatch(ui.content(), /Hades|[+] Wishlist/);
+  await ui.click("Search");
+  assert.match(ui.content(), /No Steam matches/);
+  await ui.type("");
+  assert.doesNotMatch(ui.content(), /No Steam matches|[+] Wishlist/);
 });

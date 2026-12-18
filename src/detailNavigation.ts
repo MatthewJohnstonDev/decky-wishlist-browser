@@ -11,6 +11,29 @@ function currentControl(root: HTMLElement, source: EventTarget | null) {
   return current && root.contains(current) ? current : null;
 }
 
+export const primaryStore = ".dwb-detail-actions > button";
+export const previousGame = ".dwb-detail-nav > button:first-of-type";
+export const nextGame = ".dwb-detail-nav > button:last-of-type";
+const selectedTab = ".dwb-detail-tabs .is-selected";
+
+// A new game remounts the overview. Remember the control by role, never a specific
+// retailer or review row whose action could change under the player's thumb.
+export function pagingFocus(root: HTMLElement | null, source: EventTarget | null) {
+  const current = root && currentControl(root, source);
+  if (!current) return primaryStore;
+  for (const selector of [previousGame, nextGame, ".dwb-steam-shortcut", ".dwb-about", ".dwb-expand",
+    ".dwb-deck-links > button:first-child", ".dwb-deck-links > button:last-child",
+    ".dwb-media-strip + .dwb-trailer-control", ".dwb-trailer-control",
+    '[aria-label="Previous media"]', '[aria-label="Next media"]', ".dwb-game-info button"]) {
+    if (current.matches(selector)) return selector;
+  }
+  const tabRow = current.closest(".dwb-detail-tabs");
+  if (tabRow) return ".dwb-detail-tab:nth-child(" + (Array.from(tabRow.children).indexOf(current) + 1) + ")";
+  if (current.closest(".dwb-price-panel")) return selectedTab;
+  if (current.closest(".dwb-media-controls")) return ".dwb-media-thumb[aria-current=true]";
+  return primaryStore;
+}
+
 // The media player and synopsis are siblings in the DOM, but only form
 // consecutive vertical rows when the responsive layout stacks them.
 function overviewColumns(root: HTMLElement) {
@@ -30,7 +53,7 @@ export function horizontalTarget(root: HTMLElement, source: EventTarget | null, 
   if (!current) return null;
   const header = current.closest(".dwb-detail-info");
   if (header) {
-    // The price panel between the gallery and stores is display-only.
+    // The optional Steam base shortcut sits immediately before the primary store.
     const buttons = Array.from(header.querySelectorAll<HTMLElement>(controls)).filter(available);
     return buttons[buttons.indexOf(current) + step] ?? current;
   }
@@ -125,7 +148,7 @@ export function revealControl(root: HTMLElement, target: HTMLElement, _activateT
       if (rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1) return;
     }
     tabs.scrollIntoView({ block: "nearest", inline: "nearest" });
-  } else if (target.closest(".dwb-detail-nav, .dwb-detail-actions")) {
+  } else if (target.closest(".dwb-detail-info")) {
     root.scrollTop = 0;
     if (content) content.scrollTop = 0;
   } else {

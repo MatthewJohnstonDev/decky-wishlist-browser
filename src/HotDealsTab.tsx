@@ -94,9 +94,8 @@ export function selectDiscoverFeedGames(
     for (const { game, source, shared } of ranked) {
       reasons.set(
         game.appId,
-        shared.slice(0, 2).join(" · ") +
-          (source.played ? " · Played " : source.direction ? " · Liked " : " · Like ") +
-          source.name
+        (source.played ? "You played " : source.direction ? "You liked " : "Like ") +
+          source.name + " · " + shared.slice(0, 2).join(" · ")
       );
     }
     return { orderedBase: ranked.map((r) => r.game), reasons };
@@ -134,6 +133,8 @@ export interface HotDealsSummary {
 }
 
 interface HotDealsTabProps {
+  onSetup: () => void;
+  onRecommendations: () => void;
   readOnly?: boolean;
   detailsOpen?: boolean;
   restoreCardFocus?: boolean;
@@ -171,7 +172,7 @@ interface HotDealsTabProps {
 }
 
 export const HotDealsTab: React.FC<HotDealsTabProps> = ({
-  readOnly = false,
+  onSetup, onRecommendations, readOnly = false,
   detailsOpen = false,
   restoreCardFocus = true,
   wishlistAppIds,
@@ -785,6 +786,9 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
         <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
           {similar ? "Similar to " + similar.name : "For You · Wishlist" + (played.length ? " + " + played.length + " played games" : "") + (feedback?.length ? " · " + feedback.length + " ratings" : "")}
         </span>
+        {!similar && <DialogButton style={{ minWidth: 0, width: "auto", padding: "5px 12px" }} onClick={onRecommendations}>
+          Recommendations
+        </DialogButton>}
         {similar && <DialogButton style={{ minWidth: 0, width: "auto", padding: "5px 12px" }} onClick={clearSimilar}>
           Back to For You
         </DialogButton>}
@@ -820,9 +824,13 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
             {needsItadKey ? "IsThereAnyDeal API Key Required" : "Discover Unavailable"}
           </div>
           <div style={{ fontSize: "13px", color: "#c6d4df", lineHeight: 1.5, marginBottom: "16px" }}>
-            {statusMessage}
+            {needsItadKey ? "This feed needs a free key. Trending and Popular work without one." : statusMessage}
           </div>
-          {!needsItadKey && (
+          {needsItadKey ? (
+            <DialogButton onClick={onSetup} style={{ width: "auto", padding: "8px 18px" }}>
+              Set up IsThereAnyDeal
+            </DialogButton>
+          ) : (
             <DialogButton
               onClick={() => fetchDealsPage({ offset: 0, append: false, forceRefresh: true })}
               style={{ width: "auto", padding: "8px 18px" }}

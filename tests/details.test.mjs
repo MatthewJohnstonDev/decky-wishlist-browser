@@ -56,7 +56,7 @@ test("price insights switches ranges and stores without repeating the history re
   assert.match(markup, /£11.00/);
 });
 
-test("Details gallery, on-screen bumpers and independent trailer preferences", async t => {
+test("Compact details header, on-screen triggers and independent trailer preferences", async t => {
   const view = await mount(t, { ready: true, count: 8 });
   const saved = new Map();
   const previous = window.localStorage;
@@ -76,16 +76,25 @@ test("Details gallery, on-screen bumpers and independent trailer preferences", a
   } });
   view.games[3].capsuleImage = "versioned-capsule.jpg";
   view.games[3].headerImage = "header.jpg";
-  const heroes = () => nodes(tree).filter(n => n.props.className === "dwb-hero");
+  const position = () => nodes(tree).find(n => n.props.className === "dwb-game-position").props.children.join("");
   await view.render(React.createElement(Details));
   const header = nodes(tree).find(n => n.props.className === "dwb-detail-info");
-  for (const [label, price] of [["Steam Store", "£15.99"], ["Open Fanatical", "£10.50"]]) {
-    const button = nodes(header).find(n => n.props["aria-label"] === label + " · " + price + (label === "Steam Store" ? "" : " · Cheapest"));
-    assert.equal(nodes(button).find(n => n.type === "strong").props.children, price);
-  }
-  assert.equal(nodes(header).find(n => n.props.className === "dwb-best-store").props.onOKActionDescription, "Open Fanatical");
+  const store = nodes(header).find(n => n.props.onOKActionDescription === "Open Fanatical");
+  assert.equal(store.props["aria-label"], "Open Fanatical · £10.50");
+  assert.equal(nodes(header).find(n => n.props.history).props.best.price, 1050);
+  const primary = nodes(header).find(n => n.props.className === "dwb-detail-actions");
+  assert.deepEqual(nodes(primary).filter(n => n.props.onClick), [store]);
+  assert.ok(!nodes(header).some(n => n.props.children === "Best now"));
   const titleArea = nodes(header).find(n => n.props.className === "dwb-detail-nav");
-  assert.equal(React.Children.only(titleArea.props.children).props.className, "dwb-strip");
+  assert.equal(nodes(titleArea).find(n => n.props.role === "heading").props.children, "Game 4");
+  assert.equal(position(), "4 / 8");
+  assert.deepEqual(nodes(titleArea).filter(n => n.props.onClick || n.props.role === "heading" ||
+    n.props.className === "dwb-game-position").map(n => n.props["aria-label"] ?? n.props.className),
+    ["Previous game", "dwb-detail-name", "Next game", "dwb-game-position"],
+    "the counter sits outside the triggers so it cannot push the title off centre");
+  assert.ok(!nodes(titleArea).some(n => n.type === "img"), "no game artwork in the header");
+  assert.deepEqual(nodes(titleArea).filter(n => n.props.onClick).map(n => n.props["aria-label"]),
+    ["Previous game", "Next game"]);
   assert.deepEqual(nodes(tree).filter(n => n.props.className === "dwb-bumper").map(n => n.props.children), ["LT", "RT"]);
   assert.ok(!nodes(tree).some(n => n.props.children === "Game actions"));
   assert.equal(find("onMenuButton").onMenuActionDescription, "Game actions");
@@ -94,21 +103,14 @@ test("Details gallery, on-screen bumpers and independent trailer preferences", a
   const facts = nodes(find("facts").facts);
   assert.equal(facts.find(n => n.type === "small").props.children[0], "1.2k");
   assert.ok(facts.some(n => n.type === "strong" && n.props.children === 88));
-  assert.equal(heroes().length, 5);
-  assert.equal(heroes()[0].props["data-edge"], "left");
-  assert.equal(heroes().at(-1).props["data-edge"], "right");
-  assert.equal(heroes()[2].props["aria-current"], true);
-  const art = heroes()[2].props.children.props;
-  assert.equal(art.src, "versioned-capsule.jpg");
-  assert.match(heroes()[1].props.children.props.src, /apps\/3\/capsule_231x87\.jpg$/);
-  const image = { src: art.src, getAttribute(key) { return this[key]; } };
-  art.onError({ currentTarget: image });
-  assert.equal(image.src, "header.jpg");
-  await click("Game 6");
-  await click("Game 7");
+  await click("Next game");
+  await click("Next game");
+  assert.equal(position(), "6 / 8");
+  await click("Next game");
   assert.equal(find("onCancelButton").onCancelActionDescription, "Back to Discover · For You");
-  assert.equal(heroes().at(-1).props["data-edge"], undefined);
-  await click("Game 6");
+  assert.equal(position(), "7 / 8");
+  await click("Previous game");
+  assert.equal(position(), "6 / 8");
   assert.equal(find("autoplay").game.appId, 6);
   assert.equal(find("autoplay").autoplay, true);
   assert.equal(find("sound").sound, true);
@@ -124,6 +126,10 @@ test("Details gallery, on-screen bumpers and independent trailer preferences", a
   assert.deepEqual(nodes(tree).filter(n => n.props.className?.split(" ").includes("dwb-detail-tab"))
     .map(n => n.props.children), ["All Deals", "Price History", "Steam Reviews", "Metacritic"]);
   const selectTab = label => act(async () => nodes(tree).find(n => n.props.children === label && n.props.onActivate).props.onActivate());
+  for (const [source, label] of [["steam", "Steam Reviews"], ["metacritic", "Metacritic"]]) {
+    await act(async () => find("onOpenReviews").onOpenReviews(source));
+    assert.equal(nodes(tree).find(n => n.props.className === "dwb-detail-tab is-selected").props.children, label);
+  }
   await selectTab("Price History");
   assert.equal(find("listing").tab, "Price History");
   assert.equal(nodes(tree).find(n => n.props.autoplay !== undefined).key, overviewKey);
@@ -135,24 +141,93 @@ test("Details gallery, on-screen bumpers and independent trailer preferences", a
   assert.equal(find("sound").sound, false);
 });
 
-test("Details highlights Steam when cheaper and neither store for a tie or a missing price", async t => {
+test("The primary store opens the displayed offer, preferring Steam on ties and skipping missing links", async t => {
   const view = await mount(t, { ready: true, count: 1 });
   let tree;
-  function Details({ price }) {
+  function Details({ price, url }) {
     const game = { ...view.games[0], priceCents: price, country: "GB", itad: {
-      current: { shopId: 6, shopName: "Fanatical", priceCents: 1200, currency: "GBP", url: "https://example.org/" },
+      current: { shopId: 6, shopName: "Fanatical", priceCents: 1200, currency: "GBP", url },
     } };
-    tree = view.GameDetailsPage({ game, country: "GB", returnSection: "Wishlist" });
+    tree = view.GameDetailsPage({ game, country: "GB", returnSection: "Wishlist", onReturn: () => {} });
     return null;
   }
   const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
-  for (const price of [1000, 1200, null]) {
-    await view.render(React.createElement(Details, { price, key: String(price) }));
-    const buttons = nodes(nodes(tree).find(n => n.props.className === "dwb-detail-actions")).filter(n => n.props.onClick);
-    assert.equal(buttons.length, 2);
-    assert.deepEqual(buttons.filter(n => n.props.className === "dwb-best-store").map(n => n.props.onOKActionDescription),
-      price === 1000 ? ["Open Steam Store"] : []);
+  const link = "https://example.org/";
+  for (const [price, url, destination, amount] of [
+    [1000, link, 1, 1000], [1200, link, 1, 1200], [1500, link, link, 1200],
+    [null, link, link, 1200], [1500, null, 1, 1500], [null, null, 1, undefined],
+  ]) {
+    await view.render(React.createElement(Details, { price, url, key: String(price) + url }));
+    const header = nodes(tree).find(n => n.props.className === "dwb-detail-info");
+    const actions = nodes(header).find(n => n.props.className === "dwb-detail-actions");
+    const buttons = nodes(actions).filter(n => n.props.onClick);
+    assert.equal(buttons.length, 1);
+    assert.equal(buttons[0].props.onOKActionDescription, destination === 1 ? "Open Steam Store" : "Open Fanatical");
+    assert.equal(nodes(header).find(n => n.props.history).props.best?.price, amount);
+    buttons[0].props.onClick();
+    assert.equal(view.openedStores.at(-1), destination);
+    nodes(tree).find(n => n.props.onMenuButton).props.onMenuButton();
+    const steam = view.modal.props.actions.filter(([name]) => name === "Open Steam Store");
+    assert.equal(steam.length, destination === link ? 1 : 0);
+    if (steam.length) {
+      steam[0][1]();
+      assert.equal(view.openedStores.at(-1), 1);
+    }
+    const pricePanel = nodes(header).find(n => n.props.history);
+    const shortcuts = nodes(pricePanel.type(pricePanel.props)).filter(n => n.props.onClick);
+    assert.equal(shortcuts.length, destination === link && price != null ? 1 : 0);
   }
+});
+
+test("Steam base opens the current game on Steam and distinguishes its sale price from the crossed-out base", async t => {
+  const view = await mount(t, { ready: true, count: 2 });
+  const returned = [];
+  let tree;
+  const games = view.games.map(game => ({ ...game, country: "GB", priceCents: 874, originalPriceCents: 3499,
+    discountPct: 75, itad: { current: { shopId: 6, shopName: "Fanatical", priceCents: 631,
+      currency: "GBP", url: "https://example.org/" } } }));
+  function Details() {
+    tree = view.GameDetailsPage({ game: games[0], games, country: "GB", onReturn: id => returned.push(id) });
+    return null;
+  }
+  const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  await view.render(React.createElement(Details));
+  await act(async () => nodes(tree).find(n => n.props["aria-label"] === "Next game").props.onClick());
+  const price = nodes(tree).find(n => n.props.history);
+  const shortcut = nodes(price.type(price.props)).find(n => n.props.onClick);
+  assert.ok(shortcut);
+  assert.equal(nodes(shortcut).find(n => n.type === "s").props.children, "£34.99");
+  assert.equal(shortcut.props.onOKActionDescription, "Open Steam Store · £8.74");
+  assert.ok(!shortcut.props.preferredFocus);
+  shortcut.props.onClick();
+  assert.deepEqual(returned, [2]);
+  assert.deepEqual(view.openedStores, [2]);
+});
+
+test("Refreshed voucher offers update the header link and price together without filtering All Deals", async t => {
+  const view = await mount(t, { ready: true, count: 1 });
+  let tree;
+  function Details() {
+    const game = { ...view.games[0], priceCents: 1500, country: "GB" };
+    tree = view.GameDetailsPage({ game, country: "GB", onReturn: () => {} });
+    return null;
+  }
+  const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  await view.render(React.createElement(Details));
+  const header = () => nodes(nodes(tree).find(n => n.props.className === "dwb-detail-info"));
+  assert.equal(header().find(n => n.props.onClick).props.onOKActionDescription, "Open Steam Store");
+  const req = view.pending.find(p => p.method === "get_game_deals");
+  const shop = { shopId: 6, shopName: "Fanatical", priceCents: 900, currency: "GBP", url: "https://example.org/", voucher: "SALE" };
+  await act(async () => req.resolve({ itadConfigured: true, deals: [
+    { ...shop, shopId: 7, shopName: "Unlinked", priceCents: 850, url: null, voucher: null }, shop,
+  ] }));
+  const button = header().find(n => n.props.onClick);
+  assert.equal(button.props["aria-label"], "Open Fanatical · £9.00 · Code · SALE");
+  assert.equal(button.props.onSecondaryActionDescription, "Copy voucher");
+  assert.equal(header().find(n => n.props.history).props.best.price, 900);
+  assert.equal(nodes(tree).filter(n => n.props.className === "dwb-retail-row").length, 3);
+  button.props.onClick();
+  assert.deepEqual(view.openedStores, [shop.url]);
 });
 
 test("Details follows the supplied order, keeps the tab and returns the last game", async t => {
@@ -257,9 +332,15 @@ test("Details header shows only meaningful Steam discounts and leaves settled ra
   }
   const render = (tab, extra = {}) => renderToStaticMarkup(React.createElement(Prices, { ...props, tab, ...extra }));
   const overview = render("Overview");
-  assert.match(overview, /data-low="near".*Near low.*£10.00.*<s[^>]*>£25.00.*-58%/);
-  assert.doesNotMatch(overview, /£10.50/, "current price belongs in the store button");
-  assert.match(render("Overview", { best: { shop: "Other", price: 500, cut: 50 } }), /data-low="record".*★ All-time low.*£5.00.*-80%/);
+  assert.match(overview, /£10.50.*-58%.*data-low="near".*50p above all-time low.*<s[^>]*>£25.00/);
+  assert.doesNotMatch(overview, /Now \+/);
+  assert.match(render("Overview", { best: { price: 1151 } }), /data-low="normal".*£1.51 above all-time low/);
+  assert.equal(overview.match(/£10.50/g).length, 1);
+  assert.match(render("Overview", { game: { country: "US", itad: { lowest: { currency: "USD", priceCents: 1048 } } } }), /\$0.02 above all-time low/);
+  assert.doesNotMatch(render("Overview", { game: { country: "GB" } }), /data-low=/);
+  assert.match(render("Overview", { best: undefined, game: { isComingSoon: true } }), /Price TBA/);
+  assert.match(render("Overview", { best: undefined, loading: false }), /No price available/);
+  assert.match(render("Overview", { best: { shop: "Other", price: 500, cut: 50 } }), /£5.00.*-80%.*data-low="record".*★ All-time low/);
   assert.match(render("Overview", { best: { price: 1000 } }), /data-low="record"/);
   assert.match(render("Overview", { best: { price: 1150 } }), /data-low="near"/);
   assert.match(render("Overview", { best: { price: 1151 } }), /data-low="normal"/);
@@ -271,8 +352,14 @@ test("Details header shows only meaningful Steam discounts and leaves settled ra
     assert.doesNotMatch(render("Overview", { listing: { originalPriceCents } }), /<s\b/);
   }
   assert.doesNotMatch(render("Overview", { best: undefined }), /<s\b/);
+  assert.match(render("Overview", { listing: { originalPriceCents: null },
+    best: { steam: false, price: 1050, regular: 2100 } }), /-50%.*Store base.*£21.00/);
+  assert.doesNotMatch(render("Overview", { game: { country: "GB", isFree: true, itad: game.itad },
+    listing: { priceCents: 0, discountPct: 0 }, best: { price: 0 } }), /data-low=|dwb-header-saving/);
   assert.doesNotMatch(overview, /Excellent|£21.00/);
   assert.match(render("Price History"), /Excellent/);
+  assert.match(render("Price History"), /All-time low.*50p above all-time low/);
+  assert.match(render("Price History", { game: { ...game, priceCents: 980 } }), /20p below all-time low/);
   for (const wait of [{loading:true}, {id:"pending"}]) {
     const history = render("Price History", wait);
     assert.doesNotMatch(history, /Excellent/);
@@ -312,7 +399,7 @@ test("Artwork swaps on load, discards outdated requests and respects text titles
   await view.unmount();
 });
 
-test("Details gallery stays visible while navigating games and moving down", async t => {
+test("Details keeps the title, position and store controls visible while switching games and moving down", async t => {
   const view = await mount(t, { ready: true, count: 7 });
   let tree;
   function Details() {
@@ -322,77 +409,68 @@ test("Details gallery stays visible while navigating games and moving down", asy
   await view.render(React.createElement(Details));
   const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
   const panel = () => nodes(tree).find(n => n.props.onButtonDown).props;
-  const open = () => nodes(tree).some(n => n.props.className === "dwb-strip");
-  const next = () => act(async () => panel().onButtonDown({ detail: { button: 8 }, stopPropagation() {}, preventDefault() {} }));
-  assert.equal(open(), true);
-  await next();
-  assert.equal(open(), true);
-  const slot = label => nodes(tree).find(n => n.props.className === "dwb-strip-tile" &&
-    n.props.children.props["aria-label"] === label)?.props.style.left;
-  const width = () => nodes(tree).find(n => n.props.className === "dwb-strip-tile").props.style.width;
-  const initialWidth = width();
-  const initialX = slot("Game 3");
-  await next();
-  assert.equal(width(), initialWidth);
-  const midX = slot("Game 3");
-  assert.ok(midX < initialX);
-  await next();
-  assert.equal(width(), initialWidth);
-  assert.ok(slot("Game 3") < midX);
-  await act(async () => panel().onButtonDown({ detail: { button: 7 }, stopPropagation() {}, preventDefault() {} }));
-  assert.equal(slot("Game 3"), midX);
-  assert.equal(nodes(tree).filter(n => n.props.className === "dwb-hero").length, 5);
+  const check = (number, preferred) => {
+    const header = nodes(tree).find(n => n.props.className === "dwb-detail-info");
+    const find = label => nodes(header).find(n => n.props["aria-label"] === label).props;
+    assert.equal(nodes(header).find(n => n.props.className === "dwb-detail-name").props.children, "Game " + number);
+    assert.equal(nodes(header).find(n => n.props.className === "dwb-game-position").props.children.join(""), number + " / 7");
+    assert.equal(find("Previous game").disabled, number === 1);
+    assert.equal(find("Next game").disabled, number === 7);
+    assert.deepEqual(nodes(header).filter(n => n.props.preferredFocus).map(n => n.props["aria-label"]), [preferred]);
+    assert.ok(nodes(header).some(n => n.props.onOKActionDescription === "Open Steam Store"));
+    assert.ok(!nodes(header).some(n => n.props.className === "dwb-strip"));
+  };
+  const press = button => act(async () => panel().onButtonDown({ detail: { button }, stopPropagation() {}, preventDefault() {} }));
+  check(1, "Open Steam Store");
+  await press(8);
+  check(2, "Open Steam Store");
+  await press(7);
+  check(1, "Open Steam Store");
+  const click = label => act(async () => nodes(tree).find(n => n.props["aria-label"] === label).props.onClick());
+  for (let i = 2; i <= 7; i++) {
+    await click("Next game");
+    check(i, i === 7 ? "Previous game" : "Next game");
+  }
+  await press(8);
+  check(7, "Previous game");
+  await click("Previous game");
+  check(6, "Previous game");
   await act(async () => panel().onKeyDown({ key: "ArrowDown" }));
-  assert.equal(open(), true);
-  assert.equal(nodes(tree).find(n => n.props["aria-current"] === true).props["aria-label"], "Game 3");
+  check(6, "Previous game");
 });
 
-test("Details places neighbouring capsules in separate slots without transforms", async t => {
-  const view = await mount(t, { ready: true, count: 5 });
-  const previous = [window.ResizeObserver, window.getComputedStyle];
-  let resize, tree;
-  window.ResizeObserver = class {
-    constructor(callback) { resize = callback; }
-    observe() {}
-    disconnect() {}
-  };
-  window.getComputedStyle = () => ({ fontSize: "16px" });
-  t.after(() => { [window.ResizeObserver, window.getComputedStyle] = previous; });
-  const track = { clientWidth: 240, clientHeight: 48 };
+test("A single game keeps its full title and the Steam button without inactive navigation", async t => {
+  const view = await mount(t, { ready: true, count: 1 });
+  const game = { ...view.games[0], name: "A long title with a subtitle and a special edition", priceCents: 12345 };
+  let tree;
   const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
-  const find = name => nodes(tree).find(n => n.props.className === name);
   function Details() {
-    tree = view.GameDetailsPage({ game: view.games[2], games: view.games, country: "US" });
-    find("dwb-strip-track").ref.current = track;
+    tree = view.GameDetailsPage({ game, games: [game], country: "US" });
     return null;
   }
   await view.render(React.createElement(Details));
-  const check = selected => {
-    const tiles = nodes(tree).filter(n => n.props.className === "dwb-strip-tile");
-    const slots = tiles.map(n => n.props.style);
-    for (let i = 1; i < slots.length; i++) {
-      assert.ok(slots[i].left >= slots[i - 1].left + slots[i - 1].width);
-    }
-    const visible = tiles.filter(({ props: { style } }) =>
-      style.left >= -0.01 && style.left + style.width <= track.clientWidth + 0.01);
-    assert.ok(visible.length >= 3);
-    const current = visible.find(n => n.props.children.props["aria-current"]);
-    assert.equal(current.props.children.props["aria-label"], selected);
-    assert.deepEqual(find("dwb-strip-selection").props.style, current.props.style);
+  const check = () => {
+    const header = nodes(tree).find(n => n.props.className === "dwb-detail-info");
+    const title = nodes(header).find(n => n.props.role === "heading");
+    assert.equal(title.props.children, game.name);
+    assert.equal(title.props.title, game.name);
+    assert.ok(!nodes(header).some(n => ["dwb-bumper", "dwb-game-position"].includes(n.props.className)));
+    const actions = nodes(header).filter(n => n.props.onClick);
+    assert.equal(actions.length, 1);
+    assert.equal(actions[0].props.onOKActionDescription, "Open Steam Store");
+    assert.equal(actions[0].props.preferredFocus, true);
+    assert.equal(actions[0].props["aria-label"], "Open Steam Store · $123.45");
+    assert.equal(nodes(header).find(n => n.props.history).props.best.price, 12345);
   };
-  check("Game 3");
-  const press = button => act(async () => nodes(tree).find(n => n.props.onButtonDown).props
-    .onButtonDown({ detail: { button }, stopPropagation() {}, preventDefault() {} }));
-  await press(8);
-  await press(8);
-  check("Game 5");
-  track.clientWidth = 520;
-  await act(async () => resize());
-  await press(7);
-  check("Game 4");
+  check();
+  for (const button of [7, 8]) {
+    await act(async () => nodes(tree).find(n => n.props.onButtonDown).props
+      .onButtonDown({ detail: { button }, stopPropagation() {}, preventDefault() {} }));
+    check();
+  }
 });
 
-test("Game Details highlights Steam green when discounted and tied or solo lowest price", async (t) => {
+test("Game Details highlights the discounted price and keeps its store in sync", async (t) => {
   const view = await mount(t, { ready: true, count: 1 });
   let tree;
   function Details({ price, discountPct, retailerPrice }) {
@@ -410,25 +488,32 @@ test("Game Details highlights Steam green when discounted and tied or solo lowes
     return null;
   }
   const allNodes = (el) => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(allNodes)] : [];
-  const greenLabels = () => allNodes(allNodes(tree).find((n) => n.props.className === "dwb-detail-actions"))
-    .filter((n) => n.props.className === "dwb-best-store")
-    .map((n) => n.props.onOKActionDescription);
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const checkOffer = (store, price, discounted) => {
+    const header = allNodes(tree).find(n => n.props.className === "dwb-detail-info");
+    const button = allNodes(header).find(n => n.props.onClick);
+    assert.equal(button.props.onOKActionDescription, store);
+    const markup = renderToStaticMarkup(allNodes(header).find(n => n.props.history));
+    assert.ok(markup.includes(price));
+    assert.equal(markup.includes('data-discounted="true"'), discounted);
+    assert.equal(markup.includes("dwb-header-saving"), discounted);
+  };
 
-  // Discounted tie with retailer -> Steam highlighted green
+  // Discounted tie with retailer
   await view.render(React.createElement(Details, { key: "tie-disc", price: 1000, discountPct: 50, retailerPrice: 1000 }));
-  assert.deepEqual(greenLabels(), ["Open Steam Store"]);
+  checkOffer("Open Steam Store", "£10.00", true);
 
-  // Discounted Steam-only -> Steam highlighted green
+  // Discounted Steam-only
   await view.render(React.createElement(Details, { key: "solo-disc", price: 1000, discountPct: 50, retailerPrice: null }));
-  assert.deepEqual(greenLabels(), ["Open Steam Store"]);
+  checkOffer("Open Steam Store", "£10.00", true);
 
-  // Full-price Steam-only -> not highlighted green
+  // Full-price Steam-only
   await view.render(React.createElement(Details, { key: "solo-full", price: 2000, discountPct: 0, retailerPrice: null }));
-  assert.deepEqual(greenLabels(), []);
+  checkOffer("Open Steam Store", "£20.00", false);
 
-  // Discounted Steam beaten by cheaper retailer -> retailer highlighted green
+  // Discounted Steam beaten by cheaper retailer
   await view.render(React.createElement(Details, { key: "beaten", price: 1200, discountPct: 40, retailerPrice: 900 }));
-  assert.deepEqual(greenLabels(), ["Open Fanatical"]);
+  checkOffer("Open Fanatical", "£9.00", true);
 });
 
 test("Game Details LB/RB switches tabs when focused on tabs or tab content, and steps media otherwise", async (t) => {

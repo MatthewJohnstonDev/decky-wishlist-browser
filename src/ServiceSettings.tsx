@@ -65,7 +65,14 @@ const FALLBACK_SHOPS: ItadShop[] = [
 const STEAM_KEY_RETAILER_IDS = [61, 6, 37, 36, 27, 24, 42];
 const INITIAL_SUBSET_SHOP_IDS = [61, 6, 37, 36, 35, 27];
 
-export function ServiceSettings({ onReset }: { onReset: (settings: WishlistSettings) => void }) {
+export type PendingServiceFields = "API key" | "SteamID" | "API key and SteamID" | null;
+
+export function ServiceSettings({ onReset, onDirty, back, active = true }: {
+  active?: boolean;
+  onReset: (settings: WishlistSettings) => void;
+  onDirty?: (fields: PendingServiceFields) => void;
+  back?: React.MutableRefObject<(() => void) | null>;
+}) {
   const [view, setView] = useState<"settings" | "itad_shops" | "ignored_apps">("settings");
   const [, setDiscoverRevision] = useSessionField("discoverRevision");
   const refreshDiscover = () => setDiscoverRevision(n => n + 1);
@@ -157,7 +164,7 @@ export function ServiceSettings({ onReset }: { onReset: (settings: WishlistSetti
       publishSettings(loaded, restored, restored);
       if (restored) onReset(loaded);
       setItadDraft(loaded.itadApiKey || "");
-      setSteamIdDraft(loaded.steamIdOverride || "");
+      if (restored) setSteamIdDraft(loaded.steamIdOverride || "");
       await refreshDiagnostics();
     } catch {
       // Ignore reload error
@@ -323,6 +330,19 @@ export function ServiceSettings({ onReset }: { onReset: (settings: WishlistSetti
     }
   };
 
+  const confirmRestoreAll = () => {
+    showModal(
+      <ConfirmModal
+        strTitle={`Restore all ${ignoredApps.length} ignored games?`}
+        strDescription="This restores these games in Discover and removes their ignored status on Steam. Games hidden only from For You are unchanged."
+        strOKButtonText="Restore all"
+        strCancelButtonText="Cancel"
+        bDestructiveWarning
+        onOK={() => { void handleRestoreAllIgnoredApps(); }}
+      />
+    );
+  };
+
   const formatIgnoredMeta = (entry: IgnoredAppEntry): string => {
     const reasonLabel =
       entry.reason === "owned_elsewhere" ? "Owned Elsewhere" : "Not Interested";
@@ -402,15 +422,29 @@ export function ServiceSettings({ onReset }: { onReset: (settings: WishlistSetti
     </Focusable>
   );
 
+  const keyDirty = itadDraft.trim() !== (settings.itadApiKey || "");
+  const steamIdDirty = steamIdDraft.trim() !== (settings.steamIdOverride || "");
+  useEffect(() => {
+    onDirty?.(keyDirty && steamIdDirty ? "API key and SteamID" : keyDirty ? "API key" : steamIdDirty ? "SteamID" : null);
+  }, [onDirty, keyDirty, steamIdDirty]);
+  useEffect(() => {
+    if (!back) return;
+    back.current = view === "settings" ? null : () => setView("settings");
+    return () => { back.current = null; };
+  }, [view, back]);
+
+  // Preserve the drafts and subpage, but keep inactive controls out of Steam's focus tree.
+  if (!active) return null;
+
   if (view === "ignored_apps") {
     return (
       <div className="dwb-service-settings">
         {backRow("Ignored Apps")}
-        <SettingsCard icon={<FaEyeSlash size={10} aria-hidden="true" />} title="Hidden from Discover"
+        <SettingsCard icon={<FaEyeSlash size={10} aria-hidden="true" />} title="Ignored in Discover and on Steam"
           meta={ignoredLoading ? "Loading…" : `${ignoredApps.length} ${ignoredApps.length === 1 ? "game" : "games"}`}>
           {ignoredApps.length > 1 && <>
-            <ActionRow label="Restore everything" desc="Show every hidden game in Discover again.">
-              <Pill disabled={busy || restoringAppId !== null} onPress={handleRestoreAllIgnoredApps}>
+            <ActionRow label="Restore all ignored games" desc="Remove these games from your ignore lists in Discover and on Steam.">
+              <Pill disabled={busy || restoringAppId !== null} onPress={confirmRestoreAll}>
                 <span>{busy ? "Restoring…" : `Restore all (${ignoredApps.length})`}</span>
               </Pill>
             </ActionRow>
@@ -496,16 +530,13 @@ export function ServiceSettings({ onReset }: { onReset: (settings: WishlistSetti
     if (library?.status === "error") return { tone: "error", state: "Unreadable cache" };
     return { tone: "unused", state: "No local library" };
   };
-  const keyDirty = itadDraft.trim() !== (settings.itadApiKey || "");
-  const steamIdDirty = steamIdDraft.trim() !== (settings.steamIdOverride || "");
-
   return (
     <div className="dwb-service-settings">
       <SettingsCard icon={<FaTag size={10} aria-hidden="true" />} title="IsThereAnyDeal"
         meta={settings.itadApiKey ? "Key saved" : "No key"}>
         <div className="dwb-settings-row is-stacked">
           <SettingsLabel label="API key"
-            desc="A free key from isthereanydeal.com/dev/app/ unlocks Historical Lows and multi-store prices." />
+            desc="Get a free key at isthereanydeal.com/dev/app/ for price history and multi-store deals. Select Save & test after typing." />
           <Focusable flow-children="row" className="dwb-settings-input-row">
             <div className="dwb-settings-input">
               <TextField value={itadDraft} bIsPassword bShowClearAction
@@ -537,7 +568,7 @@ export function ServiceSettings({ onReset }: { onReset: (settings: WishlistSetti
         meta={settings.steamIdOverride ? "Override active" : "Signed-in account"}>
         <div className="dwb-settings-row is-stacked">
           <SettingsLabel label="SteamID64 override"
-            desc="Optional. Leave blank to use the Steam account you are signed in to." />
+            desc="Leave blank for your signed-in account. Select Save to apply this field." />
           <Focusable flow-children="row" className="dwb-settings-input-row">
             <div className="dwb-settings-input">
               <TextField value={steamIdDraft} bShowClearAction
@@ -576,7 +607,7 @@ export function ServiceSettings({ onReset }: { onReset: (settings: WishlistSetti
         </>}
       </SettingsCard>
 
-      <ServiceStatus services={diag?.services} onRefresh={refreshDiagnostics} />
+      <ServiceStatus steamId={settings.steamIdOverride || detectedSteamId} diagnostics={diag} services={diag?.services} onRefresh={refreshDiagnostics} />
 
       <SettingsCard icon={<FaDatabase size={10} aria-hidden="true" />} title="Data & Maintenance">
         <ActionRow label="Backup & restore"
@@ -587,7 +618,7 @@ export function ServiceSettings({ onReset }: { onReset: (settings: WishlistSetti
           </Pill>
         </ActionRow>
         <Divider />
-        <ActionRow label="Ignored apps" desc="Inspect and restore games hidden from Discover.">
+        <ActionRow label="Ignored apps" desc="Restoring a game also removes its ignored status on Steam.">
           <Pill disabled={busy} onPress={handleOpenIgnoredApps}>
             <span>{ignoredAppsCount > 0 ? `Manage (${ignoredAppsCount})` : "Manage"}</span>
             <FaChevronRight size={10} aria-hidden="true" />

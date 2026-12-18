@@ -1,6 +1,6 @@
 import * as session from "../src/browserSession.ts";
 import * as discovery from "../src/discovery.ts";
-import { horizontalTarget, isInDetailTabs, verticalTarget, revealControl, scrollLongControl } from "../src/detailNavigation.ts";
+import * as detailNavigation from "../src/detailNavigation.ts";
 import { browserDownOrRight } from "../src/browserNavigation.ts";
 import * as types from "../src/types.ts";
 import assert from "node:assert/strict";
@@ -104,6 +104,7 @@ function resolveModule(file, key, modules) {
 
   if (Object.hasOwn(modules, key)) return modules[key];
   if (local && Object.hasOwn(local, key)) return local[key];
+  if (key === "./trailerPreferences") return load("trailerPreferences.ts", modules);
   if (key === "./dealJournal") return load("dealJournal.ts", modules);
   if (key === "./wishlistRequest") return load("wishlistRequest.ts", modules);
   if (key === "./steamModules") return load("steamModules.ts", modules);
@@ -118,7 +119,7 @@ function resolveModule(file, key, modules) {
 export async function mount(t, {
   tab = "wishlist", ready = false, length = "any", stale = false, library = [], count = 30,
   showMc = false, autoFetchHltb = true, order = "default", hasMore = false, failAppend = false,
-  failIgnore = false, initialCache = {}, discoverProps = {},
+  failIgnore = false, noKey = false, initialCache = {}, discoverProps = {},
 } = {}) {
   const cache = ui.uiStateCache;
   Object.assign(cache, structuredClone(defaults), initialCache);
@@ -127,7 +128,7 @@ export async function mount(t, {
   session.updateSession({ activeTab: discover ? "wishlist" : tab,
     filters: { ...session.DEFAULT_FILTERS, lengthFilter: length } });
   const settings = {
-    country: "AUTO", itadApiKey: "example", itadShops: [], itadDrmFilter: "all",
+    country: "AUTO", itadApiKey: noKey ? "" : "example", itadShops: [], itadDrmFilter: "all",
     autoFetchHltb, hltbDisplay: "main", cardsPerRow: 3, defaultSort: "priority",
     cardView: {
       layout: "grid",
@@ -144,6 +145,7 @@ export async function mount(t, {
   const feedCalls = [];
   const pending = [];
   const checked = [];
+  const openedStores = [];
   let lastModal;
   const modules = {
     "./SteamOptions": { SteamOptions: "div" },
@@ -167,6 +169,8 @@ export async function mount(t, {
     "./steamFamily": { getAppStoreObject: () => library, collectAppStoreOverviews: store => store },
     "./steamClient": {
       clearSteamClientCaches: () => {},
+      openSteamStorePage: id => openedStores.push(id),
+      openWebUrl: url => openedStores.push(url),
       withoutPurchasedGames: games => games,
       detectCurrentSteamId: () => library.length ? "account" : "",
       detectCountryCode: async () => "US",
@@ -189,6 +193,7 @@ export async function mount(t, {
       call: async (method, ...args) => {
         if (method === "get_hot_deals") {
           feedCalls.push(args);
+          if (noKey && !["trending", "steam_popular"].includes(args[2])) return { status: "no_itad_key", items: [] };
           if (failAppend && args[3] > 0) return { status: "error", message: "Backend unavailable", items: [] };
         }
         if (method === "ignore_app") return { ok: !failIgnore };
@@ -211,7 +216,7 @@ export async function mount(t, {
   modules["./PriceInsights"] = load("PriceInsights.tsx", { ...modules, "./priceHistory": priceHistory });
   modules["./GameReviews"] = load("GameReviews.tsx", modules);
   modules["./detailArt"] = load("detailArt.ts", modules);
-  modules["./detailNavigation"] = { horizontalTarget, isInDetailTabs, verticalTarget, revealControl, scrollLongControl };
+  modules["./detailNavigation"] = detailNavigation;
   modules["./GameDetailsPage"] = load("GameDetailsPage.tsx", modules);
   const { GameDetailsPage } = modules["./GameDetailsPage"];
   modules["./BrowserToolbar"] = load("BrowserToolbar.tsx", modules);
@@ -262,7 +267,7 @@ export async function mount(t, {
     return ids.length;
   }
   return {
-    feedCalls, get page() { return page; }, get modal() { return lastModal; }, pending, checked, finish, games, render, props, GameDetailsPage, unmount,
+    feedCalls, get page() { return page; }, get modal() { return lastModal; }, pending, checked, openedStores, finish, games, render, props, GameDetailsPage, unmount,
     items: () => discover ? cache.hotDealsItems : cache.games,
   };
 }

@@ -117,6 +117,20 @@ export function wasViewed(change: Change, seen: number): boolean {
 
 const WINDOW_MS = 30 * 86400000;
 
+export function countUnseenDeals(log: Journal, games: WishlistGame[], filter: NewDealsFilterMode | undefined, nowSec: number) {
+  if (!games.length) return 0;
+  const byId = new Map(games.map(game => [game.appId, game]));
+  const mode = normalizeNewDealsFilter(filter);
+  const ids = new Set<number>();
+  for (const event of log.events) {
+    if (event.at <= log.seen || event.at < nowSec * 1000 - WINDOW_MS) continue;
+    if (matchesDealThreshold(event, mode) && isDealStillActive(event, byId.get(event.appId), nowSec)) {
+      ids.add(event.appId);
+    }
+  }
+  return ids.size;
+}
+
 export interface ListedDeal {
   game: WishlistGame;
   change: Change;

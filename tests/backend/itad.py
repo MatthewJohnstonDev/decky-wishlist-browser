@@ -22,7 +22,9 @@ class ItadTest(PluginTestCase):
     def test_itad_key_verification_keeps_key_out_of_url_and_errors(self):
         key = "private-test-value"
         with mock.patch.object(self.plugin, "_http_post_json", return_value={"prices": []}) as post:
-            self.assertTrue(asyncio.run(self.plugin.test_itad_key(key))["ok"])
+            result = asyncio.run(self.plugin.test_itad_key(key))
+            self.assertTrue(result["ok"])
+            self.assertIn("All-time lows", result["message"])
             self.assertEqual(post.call_args.args[0], "https://api.isthereanydeal.com/games/overview/v2?country=US")
             self.assertEqual(post.call_args.kwargs["headers"], {"ITAD-API-Key": key})
             post.side_effect = ValueError("Invalid header " + key)

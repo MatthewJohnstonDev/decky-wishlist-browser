@@ -430,13 +430,13 @@ export function getActiveFilterTags(
   }
   if (filters.endingSoon) tags.push({ key: "endingSoon", label: "Ends within 24h" });
   if (filters.historicalLowOnly) {
-    tags.push({ key: "historicalLowOnly", label: "★ Historical Low" });
+    tags.push({ key: "historicalLowOnly", label: "★ All-time low" });
   }
   if (filters.deckVerifiedOnly) {
     tags.push({ key: "deckVerifiedOnly", label: "Deck Verified" });
   }
   if (filters.deckPlayableOnly) tags.push({ key: "deckPlayableOnly", label: "Deck Playable" });
-  if (filters.nearLowOnly) tags.push({ key: "nearLowOnly", label: "Near Low" });
+  if (filters.nearLowOnly) tags.push({ key: "nearLowOnly", label: "Near low" });
   if (filters.releaseScope && filters.releaseScope !== "released")
     tags.push({ key: "releaseScope", label: filters.releaseScope === "upcoming" ? "Upcoming only" : "Include upcoming" });
   if (filters.includeTags?.length) tags.push({ key: "includeTags", label: filters.includeTags.join(filters.matchAll ? " + " : " / ") });

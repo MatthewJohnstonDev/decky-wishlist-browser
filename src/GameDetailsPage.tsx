@@ -18,50 +18,16 @@ import { HeaderPrice, PriceInsights, usePriceHistory } from "./PriceInsights";
 import { fetchHltb, fetchMetacritic, type Metacritic } from "./metadata";
 import type { GameDealsResponse, HltbData, WishlistGame } from "./types";
 import { fetchAppFamilyCopyCount, openSteamStorePage, openWebUrl } from "./steamClient";
-import { countdown, detailOffers, formatCalendarDate, formatPrice,
+import { countdown, detailOffers, formatCalendarDate, formatPrice, formatPriceGap,
   formatReviewCount, getMetacriticColor, getReviewColor, type StoreOffer } from "./utils";
-import { horizontalTarget, isInDetailTabs, revealControl, scrollLongControl, verticalTarget } from "./detailNavigation";
+import { horizontalTarget, isInDetailTabs, nextGame, pagingFocus, previousGame, primaryStore,
+  revealControl, scrollLongControl, verticalTarget } from "./detailNavigation";
 import { DETAIL_CSS } from "./detailStyles";
+import { readTrailerPreference, saveTrailerPreference, type TrailerPreference } from "./trailerPreferences";
 import { SteamOptions } from "./SteamOptions";
 
 const tabs = ["All Deals", "Price History", "Steam Reviews", "Metacritic"] as const;
 const sorts = ["Cheapest first", "Biggest discount", "Ending soon"] as const;
-const CAPSULE_RATIO = 231 / 87;
-
-function useGameStrip(index: number, total: number) {
-  const track = useRef<HTMLDivElement>(null);
-  const [size, setSize] = useState({ width: 420, tile: 100, gap: 8 });
-  useLayoutEffect(() => {
-    const row = track.current;
-    if (!row) return;
-    const measure = () => {
-      const { clientWidth: width, clientHeight: height } = row;
-      if (!width || !height) return;
-      const gap = Math.min(parseFloat(window.getComputedStyle(row).fontSize) * .5, width / 20);
-      const count = Math.min(total, 3);
-      const tile = Math.min(height * CAPSULE_RATIO, (width - (count - 1) * gap) / count);
-      setSize({ width, tile, gap });
-    };
-    measure();
-    const observer = new window.ResizeObserver(measure);
-    observer.observe(row);
-    return () => observer.disconnect();
-  }, [total]);
-
-  // Keep the capsule size fixed. Only the strip offset changes at either end.
-  const { width, tile, gap } = size;
-  const pitch = tile + gap;
-  const span = total * pitch - gap;
-  const offset = span <= width ? (span - width) / 2 :
-    Math.min(span - width, Math.max(0, index * pitch - (width - tile) / 2));
-  const start = Math.max(0, Math.ceil(offset / pitch - 1e-6));
-  const end = Math.min(total, Math.floor((offset + width + gap) / pitch + 1e-6));
-  // Keep tiles separated even when Steam themes disable transforms.
-  const slot = (pos: number) => ({ left: pos * pitch - offset, width: tile, height: tile / CAPSULE_RATIO });
-  // Only let a partial neighbour take focus when some artwork is visible.
-  const buffer = (pos: number) => pos * pitch + tile <= offset + 1 || pos * pitch >= offset + width - 1;
-  return { track, slot, start, end, buffer, first: Math.max(0, start - 2) };
-}
 
 function ShopIcon({ shop }: { shop: string }) {
   const Icon = /humble/i.test(shop) ? SiHumblebundle : /^gog/i.test(shop) ? SiGogdotcom :
@@ -79,15 +45,11 @@ async function copyVoucher(code: string) {
   }
 }
 
-function useDetailPreference(key: string) {
-  const [enabled, setEnabled] = useState(() => {
-    try { return window.localStorage.getItem(key) !== "false"; }
-    catch { return true; }
-  });
+function useDetailPreference(key: TrailerPreference) {
+  const [enabled, setEnabled] = useState(() => readTrailerPreference(key));
   const toggle = useCallback(() => {
     setEnabled(!enabled);
-    try { window.localStorage.setItem(key, String(!enabled)); }
-    catch { toaster.toast({ title: "Details settings", body: "Preference only saved for this session." }); }
+    saveTrailerPreference(key, !enabled);
   }, [enabled, key]);
   return [enabled, toggle] as const;
 }
@@ -127,11 +89,12 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   const [sort, setSort] = useState(0);
   const [cinema, setCinema] = useState(false);
   const toggleCinema = useCallback(() => setCinema(v => !v), []);
-  const [autoplay, toggleAutoplay] = useDetailPreference("dwb-muted-autoplay");
+  const [autoplay, toggleAutoplay] = useDetailPreference("autoplay");
   const { scenes } = useDetailArt(game);
-  const [sound, toggleSound] = useDetailPreference("dwb-trailer-sound");
+  const [sound, toggleSound] = useDetailPreference("sound");
   const backLabel = "Back to " + returnSection + (returnTab ? " · " + returnTab : "");
-  const strip = useGameStrip(index, sequence.length);
+  const multiple = sequence.length > 1;
+  const [pageFocus, setPageFocus] = useState(primaryStore);
   const media = useRef<MediaControls>(null);
   const [playAction, setPlayAction] = useState<string>();
   const panel = useRef<HTMLDivElement>(null);
@@ -196,14 +159,11 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     return items;
   }, [rows, sort, tab]);
   const money = (price: number) => formatPrice(price, metrics.currency);
-  const steamPrice = metrics.steamCents != null ? money(metrics.steamCents)
-    : game.isComingSoon ? "Price TBA" : loading ? "…" : "";
-  const retailer = rows.find(offer => !offer.steam);
-  const steamDiscounted = snapshot.discountPct > 0;
-  const steamCheapest = metrics.steamCents != null && (!retailer || metrics.steamCents <= retailer.price);
-  const steamWins = metrics.steamCents != null &&
-    ((!!retailer && metrics.steamCents < retailer.price) || (steamDiscounted && steamCheapest));
-  const retailerWins = !!retailer && metrics.steamCents != null && retailer.price < metrics.steamCents;
+  // Keep the price and destination together. Unlinked offers remain in All Deals.
+  const store = rows.find(offer => offer.steam || offer.url);
+  const storeName = !store || store.steam ? "Steam Store" : store.shop;
+  const storeDetail = store?.voucher ? "Code · " + store.voucher
+    : store && !store.steam && store.platform !== "DRM unspecified" ? store.platform : null;
   const overviewFacts = useMemo(() => (
     <>
       <div className="dwb-detail-badges">
@@ -241,6 +201,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   };
   const actions = () => {
     const list: ActionMenuItem[] = [];
+    if (store && !store.steam) list.push(["Open Steam Store", () => visit(), "open"]);
     const leave = (run: () => void) => () => { onLeave(); run(); };
     if (onAdd) list.push(["Add to Wishlist", leave(() => onAdd(game)), "wishlist"]);
     if (onCollections) list.push(["Manage collections…", leave(() => onCollections(game)), "wishlist"]);
@@ -274,8 +235,8 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     lastRequest.current = tabRequest;
     const root = panel.current;
     if (!root) return;
-    const target = root.querySelector<HTMLElement>(pricing
-      ? ".dwb-detail-tabs .is-selected" : ".dwb-hero[aria-current=true]");
+    const target = root.querySelector<HTMLElement>(pricing ? ".dwb-detail-tabs .is-selected" : pageFocus)
+      ?? root.querySelector<HTMLElement>(primaryStore);
     if (!pricing) {
       root.scrollTop = 0;
       const content = root.querySelector<HTMLElement>(".dwb-details-content");
@@ -287,19 +248,23 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
       revealControl(root, target, pricing);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [index, tabRequest]);
+  }, [index, tabRequest, pageFocus]);
 
   const selectTab = useCallback((i: number) => {
     setTabIndex(i);
     setTabRequest(n => n + 1);
   }, []);
   const openReviewTab = useCallback((source: "steam" | "metacritic") => {
-    selectTab(source === "metacritic" ? 4 : 3);
+    selectTab(tabs.indexOf(source === "metacritic" ? "Metacritic" : "Steam Reviews"));
   }, [selectTab]);
-  const move = (step: number) => {
-    const next = sequence[index + step];
-    if (!next || !step) return;
-    setIndex(index + step);
+  const move = (step: -1 | 1, focus = step === 1 ? nextGame : previousGame) => {
+    const next = index + step;
+    if (!sequence[next]) return;
+    // A focused on-screen trigger must remain usable at the ends of the list.
+    if (focus === nextGame && next === sequence.length - 1) focus = previousGame;
+    if (focus === previousGame && next === 0) focus = nextGame;
+    setPageFocus(focus);
+    setIndex(next);
     setCinema(false);
   };
 
@@ -351,8 +316,9 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
           event.stopPropagation();
           event.preventDefault();
           if (is_repeat) return;
-          if (button === TRIGGER_LEFT || button === TRIGGER_RIGHT) move(button === TRIGGER_LEFT ? -1 : 1);
-          else if (!cinema && panel.current && isInDetailTabs(panel.current, event.target)) {
+          if (button === TRIGGER_LEFT || button === TRIGGER_RIGHT) {
+            move(button === TRIGGER_LEFT ? -1 : 1, pagingFocus(panel.current, event.target));
+          } else if (!cinema && panel.current && isInDetailTabs(panel.current, event.target)) {
             const step = button === BUMPER_LEFT ? -1 : 1;
             selectTab((tabIndex + step + tabs.length) % tabs.length);
           } else media.current?.step(button === BUMPER_LEFT ? -1 : 1);
@@ -361,48 +327,29 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
           <div className="dwb-header-frame">
             <Focusable flow-children="row" className="dwb-detail-info">
               <div className="dwb-detail-nav">
-                <div className="dwb-strip">
-                  <DialogButton aria-label="Previous game" disabled={!index} onClick={() => move(-1)}><span className="dwb-bumper">LT</span></DialogButton>
-                  <div ref={strip.track} className="dwb-strip-track">
-                    {sequence.slice(strip.first, strip.end + 2).map((item, offset) => {
-                      const pos = strip.first + offset;
-                      const buffer = strip.buffer(pos);
-                      // Cached and third-party games may not have StoreBrowse artwork yet.
-                      const capsule = item.capsuleImage ||
-                        "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/" + item.appId + "/capsule_231x87.jpg";
-                      const art = <img title={item.name} data-dcc-ignore="true" src={capsule} alt={buffer ? "" : item.name}
-                        onError={({ currentTarget }) => {
-                          if (item.headerImage && currentTarget.getAttribute("src") === capsule && capsule !== item.headerImage) {
-                            currentTarget.src = item.headerImage;
-                          }
-                        }} />;
-                      return <div className="dwb-strip-tile" key={item.appId} style={strip.slot(pos)}>
-                        {buffer ? art : <DialogButton className="dwb-hero" aria-label={item.name}
-                          data-edge={pos < strip.start ? "left" : pos >= strip.end ? "right" : undefined}
-                          aria-current={pos === index} preferredFocus={pos === index}
-                          onClick={() => move(pos - index)}>{art}</DialogButton>}
-                      </div>;
-                    })}
-                    <div className="dwb-strip-selection" aria-hidden="true" style={strip.slot(index)} />
-                  </div>
-                  <DialogButton aria-label="Next game" disabled={index === sequence.length - 1} onClick={() => move(1)}><span className="dwb-bumper">RT</span></DialogButton>
-                  <span style={{ minWidth: (2 * String(sequence.length).length + 3) + "ch" }}>{index + 1} / {sequence.length}</span>
-                </div>
+                {multiple && <DialogButton aria-label="Previous game" onOKActionDescription="Previous game"
+                  disabled={index === 0} preferredFocus={pageFocus === previousGame} onClick={() => move(-1)}>
+                  <span className="dwb-bumper">LT</span>
+                </DialogButton>}
+                <div className="dwb-detail-name" role="heading" aria-level={1} title={game.name}>{game.name}</div>
+                {multiple && <>
+                  <DialogButton aria-label="Next game" onOKActionDescription="Next game"
+                    disabled={index === sequence.length - 1} preferredFocus={pageFocus === nextGame} onClick={() => move(1)}>
+                    <span className="dwb-bumper">RT</span>
+                  </DialogButton>
+                  <span className="dwb-game-position">{index + 1} / {sequence.length}</span>
+                </>}
               </div>
-              <HeaderPrice key={game.appId} {...prices} history={history} />
+              <HeaderPrice key={game.appId} {...prices} best={store} history={history} onOpenSteam={() => visit()} />
               <div className="dwb-detail-actions">
-                {retailer && (retailer.url ?
-                  <DialogButton className={retailerWins ? "dwb-best-store" : undefined}
-                    aria-label={"Open " + retailer.shop + " · " + money(retailer.price) + (retailerWins ? " · Cheapest" : "")}
-                    onOKActionDescription={"Open " + retailer.shop} onClick={() => visit(retailer)}>
-                    <ShopIcon shop={retailer.shop} />
-                    <span title={retailer.shop}><small>{retailer.shop}</small><strong>{money(retailer.price)}</strong></span>
-                  </DialogButton> :
-                  <span className={retailerWins ? "dwb-unlinked-offer dwb-best-store" : "dwb-unlinked-offer"} title={retailer.shop}><small>{retailer.shop}</small><strong>{money(retailer.price)}</strong></span>)}
-                <DialogButton className={steamWins ? "dwb-best-store" : undefined}
-                  aria-label={steamPrice ? "Steam Store · " + steamPrice + (steamWins ? " · Cheapest" : "") : "Steam Store"}
-                  onOKActionDescription="Open Steam Store" onClick={() => visit()}>
-                  <FaSteam /><span><small>Steam Store</small>{steamPrice && <strong>{steamPrice}</strong>}</span>
+                <DialogButton preferredFocus={pageFocus !== previousGame && pageFocus !== nextGame}
+                  aria-label={"Open " + storeName + (store ? " · " + money(store.price) : "") + (storeDetail ? " · " + storeDetail : "")}
+                  onOKActionDescription={"Open " + storeName} onClick={() => visit(store)}
+                  onSecondaryActionDescription={store?.voucher ? "Copy voucher" : undefined}
+                  onSecondaryButton={store?.voucher ? () => void copyVoucher(store.voucher!) : undefined}>
+                  <ShopIcon shop={store?.shop ?? "Steam"} />
+                  <span title={storeName}><strong>{storeName}</strong>{storeDetail && <small>{storeDetail}</small>}</span>
+                  <span aria-hidden="true">↗</span>
                 </DialogButton>
               </div>
             </Focusable>
@@ -471,7 +418,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
                       <span>{offer.cut ? "−" + offer.cut + "%" : "—"}</span>
                       <span><b>{money(offer.price)}</b>
                         {metrics.steamCents != null && offer.price < metrics.steamCents &&
-                          <small>Save {money(metrics.steamCents - offer.price)}</small>}
+                          <small>Save {formatPriceGap(metrics.steamCents - offer.price, metrics.currency)}</small>}
                       </span>
                       <span className="dwb-ends">{countdown(offer.expiry, now).replace("Ends in ", "") || "—"}</span>
                     </Focusable>

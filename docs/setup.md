@@ -2,7 +2,7 @@
 
 [Back to Wishlist Browser](../README.md)
 
-Open **Settings** in Quick Access, or press **Y** in the browser and switch to **Services & data** with **LB / RB**. Service changes take effect immediately.
+Open **Settings** in Quick Access, or press **Y** in the browser and switch to **Services & data** with **LB / RB**. Service toggles save immediately. For a typed API key or SteamID override, use **Save & test** or **Save** beside the field. Switching tabs keeps drafts. The footer names any unsaved fields. **Apply** saves Display and Browsing & deals and returns you to Services if a field still needs saving. Press **B** inside Storefronts or Ignored apps to return to Services.
 
 ## IsThereAnyDeal prices
 
@@ -13,13 +13,17 @@ Open **Settings** in Quick Access, or press **Y** in the browser and switch to *
    - **`.txt` File Import**: Save the key into `/home/deck/Downloads/itad-key.txt` and select **.txt file**.
    - **Paste / Type**: Enter the key in **API key** and select **Save & test**.
 
-Select **Storefronts** in the IsThereAnyDeal card to limit the shops included in comparisons. Press **Y** in the browser and open **Functionality** to change your DRM preference.
+Select **Storefronts** in the IsThereAnyDeal card to limit the shops included in comparisons. Press **Y** in the browser and open **Browsing & deals** to change your DRM preference.
 
 ## Service status
 
-**Services & data → Service Status** shows whether the latest lookup worked for Steam, IsThereAnyDeal, HowLongToBeat, Metacritic and ProtonDB. If one failed, it shows the reason and when the service last worked. **Steam client** names any internal Steam parts the plugin can no longer find, usually after a Steam update.
+**Services & data → Service Status** shows the wishlist SteamID, Steam and HowLongToBeat cache counts, and whether the latest lookup worked for Steam, IsThereAnyDeal, HowLongToBeat, Metacritic and ProtonDB. If one failed, it shows the reason and when the service last worked. **Steam client** names any internal Steam parts the plugin can no longer find, usually after a Steam update.
 
 The list starts again when Decky restarts. A service stays on **Not contacted yet** while its data comes from the cache. Open a game's details to trigger new lookups, then select **Refresh**. The first failure of each outage is also written to the plugin's Decky log.
+
+## Restoring ignored games
+
+Open **Services & data → Data & Maintenance → Ignored apps**. Restoring a game also asks Steam to remove its ignored status. **Restore all** asks for confirmation before updating either list. To restore locally hidden For You games separately, use **Discover → For You → Recommendations → Restore hidden recommendations**.
 
 ## Backup and restore
 

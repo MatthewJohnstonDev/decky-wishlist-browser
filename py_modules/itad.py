@@ -794,7 +794,7 @@ def test_itad_key_sync(
         if isinstance(data, dict) and "prices" in data:
             return {
                 "ok": True,
-                "message": "ITAD API key verified! Historical lows & multi-store deals are active.",
+                "message": "ITAD API key verified! All-time lows and multi-store deals are active.",
             }
         return {"ok": False, "message": "Unexpected response from IsThereAnyDeal API."}
     except urllib.error.HTTPError as exc:

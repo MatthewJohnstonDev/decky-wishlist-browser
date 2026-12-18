@@ -39,8 +39,8 @@ export const DETAIL_CSS = `
   scrollbar-width:thin; scrollbar-gutter:stable;
 }
 .dwb-detail-info {
-  /* Keep the same slots while the selected game's offers and artwork load. */
-  --prices:13em; --stores:18em;
+  /* Keep the title and trigger positions stable while prices load. */
+  --prices:23em; --stores:14em;
   display:grid !important; grid-template-columns:minmax(0,1fr) var(--prices) var(--stores);
   flex:none; align-items:center;
   gap:.7em; min-width:0; padding:.45em .65em; border-radius:.55em;
@@ -58,58 +58,14 @@ export const DETAIL_CSS = `
 .dwb-detail-nav,.dwb-detail-tabs,.dwb-detail-actions,.dwb-deal-sort {
   display:flex !important; flex-direction:row; align-items:center; gap:.65em; min-width:0;
 }
-.dwb-detail-nav {
-  container:game-title / inline-size; position:relative; height:2.7em; color:#bfd2e2;
-}
-.dwb-strip {
-  display:flex; align-items:center; gap:.45em; width:100%; height:100%;
-  min-width:0; font-size:.93em;
-}
-
-.dwb-strip > span { flex:none; text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; font-size:.9em; }
-.dwb-details .dwb-strip > button { flex:none; white-space:nowrap; padding:.35em .5em !important; }
-@container game-title (max-width:38em) {
-  .dwb-strip > span { display:none; }
-}
-@container game-title (max-width:24em) {
-  .dwb-details .dwb-strip > button svg { display:none; }
-  .dwb-details .dwb-strip > button { padding-inline:.25em !important; font-size:.85em !important; }
-}
-@container game-title (max-width:14em) {
-  .dwb-details .dwb-strip > button { display:none !important; }
-  .dwb-strip-track { margin-inline:.4em; }
-}
-.dwb-strip-track {
-  position:relative; flex:1; min-width:0; height:100%; max-height:4em;
-  overflow:clip; overflow-clip-margin:.4em; clip-path:inset(-.4em -2px);
-}
-.dwb-strip-tile,.dwb-strip-selection {
-  position:absolute; inset-block:0; margin-block:auto; max-height:100%;
-}
-.dwb-strip :is(.dwb-strip-tile,.dwb-strip-selection) {
-  transition:left .22s cubic-bezier(.2,.75,.25,1);
-}
-.dwb-strip-selection {
-  pointer-events:none; border-radius:.3em;
-  box-shadow:0 0 0 2px rgb(var(--dwb-accent)),0 0 .8em rgba(var(--dwb-accent),.32);
-}
-.dwb-details .dwb-detail-nav button.dwb-hero {
-  display:block; width:100% !important; height:100%; border:0 !important; padding:0 !important; min-height:0 !important;
-  line-height:0 !important; border-radius:.3em; overflow:hidden; opacity:.58;
-  transition:opacity .18s;
-}
-.dwb-strip-tile img { display:block; width:100%; height:100%; object-fit:contain; background:#101c29; }
-.dwb-strip-tile > img { opacity:.58; border-radius:.3em; pointer-events:none; }
-.dwb-details .dwb-detail-nav button.dwb-hero:is(:hover,.gpfocus,[aria-current=true]) { opacity:1; }
-@media(max-width:720px) {
-  .dwb-strip { gap:.3em; }
-  .dwb-strip > span { display:none; }
-}
-.dwb-detail-nav svg { vertical-align:middle; font-size:.85em; }
+.dwb-detail-nav { color:#bfd2e2; }
+.dwb-detail-nav button { flex:none; }
 .dwb-detail-name {
-  min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
-  font-size:1.22em; font-weight:800; color:white; line-height:1.14;
+  flex:1; min-width:0; overflow:hidden; overflow-wrap:anywhere; text-align:center;
+  display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2;
+  font-size:1.18em; font-weight:800; color:white; line-height:1.14;
 }
+.dwb-game-position { flex:none; font-size:.85em; white-space:nowrap; font-variant-numeric:tabular-nums; }
 .dwb-detail-badges { display:flex; align-items:center; flex-wrap:wrap; gap:.4em; font-size:.88em; }
 .dwb-detail-badges > span {
   display:flex; align-items:center; gap:.36em; background:#0b1726aa; border-radius:.35em;
@@ -189,7 +145,7 @@ export const DETAIL_CSS = `
 .dwb-media-thumb svg { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); color:white; filter:drop-shadow(0 1px 3px black); }
 .dwb-details .dwb-media-strip button.dwb-media-thumb:is([aria-current=true],:hover,.gpfocus) { opacity:1; }
 .dwb-details .dwb-media-strip button.dwb-media-thumb[aria-current=true] { box-shadow:0 0 0 2px rgb(var(--dwb-accent)); }
-.dwb-details :is(.dwb-strip,.dwb-media-controls) button:has(.dwb-bumper) {
+.dwb-details :is(.dwb-detail-nav,.dwb-media-controls) button:has(.dwb-bumper) {
   background:transparent !important; padding:.15em !important; min-height:0 !important;
 }
 .dwb-details button .dwb-bumper { display:block; font-size:.88em; }
@@ -257,7 +213,6 @@ export const DETAIL_CSS = `
 .dwb-features svg,.dwb-hltb svg { color:rgb(var(--dwb-accent)); vertical-align:-.08em; font-size:.86em; }
 @media (prefers-reduced-motion:reduce) {
   .dwb-backdrop img:last-child, .dwb-spotlight-slide { animation:none; }
-  .dwb-strip :is(.dwb-strip-tile,.dwb-strip-selection),.dwb-details .dwb-detail-nav button.dwb-hero { transition:none; }
 }
 .dwb-details .dwb-game-info button { flex:none; align-self:center; font-size:.92em !important; }
 .dwb-overview .dwb-hltb {
@@ -282,23 +237,35 @@ export const DETAIL_CSS = `
 .dwb-details .dwb-deck-links button[aria-expanded=true] { outline:2px solid currentColor; }
 .dwb-checks { padding:.7em; line-height:1.6; font-size:.9em; background:#172b3c; }
 .dwb-header-price {
-  display:grid; grid-template-columns:minmax(0,1fr) 5em; gap:.4em; align-items:center;
-  font-variant-numeric:tabular-nums; white-space:nowrap; min-width:0; border-left:1px solid #ffffff24; padding-left:.65em;
+  display:flex; align-items:center; justify-content:space-evenly; gap:.65em; min-width:0;
+  padding-left:.65em; border-left:1px solid #ffffff24; font-variant-numeric:tabular-nums;
+  line-height:1.15; white-space:nowrap; color:#bdd2e3;
 }
-.dwb-header-low,.dwb-header-discount {
-  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:.1em;
-  min-width:0; line-height:1.15;
+.dwb-header-offer,.dwb-header-base {
+  display:flex; flex-direction:column; align-items:center; min-width:0; gap:.16em;
 }
-.dwb-header-low { color:#bdd2e3; background:#ffffff0a; border-radius:.38em; padding:.24em; }
-.dwb-header-low[data-low=record] { color:#ffda70; background:#ffda7017; }
-.dwb-header-low[data-low=near] { color:#83e6bf; background:#53d7aa17; }
-.dwb-header-low > span,.dwb-header-discount s { font-size:.8em; }
-.dwb-header-low > span { font-weight:600; }
-.dwb-header-discount s { color:#afc6db; }
-.dwb-header-low > *,.dwb-header-discount s { max-width:100%; overflow:hidden; text-overflow:ellipsis; }
+.dwb-header-amount { display:flex; align-items:center; gap:.45em; max-width:100%; }
+.dwb-header-amount strong { color:white; font-size:1.42em; letter-spacing:-.025em; }
+.dwb-header-amount strong[data-discounted=true] { color:#bcef79; }
 .dwb-header-saving {
   padding:.1em .36em; border-radius:.2em; background:#4c6b22; color:#beee11;
   font-size:.95em; font-weight:800;
+}
+.dwb-header-low,.dwb-header-base span { font-size:.84em; }
+.dwb-header-low[data-low=record] { color:#ffda70; font-weight:600; }
+.dwb-header-low[data-low=near] { color:#83e6bf; }
+.dwb-header-base s { font-weight:600; }
+.dwb-details button.dwb-steam-shortcut {
+  padding:.2em .42em !important; margin:0 !important; line-height:1.15 !important;
+  background:transparent !important; color:inherit !important; border:0 !important; border-radius:.35em;
+  box-shadow:none !important; outline:none !important; text-shadow:none !important; transform:none !important;
+}
+.dwb-steam-shortcut .dwb-header-base > span::after { content:" ↗"; }
+.dwb-details button.dwb-steam-shortcut:is(.gpfocus,:focus-visible,:hover) {
+  background:#d5eeff !important; color:#0b2638 !important;
+}
+.dwb-header-low,.dwb-header-amount strong,.dwb-header-base s {
+  max-width:100%; overflow:hidden; text-overflow:ellipsis;
 }
 .dwb-history .dwb-comparison { margin-top:1em; }
 @media(max-width:720px) {
@@ -331,48 +298,39 @@ export const DETAIL_CSS = `
   margin:0.71em 0; align-items:center; font-size:0.93em; border-radius:0.43em; }
 .dwb-hltb > div:not(:first-child) { text-align:center; border-left:1px solid #ffffff21; }
 .dwb-hltb strong { display:block; font-size:1.29em; color:white; margin-top:2px; }
-.dwb-details .dwb-detail-actions {
-  display:grid !important; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.45em; font-size:.94em;
-}
 .dwb-details .dwb-detail-actions button {
-  display:flex; align-items:center; justify-content:center; gap:.5em; width:100% !important; height:2.9em;
-  margin:0 !important; padding:.2em .45em !important; box-sizing:border-box; transform:none !important;
+  display:flex; align-items:center; justify-content:center; gap:.6em; width:100% !important; height:2.9em;
+  margin:0 !important; padding:.2em .75em !important; box-sizing:border-box; transform:none !important;
+  background:linear-gradient(110deg,#98dcff,#60bbf7) !important; color:#0b2638 !important;
+  border-radius:.35em; text-shadow:none !important;
 }
-.dwb-details .dwb-detail-actions .dwb-best-store {
-  background:linear-gradient(110deg,#365d29,#254128) !important; color:#dcffac !important;
-  box-shadow:inset 0 0 0 1px #a4de68; border-radius:.3em;
+.dwb-details .dwb-detail-actions button:is(.gpfocus,:hover,:focus-visible) {
+  background:white !important; box-shadow:0 0 0 2px #66c0f4;
 }
-.dwb-detail-actions .dwb-best-store strong::before { content:"✓ "; }
-.dwb-details .dwb-detail-actions .dwb-best-store:is(.gpfocus,:hover) {
-  background:#dcffac !important; color:#122610 !important;
-}
-.dwb-detail-actions button:only-child { grid-column:1/-1; }
 .dwb-detail-actions button svg { flex:none; }
-.dwb-detail-actions button > span,.dwb-unlinked-offer {
-  display:flex; flex-direction:column; min-width:0; text-align:left; line-height:1.14; gap:.08em;
+.dwb-detail-actions button > span:first-of-type {
+  display:flex; flex-direction:column; min-width:0; text-align:left; line-height:1.15; gap:.08em;
 }
-.dwb-unlinked-offer { text-align:center; }
 .dwb-detail-actions :is(small,strong) { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.dwb-detail-actions small { font-size:.8em; }
-.dwb-detail-actions strong { font-size:1.08em; font-variant-numeric:tabular-nums; }
-@media(max-width:980px) {
-  .dwb-detail-info { --prices:11.5em; --stores:14em; gap:.45em; padding:.35em .45em; }
-  .dwb-detail-info .dwb-header-price { font-size:.92em; padding-left:.45em; }
+.dwb-detail-actions small { font-size:.82em; }
+.dwb-detail-actions button > span:last-child { font-size:1.15em; margin-left:auto; }
+@media(max-width:1100px) {
+  .dwb-detail-info { --prices:20.5em; --stores:12em; gap:.45em; padding:.35em .45em; }
+  .dwb-detail-nav { gap:.4em; }
+  .dwb-detail-info .dwb-header-price { padding-left:.45em; }
   .dwb-details .dwb-detail-actions button { padding-inline:.3em !important; }
-  .dwb-detail-actions button svg { display:none; }
 }
-@media(max-width:800px) {
-  .dwb-detail-info { --prices:10.8em; --stores:12em; }
-  .dwb-detail-info .dwb-header-price { padding-left:0; border:none; grid-template-columns:minmax(0,1fr) 4.25em; }
+@media(max-width:940px) {
+  .dwb-detail-info { grid-template-columns:minmax(0,1.65fr) minmax(0,1fr); }
+  .dwb-detail-nav { grid-column:1/-1; }
+  .dwb-detail-info .dwb-header-price { padding-left:0; border:none; }
 }
 @media(max-width:600px) {
-  .dwb-detail-info { grid-template-columns:minmax(0,1fr) minmax(0,1.2fr); }
-  .dwb-detail-nav { grid-column:1/-1; }
+  .dwb-detail-actions button svg { display:none; }
 }
-@media(max-width:440px) {
-  .dwb-synopsis .dwb-detail-name { font-size:1em; }
+@media(max-width:480px) {
+  .dwb-detail-info { grid-template-columns:minmax(0,1fr); }
   .dwb-synopsis .dwb-hltb { padding-block:.3em; }
-  .dwb-detail-info .dwb-header-price { font-size:.84em; }
 }
 .dwb-deal-sort { justify-content:space-between; color:#acc5d9; font-size:0.93em; }
 .dwb-deal-sort button { flex:none; }
@@ -439,9 +397,6 @@ export const DETAIL_CSS = `
   .dwb-detail-page .dwb-details,.dwb-detail-pane,.dwb-detail-layout { gap:.45em; }
   .dwb-detail-tabs > div { padding:.43em 0; }
 }
-@media(max-width:1100px) {
-  .dwb-detail-name { font-size:1.24em; }
-}
 @media(min-width:721px) {
   .dwb-detail-page:not(.dwb-cinema) .dwb-details { padding:.3em 0; gap:.45em; }
   .dwb-detail-pane { gap:.4em; }
@@ -487,7 +442,6 @@ export const DETAIL_CSS = `
   .dwb-detail-info { gap:.45em; }
   .dwb-detail-name { font-size:1.1em; }
   .dwb-detail-nav,.dwb-detail-actions { font-size:.9em; }
-  .dwb-detail-nav svg { display:none; }
 }
 @media(max-height:635px), (max-width:1100px) and (max-height:650px) {
   .dwb-details { overflow-y:auto; scroll-padding:1em 0; }

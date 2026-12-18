@@ -1,8 +1,8 @@
 import { updateSession } from "./browserSession";
 import React from "react";
 import { Dropdown, Focusable, NavEntryPositionPreferences } from "@decky/ui";
-import { FaCalendarAlt, FaDice, FaFolder, FaFilter, FaFire, FaHeart, FaSearch, FaTimes } from "react-icons/fa";
-import { DISCOVER_FEEDS, DISCOVER_ORDERS, type HotDealsSummary } from "./HotDealsTab";
+import { FaCalendarAlt, FaDice, FaFolder, FaFilter, FaFire, FaHeart, FaLock, FaSearch, FaTimes } from "react-icons/fa";
+import { DISCOVER_FEEDS, DISCOVER_ORDERS } from "./HotDealsTab";
 import type { BrowserTab, CalendarSubTab, DiscoverOrder, HotDealsSortMode, SortMode, WishlistSubTab } from "./types";
 import { uiStateCache } from "./uiStateCache";
 import type { ActiveFilterKey } from "./utils";
@@ -14,7 +14,7 @@ export const SORT_OPTIONS: { data: SortMode; label: string }[] = [
   { data: "price_asc", label: "Sort: Price (Low → High)" },
   { data: "best_buys", label: "Sort: Best Buys" },
   { data: "ending_soon", label: "Sort: Ending Soon" },
-  { data: "deal_score", label: "Sort: Best vs Low" },
+  { data: "deal_score", label: "Sort: Best vs All-time Low" },
   { data: "reviews", label: "Sort: Highest Rated" },
   { data: "metacritic", label: "Sort: Metacritic" },
   { data: "hltb_asc", label: "Sort: Shortest (HLTB)" },
@@ -35,12 +35,9 @@ interface Props {
   chooseCollection: (id?: string) => void;
   calendarSubTab: CalendarSubTab;
   setCalendarSubTab: (tab: CalendarSubTab) => void;
-  releasedCount: number;
+  itadConfigured: boolean;
   recentCount: number;
   unreleasedCount: number;
-  filteredCount: number;
-  scopedCount: number;
-  hotDealsSummary: HotDealsSummary;
   currentSearchQuery: string;
   currentModalFilterCount: number;
   currentHasAnyFilters: boolean;
@@ -61,14 +58,15 @@ interface Props {
 }
 
 export function BrowserToolbar({
-  unseen, readOnly, wishlistSubTab, chooseNewDeals, activeTab, setActiveTab, collections, activeCollection, chooseCollection, calendarSubTab, setCalendarSubTab, releasedCount, recentCount, unreleasedCount,
-  filteredCount, scopedCount, hotDealsSummary, currentSearchQuery, currentModalFilterCount,
+  unseen, readOnly, wishlistSubTab, chooseNewDeals, activeTab, setActiveTab, collections, activeCollection, chooseCollection, calendarSubTab, setCalendarSubTab, itadConfigured, recentCount, unreleasedCount,
+  currentSearchQuery, currentModalFilterCount,
   currentHasAnyFilters, currentActiveTags, handleOpenSearch, handleOpenFilters, openCollections,
   pickRandom, handleRemoveFilterTag, reset, clearSearch, sortMode, setSortMode, order, setOrder, hotDealsSort, setHotDealsSort,
 }: Props) {
   const isNewDeals = activeTab === "wishlist" && !readOnly && wishlistSubTab === "new_deals";
   const subtabs = activeTab === "hot_deals"
-    ? DISCOVER_FEEDS.map(({ data, label }) => ({ id: data, label, active: hotDealsSort === data, select: () => setHotDealsSort(data) }))
+    ? DISCOVER_FEEDS.map(({ data, label }) => ({ id: data, label: !itadConfigured && data !== "popular" && data !== "trending"
+        ? <><FaLock size={10} aria-label="Requires IsThereAnyDeal" />{label}</> : label, active: hotDealsSort === data, select: () => setHotDealsSort(data) }))
     : activeTab === "calendar"
       ? (["upcoming", "recent"] as const).map(id => ({
           id, label: id === "upcoming" ? "Upcoming (" + unreleasedCount + ")" : "Recent · Last 30 Days (" + recentCount + ")",
@@ -93,14 +91,7 @@ export function BrowserToolbar({
         className="dwb-tab-bar"
         flow-children="row"
         navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-        style={{
-          marginBottom:
-            activeTab === "calendar"
-              ? "10px"
-              : currentHasAnyFilters
-                ? "10px"
-                : "14px",
-        }}
+        style={{ marginBottom: 8 }}
       >
         <div className="dwb-tab-group">
           <span className="dwb-bumper" aria-label="Previous tab">LB</span>
@@ -110,7 +101,7 @@ export function BrowserToolbar({
             onActivate={() => setActiveTab("wishlist")}
             onClick={() => setActiveTab("wishlist")}
           >
-            <FaHeart size={11} /> Wishlist ({releasedCount})
+            <FaHeart size={11} /> Wishlist
           </Focusable>
 
           <Focusable
@@ -170,15 +161,10 @@ export function BrowserToolbar({
               )}
             </Focusable>
 
-            <Focusable className="dwb-chip" focusClassName="dwb-focused"
+            <Focusable className="dwb-chip dwb-secondary" focusClassName="dwb-focused"
               onActivate={() => openCollections()} onClick={() => openCollections()}>
               <FaFolder size={12} /> {activeTab === "wishlist" ? "Collections" : "Presets"} <span className="dwb-bumper dwb-bumper-hint" aria-label="X button">X</span>
             </Focusable>
-            <Focusable className="dwb-chip" focusClassName="dwb-focused"
-              onActivate={pickRandom} onClick={pickRandom} onOKActionDescription="Pick a random game">
-              <FaDice size={14} /> Random
-            </Focusable>
-
             <div className="dwb-sort-dropdown">
               {activeTab === "hot_deals" ? (
                 <Dropdown
@@ -207,6 +193,11 @@ export function BrowserToolbar({
                 />
               )}
             </div>
+            <Focusable className="dwb-chip dwb-secondary" focusClassName="dwb-focused"
+              aria-label="Pick a random game" title="Pick a random game"
+              onActivate={pickRandom} onClick={pickRandom} onOKActionDescription="Pick a random game">
+              <FaDice size={16} />
+            </Focusable>
           </div>
         )}
       </Focusable>
@@ -242,7 +233,7 @@ export function BrowserToolbar({
             border: "1px solid rgba(102, 192, 244, 0.2)",
             borderRadius: "8px",
             padding: "6px 10px",
-            marginBottom: "14px",
+            marginBottom: "8px",
           }}
         >
           <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
@@ -283,21 +274,6 @@ export function BrowserToolbar({
               Clear All
             </Focusable>
           </div>
-
-          {activeTab === "hot_deals" ? (
-            !hotDealsSummary.loading &&
-            !hotDealsSummary.needsItadKey && (
-              <span style={{ fontSize: "11.5px", color: "#9eb4c8", whiteSpace: "nowrap" }}>
-                Showing {hotDealsSummary.visibleCount} of {hotDealsSummary.loadedCount}
-              </span>
-            )
-          ) : (
-            releasedCount > 0 && (
-              <span style={{ fontSize: "11.5px", color: "#9eb4c8", whiteSpace: "nowrap" }}>
-                Showing {filteredCount} of {scopedCount}
-              </span>
-            )
-          )}
         </Focusable>
       )}
     </>

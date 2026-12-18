@@ -39,6 +39,8 @@ export const PAGE_CSS = `
     cursor: pointer;
     user-select: none;
   }
+  .dwb-chip.dwb-secondary { background: transparent; color: #b3c7d7; }
+  .dwb-chip.dwb-secondary:is(.dwb-focused,.gpfocus,:hover) { color: white; background: #ffffff18; }
   .dwb-chip.dwb-chip-active {
     background: rgba(102, 192, 244, 0.22);
     color: #ffffff;
@@ -107,6 +109,8 @@ export const PAGE_CSS = `
     border-block: 4px solid transparent;
     border-radius: 12px;
   }
+  .dwb-summary:has(.dwb-scan-status) { display: block; }
+  .dwb-scan-status { display: block; color: #8dd4ff; }
   .dwb-tab-bar {
     display: flex;
     justify-content: space-between;
@@ -183,7 +187,7 @@ export const PAGE_CSS = `
     gap: 5px;
   }
   .dwb-feed-bar {
-    margin-bottom: 12px;
+    margin-bottom: 8px;
     justify-content: center;
     gap: 5px;
   }

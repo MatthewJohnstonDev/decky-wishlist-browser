@@ -294,7 +294,7 @@ export const WishlistPage: React.FC = () => {
     cardNavRefs, pendingRemoveFocusAppIdRef, handleLoadMore, registerCardElement, registerCardNav,
   } = useWishlistPagination(visibleGames, filteredGames, scrollContainerRef, PAGE_SIZE);
 
-  const summary = useMemo(() => summarizeWishlist(gamesWithFamily, nowEpochSec), [gamesWithFamily, nowEpochSec]);
+  const summary = useMemo(() => summarizeWishlist(filteredGames, nowEpochSec), [filteredGames, nowEpochSec]);
   const visibleGamesRef = useRef(visibleGames);
   visibleGamesRef.current = visibleGames;
 
@@ -350,6 +350,11 @@ export const WishlistPage: React.FC = () => {
     () => scanMc ? scopedGames.filter((g) => g.metacriticLoaded).length : 0,
     [scanMc, scopedGames]
   );
+
+  const scanStatus = [
+    scanHltb && hltbRunning && "Checking playtimes",
+    scanMc && mcRunning && `Scanning MC ${mcLoadedReleasedCount}/${scopedGames.length}`,
+  ].filter(Boolean).join(" · ");
 
   const openView = () => openSettings("display");
 
@@ -461,7 +466,7 @@ export const WishlistPage: React.FC = () => {
         country={country}
         itadConfigured={itadConfigured}
         showHeroic={heroic.enabled}
-        showFamilyOption={summary.inFamilyCount > 0 || (filters.familyFilter ?? "all") !== "all"}
+        showFamilyOption={allScoped.some(game => !!game.familyCopies) || (filters.familyFilter ?? "all") !== "all"}
         gamesForCount={allScoped}
         nowEpochSec={nowEpochSec}
         onApply={(nextFilters) => setFilters(nextFilters)}
@@ -611,7 +616,7 @@ export const WishlistPage: React.FC = () => {
     if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = 0;
   }, []);
 
-  const openCollections = useCallback((game?: WishlistGame) => {
+  const openCollections = useCallback((game?: WishlistGame, recommendations = false) => {
     if (!revision.current || account !== detectCurrentSteamId()) {
       toaster.toast({ title: "Collections unavailable", body: "Sign in to Steam and reopen the browser." });
       return;
@@ -622,7 +627,7 @@ export const WishlistPage: React.FC = () => {
       : { mode: "wishlist", filters, sort: sortMode };
     showModal(
       <CollectionsModal
-        initial={organizer} game={game} current={current}
+        initial={organizer} game={game} current={current} recommendations={recommendations}
         country={country} itad={discover ? !chart : itadConfigured} games={collectionGamesRef.current}
         sortLabels={discover ? [...DISCOVER_FEEDS, ...DISCOVER_ORDERS] : SORT_OPTIONS}
         onSave={saveOrganizer} onApply={applySelection} />
@@ -901,7 +906,7 @@ export const WishlistPage: React.FC = () => {
           minHeight: "40px",
           alignItems: "center",
           gap: "12px",
-          marginBottom: "14px",
+          marginBottom: "8px",
         }}
       >
         <div style={{ display: "flex", flex: 1, minWidth: 0, alignItems: "center", gap: "12px" }}>
@@ -921,19 +926,17 @@ export const WishlistPage: React.FC = () => {
           </DialogButton>
 
           <span style={{ fontSize: "24px", fontWeight: 800, letterSpacing: "0.2px" }}>
-            Wishlist
+            {isNewDeals ? "New Deals" : returnSection}
           </span>
 
           {activeTab === "hot_deals" ? (
             !hotDealsSummary.loading &&
             !hotDealsSummary.needsItadKey && (
               <span className="dwb-summary">
-                {hotDealsSummary.visibleCount !== hotDealsSummary.loadedCount
-                  ? `${hotDealsSummary.visibleCount} of ${hotDealsSummary.loadedCount} games`
-                  : `${hotDealsSummary.loadedCount} games`}
-                {hotDealsSummary.excludedCount > 0
-                  ? ` · ${hotDealsSummary.excludedCount} hidden`
-                  : ""}
+                {hotDealsSummary.visibleCount === hotDealsSummary.loadedCount
+                  ? `${hotDealsSummary.visibleCount} games`
+                  : `${hotDealsSummary.visibleCount} matches from ${hotDealsSummary.loadedCount} eligible games`}
+                {chart && (hotDealsSort === "trending" ? " · Biggest weekly rank gains" : " · Most players online now")}
                 {` · ${chart ? "Steam " : ""}${country}`}
                 {hotDealsSummary.checkingPlaytimes ? " · Checking playtimes" : ""}
                 {hotDealsSummary.checkingRatings
@@ -941,17 +944,22 @@ export const WishlistPage: React.FC = () => {
                   : ""}
               </span>
             )
+          ) : activeTab === "calendar" ? (
+            <span className="dwb-summary">{calendarSubTab === "recent"
+              ? `${recentGames.length} released in the last 30 days` : `${unreleasedCount} upcoming releases`} · {country}</span>
+          ) : isNewDeals ? (
+            <span className="dwb-summary">Wishlist price drops · Last 30 days · {country}</span>
           ) : (
             games.length > 0 && (
               <span className="dwb-summary">
-                {summary.total} games · {summary.onSaleCount} on sale
+                {summary.total !== scopedGames.length && `${summary.total} of `}
+                {scopedGames.length} {filters.releaseScope === "all" ? "games" : filters.releaseScope === "upcoming" ? "upcoming" : "released"}
+                {!group && !hasActiveFilters && unreleasedCount > 0 && ` · ${unreleasedCount} upcoming`}
+                {" · "}{summary.onSaleCount} on sale
                 {itadConfigured ? ` · ${summary.historicalLowCount} at all-time low` : ""}
                 {summary.inFamilyCount > 0 ? ` · ${summary.inFamilyCount} in family` : ""}
                 {` · ${country}`}
-                {scanHltb && hltbRunning ? " · Checking playtimes" : ""}
-                {scanMc && mcRunning
-                  ? ` · Scanning MC ${mcLoadedReleasedCount}/${scopedGames.length}`
-                  : ""}
+                {scanStatus && <span className="dwb-scan-status">{scanStatus}</span>}
               </span>
             )
           )}
@@ -972,17 +980,20 @@ export const WishlistPage: React.FC = () => {
                 loadWishlist(true);
               }
             }}
-            disabled={refreshing || loading}
+            disabled={refreshing || loading || (activeTab === "hot_deals" && hotDealsSummary.loading)}
+            aria-label="Refresh" onOKActionDescription="Refresh"
             style={{
-              width: "auto",
-              minWidth: "120px",
-              padding: "8px 14px",
+              width: "40px",
+              minWidth: "40px",
+              justifyContent: "center",
+              padding: "8px",
               display: "inline-flex",
               alignItems: "center",
               gap: "8px",
             }}
           >
-            <FaSync size={12} /> {refreshing ? "Refreshing..." : "Refresh"}
+            {refreshing || (activeTab === "hot_deals" && hotDealsSummary.loading)
+              ? <Spinner style={{ width: 14, height: 14 }} /> : <FaSync size={14} title="Refresh" />}
           </DialogButton>
         </Focusable>
       </Focusable>
@@ -990,8 +1001,7 @@ export const WishlistPage: React.FC = () => {
       <BrowserToolbar unseen={journal.unseen} readOnly={readOnly} wishlistSubTab={wishlistSubTab} chooseNewDeals={chooseNewDeals}
         collections={organizer.groups} activeCollection={group?.id} chooseCollection={chooseCollection}
         activeTab={activeTab} setActiveTab={handleSelectTab} calendarSubTab={calendarSubTab} setCalendarSubTab={handleSelectCalendarSubTab}
-        releasedCount={filters.releaseScope === "all" ? games.length : filters.releaseScope === "upcoming" ? unreleasedCount : releasedGames.length} recentCount={recentGames.length} unreleasedCount={unreleasedCount}
-        filteredCount={filteredGames.length} scopedCount={scopedGames.length} hotDealsSummary={hotDealsSummary}
+        itadConfigured={!!settings.itadApiKey} recentCount={recentGames.length} unreleasedCount={unreleasedCount}
         currentSearchQuery={currentSearchQuery} currentModalFilterCount={currentModalFilterCount}
         currentHasAnyFilters={currentHasAnyFilters} currentActiveTags={currentActiveTags}
         handleOpenSearch={handleOpenSearch} handleOpenFilters={handleOpenFilters} openCollections={openCollections}
@@ -1024,7 +1034,8 @@ export const WishlistPage: React.FC = () => {
           revealRef={newDealsRevealRef}
         />
         : activeTab === "hot_deals" ? (
-        <HotDealsTab key={hotDealsSort} order={order}
+        <HotDealsTab key={hotDealsSort} order={order} onSetup={() => openSettings("services")}
+          onRecommendations={() => openCollections(undefined, true)}
           readOnly={readOnly}
           detailsOpen={!!detailsPage}
           restoreCardFocus={enteringBrowser.current || restoreFeed.current}
@@ -1113,7 +1124,7 @@ export const WishlistPage: React.FC = () => {
           }}
         >
           Tip: Add a free IsThereAnyDeal API key (from isthereanydeal.com/dev/app/) in Settings →
-          Services &amp; data to unlock <strong>Historical Lows</strong> and multi-store deal
+          Services &amp; data to unlock <strong>all-time lows</strong> and multi-store deal
           comparisons.
         </div>
       )}

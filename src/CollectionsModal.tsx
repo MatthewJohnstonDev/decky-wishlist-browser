@@ -13,6 +13,7 @@ interface Props {
   country: string;
   itad: boolean;
   game?: WishlistGame;
+  recommendations?: boolean;
   games: WishlistGame[];
   sortLabels: { data: string; label: string }[];
   onSave: (data: Organizer) => Promise<void>;
@@ -25,11 +26,12 @@ const button = { flexShrink: 0, minWidth: 0, padding: "8px 12px", fontSize: 15, 
 const section = { color: "#b8c9d6", fontSize: 14, marginTop: 8 };
 const caption = { display: "block", fontSize: 12, lineHeight: 1.4, opacity: 0.85, whiteSpace: "normal" } as const;
 
-export function CollectionsModal({ initial, current, country, itad, game, games, sortLabels,
+export function CollectionsModal({ initial, current, country, itad, game, games, sortLabels, recommendations = false,
   onSave, onApply, closeModal }: Props) {
   const [data, setData] = useState(initial);
   const [edit, setEdit] = useState<{ kind: "group" | "preset"; item?: Named }>();
   const [name, setName] = useState("");
+  const [managing, setManaging] = useState(recommendations);
   const [review, setReview] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState("");
@@ -101,16 +103,16 @@ export function CollectionsModal({ initial, current, country, itad, game, games,
   );
   const kind = edit?.kind === "group" ? "collection" : "preset";
   return (
-    <ModalRoot closeModal={closeModal} onCancel={edit || review ? cancel : closeModal}>
+    <ModalRoot closeModal={closeModal} onCancel={edit || review ? cancel : managing && !recommendations ? () => setManaging(false) : closeModal}>
       <DialogHeader>{review ? "For You feedback" : edit ? (edit.item ? "Edit " : "New ") + kind :
-        game ? "Manage collections" : wishlist ? "Collections & presets" : "Discover presets"}</DialogHeader>
+        managing ? "Recommendations" : game ? "Manage collections" : wishlist ? "Collections & presets" : "Discover presets"}</DialogHeader>
       <DialogBody>
         <Focusable flow-children="column" style={{ display: "flex", flexDirection: "column", gap: 8,
           maxHeight: "62vh", overflowY: "auto", padding: 6 }}>
           {error && <div role="alert">{error}</div>}
           {saving ? <div>Saving…</div> : review ? (
             <>
-              <DialogButton style={button} onClick={cancel}>Back to presets</DialogButton>
+              <DialogButton style={button} onClick={cancel}>Back to recommendations</DialogButton>
               {confirm ? <>
                 <div>Remove all feedback for this account?</div>
                 <DialogButton onClick={() => setConfirm(false)}>Keep feedback</DialogButton>
@@ -142,21 +144,29 @@ export function CollectionsModal({ initial, current, country, itad, game, games,
               {edit.item && <DialogButton onClick={() => setConfirm(true)}>Delete…</DialogButton>}
               <DialogButton onClick={cancel}>Cancel</DialogButton>
             </>
-          ) : (
+          ) : managing ? (
             <>
-              {game && <div>{game.name}</div>}
-              {!wishlist && <DialogButton style={button}
+              <div style={section}>For You uses your wishlist, feedback and optionally your Steam playtime.</div>
+              <DialogButton style={button}
                 onClick={() => save({ ...data, usePlaytime: data.usePlaytime === false })}>
-                For You · Library playtime {data.usePlaytime === false ? "off" : "on"}
-              </DialogButton>}
-              {!wishlist && !!data.feedback?.length &&
+                Library playtime · {data.usePlaytime === false ? "off" : "on"}
+              </DialogButton>
+              {!!data.feedback?.length &&
                 <DialogButton style={button} onClick={() => setReview(true)}>
                   Review For You feedback ({data.feedback.length})
                 </DialogButton>}
-              {!wishlist && !!data.hiddenRecommendations?.length &&
+              {!!data.hiddenRecommendations?.length &&
                 <DialogButton style={button} onClick={() => save({ ...data, hiddenRecommendations: [] })}>
                   Restore hidden recommendations ({data.hiddenRecommendations.length})
                 </DialogButton>}
+              <DialogButton onClick={recommendations ? closeModal : () => setManaging(false)}>
+                {recommendations ? "Done" : "Back to presets"}
+              </DialogButton>
+            </>
+          ) : (
+            <>
+              {game && <div>{game.name}</div>}
+              {!wishlist && <DialogButton style={button} onClick={() => setManaging(true)}>Recommendations…</DialogButton>}
               <Focusable flow-children="row" style={row}>
                 {wishlist && <DialogButton style={{ ...button, flex: 1 }} onClick={() => start("group")}><FaPlus /> New collection</DialogButton>}
                 {!game && <DialogButton style={{ ...button, flex: 1 }} onClick={() => start("preset")}><FaPlus /> Save current preset</DialogButton>}

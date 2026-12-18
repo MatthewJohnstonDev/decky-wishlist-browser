@@ -4,7 +4,7 @@ import { DetailCache, useDetailData } from "./detailCache";
 import { call } from "@decky/api";
 import { DialogButton, Focusable } from "@decky/ui";
 import { historyBoundary, historyStats, rangeStart, rateDeal, DAY, type Change, type Scope } from "./priceHistory";
-import { compareHistoricalLow, computeDealMetrics, countdown, formatPrice, rangePosition, type StoreOffer } from "./utils";
+import { compareHistoricalLow, computeDealMetrics, countdown, formatPrice, formatPriceGap, rangePosition, type StoreOffer } from "./utils";
 import type { WishlistGame } from "./types";
 
 type Response = { changes?: Change[]; error?: string };
@@ -145,26 +145,49 @@ export function usePriceHistory({ game, id, country, tab = "Price History",
 
 type PriceProps = Props & { history: ReturnType<typeof usePriceHistory> };
 
-export function HeaderPrice({ game, listing = game, best, history }: PriceProps) {
-  const { money, low, pending } = history;
-  const regular = listing.originalPriceCents ?? (listing.discountPct === 0 ? listing.priceCents : null);
-  const { isHistoricalLow, isNearHistoricalLow } = compareHistoricalLow(best?.price, low);
-  const status = isHistoricalLow ? "★ All-time low" : isNearHistoricalLow ? "Near low" : "Low";
-  const lowLabel = isHistoricalLow && best ? money(best.price) : low != null ? money(low) : pending ? "…" : "—";
-  // Retailers can quote different list prices. Compare against the Steam price shown here.
-  const saving = best && regular != null && regular > best.price && regular > 0
+export function HeaderPrice({ game, listing = game, best, history, loading, onOpenSteam }:
+  PriceProps & { onOpenSteam: () => void }) {
+  const { money, low, currency } = history;
+  if (!best) {
+    return <div className="dwb-header-price">
+      {game.isComingSoon ? "Price TBA" : loading ? "Checking prices…" : "No price available"}
+    </div>;
+  }
+
+  // Use the same Steam base for every store, even if a retailer quotes a different list price.
+  const steamBase = listing.originalPriceCents ?? (listing.discountPct === 0 ? listing.priceCents : null)
+    ?? game.originalPriceCents;
+  const regular = steamBase ?? (best.steam === false ? best.regular : null);
+  const discounted = regular != null && regular > best.price;
+  const saving = discounted
     ? Math.min(best.price === 0 ? 100 : 99, Math.round(100 * (regular - best.price) / regular))
     : 0;
+  const { isHistoricalLow, isNearHistoricalLow } = compareHistoricalLow(best.price, low);
+  const gap = low != null && !game.isFree ? best.price - low : null;
+  const { steamCents } = history.deal;
+  const steamAction = steamBase != null && !best.steam && steamCents != null && best.price < steamCents
+    ? "Open Steam Store · " + money(steamCents) : null;
+  const base = discounted && <span className="dwb-header-base" title={steamAction ?? undefined}>
+    <span>{steamBase != null ? "Steam base" : "Store base"}</span>
+    <s>{formatPrice(regular, currency, listing.originalPriceCents === regular ? listing.formattedOriginalPrice : null)}</s>
+  </span>;
   return (
     <div className="dwb-header-price">
-      <span className="dwb-header-low" data-low={isHistoricalLow ? "record" : isNearHistoricalLow ? "near" : "normal"}
-        title={"All-time low " + lowLabel}>
-        <span>{status}</span><b>{lowLabel}</b>
-      </span>
-      {best && regular != null && regular > best.price && <span className="dwb-header-discount">
-        <s title="Regular Steam price">{formatPrice(regular, listing.currency || listing.country, listing.formattedOriginalPrice)}</s>
-        {saving > 0 && <span className="dwb-header-saving" title="Off the regular Steam price">-{saving}%</span>}
-      </span>}
+      <div className="dwb-header-offer">
+        <div className="dwb-header-amount">
+          <strong data-discounted={discounted}>{money(best.price)}</strong>
+          {saving > 0 && <span className="dwb-header-saving" title="Off the displayed base price">-{saving}%</span>}
+        </div>
+        {gap != null && <span className="dwb-header-low"
+          data-low={isHistoricalLow ? "record" : isNearHistoricalLow ? "near" : "normal"}>
+          {isHistoricalLow ? "★ All-time low" :
+            formatPriceGap(gap, currency) + " above all-time low"}
+        </span>}
+      </div>
+      {base && steamAction
+        ? <DialogButton className="dwb-steam-shortcut" aria-label={steamAction}
+            onOKActionDescription={steamAction} onClick={onOpenSteam}>{base}</DialogButton>
+        : base}
     </div>
   );
 }
@@ -182,7 +205,7 @@ export function PriceInsights({ game, id, country, tab = "Price History", best, 
   const rating = pending ? null : rateDeal(price, low, all.average);
   const difference = price != null && low != null ? price - low : null;
   const position = price == null ? null : rangePosition(low, price, best?.regular ?? null);
-  const unavailable = configured === false ? "Add an IsThereAnyDeal key in Decky settings for price history."
+  const unavailable = configured === false ? "For price history, add an IsThereAnyDeal key in Settings → Services & data."
     : !id && !loading ? "No IsThereAnyDeal match for this title." : result?.error;
   const comparison = (
     <div className="dwb-comparison">
@@ -203,17 +226,17 @@ export function PriceInsights({ game, id, country, tab = "Price History", best, 
       <section>
         <div className="dwb-kicker">Price comparison</div>
         <dl>
-          <dt>Historical low{last ? " · " + date(last) : ""}</dt><dd>{low == null ? "—" : money(low)}</dd>
+          <dt>All-time low{last ? " · " + date(last) : ""}</dt><dd>{low == null ? "—" : money(low)}</dd>
           <dt>Average sale</dt><dd>{all.average == null ? "—" : money(all.average)}</dd>
           <dt>Steam price</dt><dd>{steamCents == null ? "—" : money(steamCents)}</dd>
           {price != null && steamCents != null && price < steamCents &&
-            <><dt>Save vs Steam</dt><dd style={{ color: green }}>{money(steamCents - price)}</dd></>}
+            <><dt>Save vs Steam</dt><dd style={{ color: green }}>{formatPriceGap(steamCents - price, currency)}</dd></>}
         </dl>
         {position !== null && best?.regular != null && <>
           <div className="dwb-range"><i style={{ left: position + "%" }} /></div>
           <div className="dwb-scale"><span>Low</span><span>Now {money(best.price)}</span><span>Regular {money(best.regular)}</span></div>
         </>}
-        {difference != null && difference !== 0 && <small>{money(Math.abs(difference))} {difference > 0 ? "above" : "below"} the low</small>}
+        {difference != null && difference !== 0 && <small>{formatPriceGap(Math.abs(difference), currency)} {difference > 0 ? "above" : "below"} all-time low</small>}
       </section>
     </div>
   );

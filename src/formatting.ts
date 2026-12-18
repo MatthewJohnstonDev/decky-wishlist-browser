@@ -139,6 +139,12 @@ export function formatPrice(
   return `${sym}${(cents / 100).toFixed(2)}`;
 }
 
+export function formatPriceGap(cents: number, currency: string): string {
+  const code = currency.toUpperCase();
+  return (COUNTRY_TO_CURRENCY[code] ?? code) === "GBP" && cents < 100
+    ? cents + "p" : formatPrice(cents, code);
+}
+
 export function formatHltbHours(hours: number | null | undefined): string {
   if (hours === null || hours === undefined || !Number.isFinite(hours) || hours <= 0) {
     return "";

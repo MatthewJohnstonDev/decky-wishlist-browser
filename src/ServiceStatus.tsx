@@ -2,7 +2,7 @@ import React from "react";
 import { FaHeartbeat, FaSyncAlt } from "react-icons/fa";
 import { ActionRow, Divider, Pill, SettingsCard, StatusLine } from "./settingsControls";
 import { findMissingSteamParts } from "./steamClient";
-import type { ServiceHealth } from "./types";
+import type { DiagnosticsResponse, ServiceHealth } from "./types";
 
 function formatTime(seconds: number): string {
   const date = new Date(seconds * 1000);
@@ -28,7 +28,9 @@ export function describeService(service: ServiceHealth): { label: string; detail
   };
 }
 
-export function ServiceStatus({ services, onRefresh }: {
+export function ServiceStatus({ services, onRefresh, steamId, diagnostics }: {
+  steamId?: string;
+  diagnostics?: DiagnosticsResponse | null;
   services?: ServiceHealth[];
   onRefresh: () => void;
 }) {
@@ -46,6 +48,9 @@ export function ServiceStatus({ services, onRefresh }: {
     <SettingsCard icon={<FaHeartbeat size={10} aria-hidden="true" />} title="Service Status"
       meta={failing ? `${failing} need${failing === 1 ? "s" : ""} attention` : "All OK"}>
       <div className="dwb-settings-status-list">
+        <StatusLine name="Wishlist SteamID" tone="unused" state={steamId || "Not detected"} />
+        {diagnostics && <StatusLine name="Cached games" tone="unused"
+          state={`${diagnostics.storeCachedCount} Steam · ${diagnostics.hltbCachedCount} HowLongToBeat`} />}
         {rows.map(({ id, name, status, label, detail }) => (
           <StatusLine key={id} name={name} tone={status} state={label} detail={detail} />
         ))}

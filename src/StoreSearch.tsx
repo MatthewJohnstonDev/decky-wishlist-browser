@@ -71,7 +71,8 @@ export function StoreSearch({ initial, country, games, open, add, closeModal }: 
     }).catch(() => { if (live) status("Steam unavailable. Select Search to retry."); });
     return () => { live = false; };
   }, [query, country, retry]);
-  const visible = results.filter(g => (dlc || !g.isDlc) && (upcoming || !isUnreleasedGame(g)));
+  const submitted = !!query && term.trim() === query;
+  const visible = submitted ? results.filter(g => (dlc || !g.isDlc) && (upcoming || !isUnreleasedGame(g))) : [];
   return <ModalRoot closeModal={closeModal} onCancel={closeModal}>
     <DialogHeader>Steam Store · {country}</DialogHeader>
     <DialogBody><Focusable flow-children="column" style={{ display: "grid", gap: 8, maxHeight: "68vh", overflowY: "auto" }}>
@@ -83,7 +84,7 @@ export function StoreSearch({ initial, country, games, open, add, closeModal }: 
       </Focusable>
       {!term && !!history.length && <small>Recent searches</small>}
       {(!term ? history : suggestions).map((s, i) => <DialogButton key={i} style={button} onClick={() => search(s)}>{s}</DialogButton>)}
-      {message || (results.length > 0 && !visible.length && "Matches hidden by filters")}
+      {submitted && (message || (results.length > 0 && !visible.length && "Matches hidden by filters"))}
       {visible.map(g => {
         const deal = computeDealMetrics(g);
         const state = owned.has(g.appId) ? "Owned" : wanted.has(g.appId) ? "Wishlisted" : "";

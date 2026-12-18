@@ -1,28 +1,49 @@
 import { requestWishlist } from "./wishlistRequest";
-import React, { useEffect, useState } from "react";
+import { countUnseenDeals, dealPriceScope, emptyJournal, observe, type Journal } from "./changes";
+import { readDocument } from "./userData";
+import { isUnreleasedGame, summarizeWishlist } from "./utils";
+import React, { useEffect, useMemo, useState } from "react";
 import { call, toaster } from "@decky/api";
 import { ButtonItem, Field, Navigation, PanelSection, PanelSectionRow } from "@decky/ui";
 import { getSession, updateSession, useSessionField } from "./browserSession";
 import { openSettings } from "./ViewModal";
 import { detectCountryCode, detectCurrentSteamId, fetchSteamFamilyLibrary, readClientWishlistAppIds } from "./steamClient";
-import { WISHLIST_ROUTE, type DiagnosticsResponse, type WishlistSettings } from "./types";
+import { WISHLIST_ROUTE, type WishlistSettings } from "./types";
 import { cacheFamilyLibrary, applyWishlistResponseToCache, getWishlistRequestKey, selectBrowserAccount,
-  uiStateCache, WISHLIST_CACHE_TTL_MS } from "./uiStateCache";
+  uiStateCache, useCachedField, WISHLIST_CACHE_TTL_MS } from "./uiStateCache";
 
 export const QamPanel: React.FC = () => {
   const [settings, setSettings] = useSessionField("settings");
-  const [diag, setDiag] = useState<DiagnosticsResponse | null>(null);
+  const [games] = useCachedField("games");
+  const [country] = useCachedField("country");
+  const [configured] = useCachedField("itadConfigured");
+  const [itadError] = useCachedField("itadError");
+  const [history, setHistory] = useState<{ account: string; log: Journal }>();
+  const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const detectedSteamId = detectCurrentSteamId();
-  const refreshDiagnostics = async () => {
-    try {
-      const res = await call<[], DiagnosticsResponse>("get_diagnostics");
-      setDiag(res);
-    } catch {
-      // Ignore
-    }
-  };
+  const account = settings.steamIdOverride && settings.steamIdOverride !== detectedSteamId ? "" : detectedSteamId;
+  useEffect(() => {
+    if (!account) return;
+    let current = true;
+    void readDocument(account, "changes", emptyJournal).then(({ data }) => {
+      if (current) setHistory({ account, log: data });
+    }).catch(() => { if (current) setHistory(undefined); });
+    return () => { current = false; };
+  }, [account]);
+
+  const summary = useMemo(() => {
+    const now = Date.now();
+    const released = games.filter(game => !isUnreleasedGame(game, now / 1000));
+    const { onSaleCount } = summarizeWishlist(released, now / 1000);
+    // Preview new drops without advancing the saved baseline, seen time or notifications.
+    const preview = account && history?.account === account
+      ? observe(history.log, games, country, dealPriceScope(configured, settings), !itadError, now) : null;
+    const unseen = preview && countUnseenDeals(preview, games, settings.newDealsFilter, now / 1000);
+    return <>{released.length} released · {games.length - released.length} upcoming<br />
+      {onSaleCount} on sale{unseen != null && ` · ${unseen} new ${unseen === 1 ? "deal" : "deals"}`}</>;
+  }, [games, account, history, country, configured, settings, itadError]);
 
   const prefetchWishlistInBackground = async (loadedSettings: WishlistSettings) => {
     try {
@@ -77,16 +98,18 @@ export const QamPanel: React.FC = () => {
   };
 
   useEffect(() => {
+    setReady(false);
     selectBrowserAccount(detectedSteamId);
     const previousSettings = getSession().settings;
     call<[], WishlistSettings>("get_settings")
       .then((loaded) => {
-        if (detectedSteamId !== detectCurrentSteamId() || getSession().settings !== previousSettings) return;
-        setSettings(loaded);
-        void prefetchWishlistInBackground(loaded);
+        if (detectedSteamId !== detectCurrentSteamId()) return;
+        if (getSession().settings === previousSettings) setSettings(loaded);
+        void prefetchWishlistInBackground(getSession().settings).finally(() => {
+          if (detectedSteamId === detectCurrentSteamId()) setReady(true);
+        });
       })
-      .catch(() => {});
-    refreshDiagnostics();
+      .catch(() => setReady(true));
   }, [detectedSteamId]);
 
   const handleOpenWishlist = () => {
@@ -121,7 +144,6 @@ export const QamPanel: React.FC = () => {
             ? `Refreshed ${res.totalCount} wishlist games (${res.country}).`
             : res.message || "Wishlist refresh failed.",
       });
-      await refreshDiagnostics();
     } catch (err) {
       toaster.toast({
         title: "Wishlist Browser",
@@ -132,30 +154,12 @@ export const QamPanel: React.FC = () => {
     }
   };
 
-  const itadShopSummary =
-    settings.itadShops.length === 0
-      ? "All Storefronts"
-      : `${settings.itadShops.length} Storefront${settings.itadShops.length === 1 ? "" : "s"}`;
-
   return (
     <div>
-      {/* Quick Actions */}
-      <PanelSection title="Quick Actions">
+      <PanelSection>
         <PanelSectionRow>
-          <Field
-            label="Status"
-            childrenLayout="below"
-            description={
-              <span style={{ display: "block", lineHeight: 1.35 }}>
-                SteamID: {settings.steamIdOverride || detectedSteamId || "Not detected"} · ITAD:{" "}
-                {settings.itadApiKey ? `Key Set (${itadShopSummary})` : "No Key (Steam-only)"} ·
-                Cached:{" "}
-                {diag
-                  ? `${diag.storeCachedCount} store / ${diag.hltbCachedCount} HLTB`
-                  : "..."}
-              </span>
-            }
-          />
+          <Field label="Wishlist" childrenLayout="below" description={games.length ? summary
+            : !ready ? "Loading wishlist…" : uiStateCache.requestKey ? "Your wishlist is empty." : "Refresh to load your wishlist."} />
         </PanelSectionRow>
 
         <PanelSectionRow>
@@ -166,7 +170,7 @@ export const QamPanel: React.FC = () => {
 
         <PanelSectionRow>
           <ButtonItem layout="below" disabled={busy} onClick={handleRefreshWishlist}>
-            {busy ? "Working..." : "Refresh Wishlist Now"}
+            {busy ? "Working..." : "Refresh Wishlist"}
           </ButtonItem>
         </PanelSectionRow>
 

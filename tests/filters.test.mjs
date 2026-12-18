@@ -287,7 +287,7 @@ test("formatShortPriceLimit, getActiveFilterTags, countActiveModalFilters, and c
     getActiveFilterTags(wishlistActive, { mode: "wishlist", country: "DE" }),
     [
       { key: "onSaleOnly", label: "On Sale" },
-      { key: "historicalLowOnly", label: "★ Historical Low" },
+      { key: "historicalLowOnly", label: "★ All-time low" },
       { key: "deckVerifiedOnly", label: "Deck Verified" },
       { key: "familyFilter", label: "Hide In Family" },
       { key: "maxPrice", label: "≤ €20" },

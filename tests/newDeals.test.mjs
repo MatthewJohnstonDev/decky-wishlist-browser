@@ -306,7 +306,7 @@ test("New Deals leads with deals found since the last visit, then earlier days, 
   const chips = () => allNodes(captured).filter((n) => n.props?.["aria-pressed"] !== undefined);
   assert.equal(chips().length, 0);
   await act(async () => root.render(React.createElement(Capture, { filterMode: "near_low", onFilterChange: (m) => chosen.push(m) })));
-  assert.deepEqual(chips().map(text), ["Any price drop (5)", "Near low (4)R3", "All-time low (2)"]);
+  assert.deepEqual(chips().map(text), ["Any price drop (5)", "Great deals (4)R3", "All-time low (2)"]);
   assert.deepEqual(chips().map((c) => c.props["aria-pressed"]), [false, true, false]);
   chips()[2].props.onActivate();
   assert.deepEqual(chosen, ["all_time_low"]);
@@ -339,7 +339,7 @@ test("New Deals leads with deals found since the last visit, then earlier days, 
   // The next visit starts from the seen time, which already covers them.
   await act(async () => session.updateSession({ newDealsSince: null }));
   assert.deepEqual(sections(), ["Today", "Yesterday", older, "Ended"]);
-  assert.deepEqual(caughtUp(), ["You’re caught up · No new near-low deals since your last visit"]);
+  assert.deepEqual(caughtUp(), ["You’re caught up · No new great deals since your last visit"]);
 
   // A batch can have one timestamp for visible cards, filtered offers and
   // another page. Only cards actually shown should survive as expired.
@@ -353,7 +353,7 @@ test("New Deals leads with deals found since the last visit, then earlier days, 
   };
   await act(async () => rerender());
   assert.equal(cardProps().length, 30);
-  // App 131 is filtered out by Near low.
+  // App 131 is filtered out by Great deals.
   assert.deepEqual(pills(), ["30 of 31"]);
   assert.equal(logState.events[30].viewed, false);
   assert.equal(logState.events[31].viewed, false);

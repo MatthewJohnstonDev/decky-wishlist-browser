@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import React, { act } from "react";
+import { updateSession } from "../src/browserSession.ts";
 import { mount } from "./harness.mjs";
 
 for (const first of ["hltb", "metacritic"]) {
@@ -151,4 +152,18 @@ test("skips hidden Metacritic requests on Wishlist and Discover when field and f
 test("Discover respects disabled autoFetchHltb even when sorted by Shortest to Beat", async (t) => {
   const view = await mount(t, { tab: "discover", autoFetchHltb: false, order: "hltb_asc", showMc: false });
   assert.equal(view.pending.length, 0);
+});
+
+test("Wishlist keeps country and both active scans visible together, then removes completed scans", async t => {
+  const view = await mount(t, { length: "short", count: 6, showMc: true });
+  const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  const summary = () => nodes(view.page).find(n => n.props.className === "dwb-summary");
+  const progress = () => nodes(summary()).find(n => n.props.className === "dwb-scan-status")?.props.children;
+  await act(async () => updateSession({ sortMode: "metacritic" }));
+  assert.ok(React.Children.toArray(summary().props.children).includes(" · US"));
+  assert.equal(progress(), "Checking playtimes · Scanning MC 0/6");
+  await view.finish("hltb");
+  assert.equal(progress(), "Scanning MC 0/6");
+  await view.finish("metacritic");
+  assert.equal(progress(), undefined);
 });

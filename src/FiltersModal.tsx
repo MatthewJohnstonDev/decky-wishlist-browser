@@ -406,9 +406,9 @@ export const FiltersModal: React.FC<FiltersModalProps> = ({
                   </Focusable>
                 )}
 
-                {toggle("endingSoon", "Ending Soon · 24h")}
-                {showHistoricalLowToggle && toggle("historicalLowOnly", "★ Historical Low")}
-                {showHistoricalLowToggle && toggle("nearLowOnly", "Near Low (+15% max)")}
+                {toggle("endingSoon", "Ends within 24h")}
+                {showHistoricalLowToggle && toggle("historicalLowOnly", "★ All-time low")}
+                {showHistoricalLowToggle && toggle("nearLowOnly", "Near low (above low by ≤15%)")}
                 {showDiscoverFamilyToggle && (
                   <Focusable
                     className={`dwb-filter-pill ${

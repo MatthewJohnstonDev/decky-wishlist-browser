@@ -25,7 +25,7 @@ function notification(log: Journal, { games, mode, nowSec }: NotificationCheck) 
   const description = lead.previousLowCents != null && lead.currency
     ? `${formatPrice(lead.priceCents, lead.currency)} · Previous low ${formatPrice(lead.previousLowCents, lead.currency)}`
     : lead.description;
-  const plural = threshold === "all_time_low" ? "all-time lows" : threshold === "near_low" ? "near-low deals" : "new price drops";
+  const plural = threshold === "all_time_low" ? "all-time lows" : threshold === "near_low" ? "great deals" : "new price drops";
   return {
     through: Math.max(...matches.map(e => e.at)),
     body: count === 1 ? `${lead.name}: ${prefix}${description}` : `${count} ${plural} in New Deals`,

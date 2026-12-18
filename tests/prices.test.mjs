@@ -16,6 +16,7 @@ import {
   countMatchingWishlist,
   filterAndSortWishlist,
   formatPrice,
+  formatPriceGap,
   formatPriceFilterLabel,
 } from "../src/utils.ts";
 import { makeGame } from "./gameFixture.mjs";
@@ -30,6 +31,14 @@ test("formatPrice formats currencies and fallback strings", () => {
   assert.equal(formatPrice(1990000, "CL"), "CLP 19900");
   assert.equal(formatPrice(1990000, "IDR"), "IDR 19900");
   assert.equal(formatPrice(1990000, "KRW", "₩19,900"), "₩19,900");
+});
+
+test("GBP price differences below a pound use pence without changing offer prices", () => {
+  assert.equal(formatPriceGap(2, "GB"), "2p");
+  assert.equal(formatPriceGap(99, "GBP"), "99p");
+  assert.equal(formatPriceGap(100, "GBP"), "£1.00");
+  assert.equal(formatPriceGap(50, "USD"), "$0.50");
+  assert.equal(formatPrice(50, "GBP"), "£0.50");
 });
 
 test("formatPriceFilterLabel formats cycling price filter labels by country", () => {

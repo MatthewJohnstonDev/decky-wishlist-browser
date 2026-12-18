@@ -351,6 +351,7 @@ export const CARD_CSS = `
   .dwb-deal-ended:not(.dwb-focused):not(.gpfocus) .dwb-card-cover img { opacity:.4; }
   .dwb-match.dwb-deal-note { color:#ffd893; }
   .dwb-match { display:block; color:#a5d9fa; margin-top:4px; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .dwb-match[title] { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   .dwb-date { display:block; color:#92d5ff; font-size:14px; margin-top:4px; }
   .dwb-offer, .dwb-price, .dwb-meta {
     display:flex; align-items:center; gap:5px 9px; font-size:13px; color:#c2d1df;

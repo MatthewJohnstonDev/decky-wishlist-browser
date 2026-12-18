@@ -1,5 +1,5 @@
 import * as session from "../src/browserSession.ts";
-import { horizontalTarget, verticalTarget, revealControl } from "../src/detailNavigation.ts";
+import { horizontalTarget, verticalTarget, revealControl, pagingFocus, primaryStore, nextGame } from "../src/detailNavigation.ts";
 import { browserDownOrRight } from "../src/browserNavigation.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -370,26 +370,49 @@ test("Bumper tab switches and Calendar triggers keep focused toolbar controls vi
   assert.equal(container.scrollTop, 0);
 });
 
-test("Details moves directly between the gallery and stores, skipping disabled, hidden and unlinked offers", () => {
-  const gallery = navControl(null, 120, 5);
+test("Details moves directly between game controls and stores, skipping disabled, hidden and unlinked offers", () => {
+  const previous = navControl(null, 120, 5);
   const next = navControl(null, 210, 15);
-  const store = navControl(null, 870, 0);
-  const steam = navControl(null, 1000, 0);
-  let buttons = [navControl(null, 0, 0, { disabled: true }), gallery, next,
-    navControl(null, 750, 0, { hidden: true }), store, steam];
+  const shortcut = navControl(null, 870, 0);
+  const primary = navControl(null, 1000, 0);
+  let buttons = [navControl(null, 0, 0, { disabled: true }), previous, next,
+    navControl(null, 750, 0, { hidden: true }), shortcut, primary];
   const header = { querySelectorAll: () => buttons };
   const root = { contains: el => buttons.includes(el) };
   for (const button of buttons) {
     button.closest = selector => selector === ".dwb-detail-info" ? header : button;
   }
-  assert.equal(horizontalTarget(root, gallery, -1), gallery);
-  assert.equal(horizontalTarget(root, gallery, 1), next);
-  assert.equal(horizontalTarget(root, next, 1), store);
-  assert.equal(horizontalTarget(root, store, -1), next);
-  assert.equal(horizontalTarget(root, store, 1), steam);
-  assert.equal(horizontalTarget(root, steam, 1), steam);
+  assert.equal(horizontalTarget(root, previous, -1), previous);
+  assert.equal(horizontalTarget(root, previous, 1), next);
+  assert.equal(horizontalTarget(root, next, 1), shortcut);
+  assert.equal(horizontalTarget(root, shortcut, -1), next);
+  assert.equal(horizontalTarget(root, shortcut, 1), primary);
+  assert.equal(horizontalTarget(root, primary, 1), primary);
+  assert.equal(horizontalTarget(root, primary, -1), shortcut);
+  const content = { scrollTop: 120 };
+  revealControl({ querySelector: () => content }, { closest: selector => selector === ".dwb-detail-info" ? header : null });
+  assert.equal(content.scrollTop, 0);
   next.matches = () => true;
-  buttons = buttons.filter(button => button !== store);
-  assert.equal(horizontalTarget(root, gallery, 1), steam);
-  assert.equal(horizontalTarget(root, steam, -1), gallery);
+  buttons = buttons.filter(button => button !== shortcut);
+  assert.equal(horizontalTarget(root, previous, 1), primary);
+  assert.equal(horizontalTarget(root, primary, -1), previous);
+});
+
+test("Hardware triggers retain the focused control or fall back to the selected tab for game-specific rows", () => {
+  const root = { contains: () => true };
+  const focused = (name, group) => {
+    const control = {
+      matches: selector => selector === name,
+      closest: selector => selector.includes(".DialogButton") ? control :
+        selector === group ? { children: [{}, control] } : null,
+    };
+    return pagingFocus(root, control);
+  };
+  assert.equal(focused(primaryStore), primaryStore);
+  assert.equal(focused(nextGame), nextGame);
+  assert.equal(focused(".dwb-steam-shortcut"), ".dwb-steam-shortcut");
+  assert.equal(focused(".dwb-expand"), ".dwb-expand");
+  assert.equal(focused(".dwb-detail-tab", ".dwb-detail-tabs"), ".dwb-detail-tab:nth-child(2)");
+  assert.equal(focused(".dwb-retail-row", ".dwb-price-panel"), ".dwb-detail-tabs .is-selected");
+  assert.equal(focused(".dwb-media-thumb", ".dwb-media-controls"), ".dwb-media-thumb[aria-current=true]");
 });

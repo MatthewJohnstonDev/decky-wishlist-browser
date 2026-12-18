@@ -500,7 +500,6 @@ export const GameOverview = React.memo(function GameOverview(props: Props) {
           </div>
         </div>}
       <div className={expanded ? "dwb-synopsis is-expanded" : "dwb-synopsis"}>
-        <div className="dwb-detail-name" title={game.name}>{game.name}</div>
         {description && <>
           <div className="dwb-kicker">About this game</div>
           <div ref={space} className="dwb-description">

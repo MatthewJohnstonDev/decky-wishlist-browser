@@ -208,7 +208,9 @@ test("Overview skips offers for games passed over and uses cached deals on retur
   await click("Next game");
   await act(async () => { for (const fn of timers) fn(); });
   assert.deepEqual(requests().map(p => p.args[0]), [1, 3]);
-  await click("Game 1");
+  await click("Previous game");
+  await click("Previous game");
+  assert.equal(nodes(tree).find(n => n.props.className === "dwb-detail-name").props.children, "Game 1");
   assert.equal(nodes(tree).find(n => n.props.listing).props.loading, false);
   assert.equal(requests().length, 2);
 });
@@ -373,7 +375,7 @@ test("Media focus previews full screenshots and respects trailer autoplay and pa
   }
   await view.render(React.createElement(Preview));
   const thumbs = () => player.filter(n => n.props.className === "dwb-media-thumb");
-  assert.equal(overview.find(n => n.props.className === "dwb-detail-name").props.children, "Game 1");
+  assert.ok(!overview.some(n => n.props.className === "dwb-detail-name"), "the pinned title is not duplicated in the synopsis");
   assert.deepEqual(thumbs().map(n => nodes(n).find(c => c.type === "img").props.src), ["poster", "small1", "small2"]);
   await act(async () => thumbs()[1].props.onGamepadFocus());
   assert.ok(player.some(n => n.props.src === "full1"));
