@@ -53,7 +53,6 @@ from py_modules.cache import (  # noqa: E402
 from py_modules.discover import discover
 from py_modules.heroic import read_libraries
 from py_modules.user_data import document
-from py_modules.waitlist import Waitlist
 from py_modules.backups import backup
 from py_modules.game_profile import parse_deck, parse_media, parse_proton, parse_tags  # noqa: E402
 from py_modules.reviews import (  # noqa: E402
@@ -153,6 +152,20 @@ _decompress_http_body = decompress_http_body
 _HttpConnectionPool = HttpConnectionPool
 
 
+def remove_waitlist_credentials(directory: Path) -> int:
+    """Delete OAuth tokens saved by the removed ITAD Waitlist sync (waitlist-<SteamID64>.json)."""
+    removed = 0
+    for path in directory.glob("waitlist-*.json"):
+        account = path.name[len("waitlist-"):-len(".json")]
+        if len(account) == 17 and account.isdigit():
+            try:
+                path.unlink()
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
 class Plugin:
     """Decky Loader backend for Wishlist Browser."""
 
@@ -176,7 +189,6 @@ class Plugin:
 
         settings_dir = Path(getattr(decky, "DECKY_PLUGIN_SETTINGS_DIR", "."))
         runtime_dir = Path(getattr(decky, "DECKY_PLUGIN_RUNTIME_DIR", "."))
-        self._waitlist = Waitlist(settings_dir, self._http_pool)
         self.settings_path = settings_dir / "settings.json"
         self.db_path = runtime_dir / "wishlist_cache.db"
 
@@ -275,11 +287,13 @@ class Plugin:
     async def _main(self) -> None:
         if self._cache._db_conn is None:
             await asyncio.to_thread(self._ensure_initialized)
+        removed = await asyncio.to_thread(remove_waitlist_credentials, self.settings_path.parent)
+        if removed:
+            decky.logger.info("Removed %d stored ITAD Waitlist credential file(s).", removed)
         await asyncio.to_thread(self._preload_l1_cache_sync)
         decky.logger.info("Wishlist Browser backend initialized.")
 
     async def _unload(self) -> None:
-        self._waitlist.stop()
         await self.stop_key_setup_server()
         self._http_pool.close_all()
         try:
@@ -443,46 +457,6 @@ class Plugin:
             raise ValueError("Steam user home directory unavailable")
         return await asyncio.to_thread(backup, self, home, account, action, name, digest)
 
-    async def _update_waitlist(
-        self, account: str, action: str, app_ids: List[int],
-    ) -> Dict[str, Any]:
-        run = self._waitlist.request
-        if action == "auto":
-            status = await asyncio.to_thread(run, account, "status", [])
-            if not status["auto"]:
-                return {"skipped": True}
-        if not app_ids or any(type(app_id) is not int or app_id <= 0 for app_id in app_ids):
-            raise ValueError("Invalid app IDs")
-        mapping = await asyncio.to_thread(self._itad_ids, app_ids)
-        if any(not mapping.get(app_id) for app_id in app_ids):
-            return {"error": "Some Steam games could not be matched. Refresh and review the selection."}
-        unique_ids = list(dict.fromkeys(mapping[app_id] for app_id in app_ids))
-        return await asyncio.to_thread(run, account, action, unique_ids)
-
-    async def waitlist(self, account: str, action: str, values: List[Any]) -> Dict[str, Any]:
-        try:
-            if action in ("add", "remove", "auto"):
-                return await self._update_waitlist(account, action, values)
-            result = await asyncio.to_thread(self._waitlist.request, account, action, values)
-            if action != "list" or "items" not in result:
-                return result
-
-            games = result["items"]
-            steam_ids = await asyncio.to_thread(
-                self._lookup_steam_ids_from_itad_sync, [game["id"] for game in games]
-            )
-            result["matches"] = await asyncio.to_thread(self._itad_ids, values)
-            result["items"] = [
-                {
-                    "id": game["id"], "title": game["title"], "slug": game["slug"],
-                    "apps": steam_ids.get(game["id"], []),
-                }
-                for game in games
-            ]
-            return result
-        except Exception:
-            return {"error": "ITAD request failed. Check your connection or reconnect the Waitlist."}
-
     async def search_store(
         self, query: str, country: str, suggest: bool = False,
     ) -> List[str] | List[Dict[str, Any]]:
@@ -513,45 +487,6 @@ class Plugin:
             }
             for index, app_id in enumerate(ids) if stores.get(app_id, {}).get("isVisible")
         ]
-
-    async def get_bundles(
-        self, country: str, app_id: int = 0, offset: int = 0,
-    ) -> List[Dict[str, Any]]:
-        settings = await self.get_settings()
-        key = settings["itadApiKey"]
-        if not key:
-            return []
-        region = normalize_country(country)
-        selected_id = None
-        if app_id:
-            mapping = await asyncio.to_thread(self._itad_ids, [app_id])
-            selected_id = mapping.get(app_id)
-            if not selected_id:
-                return []
-            endpoint = "games/bundles/v2?id=" + urllib.parse.quote(selected_id)
-        else:
-            endpoint = "bundles/v1?limit=50&offset=" + str(max(0, int(offset)))
-        url = "https://api.isthereanydeal.com/" + endpoint + "&country=" + region + "&expired=false"
-        items = await asyncio.to_thread(self._http_get_json, url, itad_headers(key))
-        if not isinstance(items, list):
-            raise ValueError("No bundle data")
-        games = [game for item in items for tier in item["tiers"] for game in tier["games"]]
-        if games:
-            game_ids = list(dict.fromkeys(game["id"] for game in games))
-            steam_ids = await asyncio.to_thread(self._lookup_steam_ids_from_itad_sync, game_ids)
-            for game in games:
-                game["appIds"] = steam_ids.get(game["id"], [])
-                game["selected"] = bool(selected_id and game["id"] == selected_id)
-            if not app_id:
-                # Resolve public compatibility in batches without sending any library data.
-                apps = list(dict.fromkeys(steam_id for game in games for steam_id in game["appIds"][:1]))
-                stores = await asyncio.to_thread(self._resolve_store_for_ids_sync, apps, region, False,
-                                                 include_tags=False)
-                for game in games:
-                    game["verified"] = any(
-                        stores.get(steam_id, {}).get("deckCategory") == 3 for steam_id in game["appIds"]
-                    )
-        return items
 
     def _itad_ids(self, apps: List[int]) -> Dict[int, Optional[str]]:
         return lookup_itad_ids_sync(apps, cache=self._cache, io_pool=self._itad_pool,

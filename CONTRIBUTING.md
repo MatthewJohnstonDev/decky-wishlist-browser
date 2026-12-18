@@ -34,7 +34,7 @@ npm run deploy
 
 - Run a single frontend suite with `node --test tests/navigation.test.mjs`. The frontend command picks up every `tests/*.test.mjs` file.
 - Use [the React harness](tests/harness.mjs) for component tests. Pass feature-specific dependencies to `load` explicitly. An unresolved import fails with the module name and the file that requested it.
-- Run a backend suite with `python3 -m unittest tests.backend.waitlist`. New suites under [tests/backend](tests/backend) should import the shared fixture from `.support` and register their test class in [test_main.py](tests/test_main.py) so both test commands collect it once.
+- Run a backend suite with `python3 -m unittest tests.backend.itad`. New suites under [tests/backend](tests/backend) should import the shared fixture from `.support` and register their test class in [test_main.py](tests/test_main.py) so both test commands collect it once.
 
 ## Pull Requests
 

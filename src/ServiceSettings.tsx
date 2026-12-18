@@ -1,7 +1,6 @@
 import { getSession, updateSession, publishSettings, useSessionField } from "./browserSession";
 import { BackupPanel } from "./BackupPanel";
 import { ServiceStatus } from "./ServiceStatus";
-import { WaitlistLink } from "./Waitlist";
 import { stores, useHeroic } from "./heroic";
 import React, { useEffect, useRef, useState } from "react";
 import { call, openFilePicker, toaster } from "@decky/api";
@@ -521,16 +520,6 @@ export function ServiceSettings({ onReset }: { onReset: (settings: WishlistSetti
             onClick={handleOpenItadShops}
           >
             ITAD Storefronts ({itadShopSummary})
-          </ButtonItem>
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <ButtonItem
-            layout="below"
-            description="Optional OAuth connection for personal lists. Price comparisons only need the API key."
-            onClick={() => showModal(<WaitlistLink />)}
-          >
-            Connect ITAD Waitlist
           </ButtonItem>
         </PanelSectionRow>
       </PanelSection>

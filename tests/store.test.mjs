@@ -23,38 +23,30 @@ async function renderV2(t, file, component, props, api, client = {}) {
   } };
 }
 
-test("Waitlist reviews only unique unowned additions, with explicit confirmation in each direction", async t => {
-  const writes = [];
-  const api = async (method, account, action, values) => {
-    assert.equal(method, "waitlist");
-    if (action !== "list") { writes.push([action, values]); return { saved: true }; }
-    return { matches: { 1: "a", 5: "e" }, items: [
-      { id: "a", title: "Both", apps: [1] }, { id: "b", title: "Owned", apps: [2] },
-      { id: "c", title: "Only ITAD", apps: [3] }, { id: "d", title: "Ambiguous", apps: [4, 6] },
-    ] };
-  };
-  const ui = await renderV2(t, "Waitlist.tsx", "Waitlist", {
-    games: [{ appId: 1, name: "Both" }, { appId: 5, name: "Export" }]
-  }, api, { addAppToSteamWishlist: async i => { writes.push(["Steam", i]); return { synced: true }; } });
-  await ui.click("Add to Steam · 1");
-  assert.deepEqual(writes, []);
-  await ui.click("Confirm add to steam");
-  assert.deepEqual(writes, [["Steam", 3]]);
-  await ui.click("Add to ITAD · 1");
-  await ui.click("Confirm add to itad");
-  assert.deepEqual(writes[1], ["add", [5]]);
+test("Steam purchase options separate Complete the Set pricing and open the right store page", async t => {
+  const opened = [];
+  const game = { appId: 5, steamOptions: [
+    { bundle: true, set: false, id: 50, name: "Set", price: "£99" },
+    { bundle: false, set: false, id: 60, name: "Deluxe", price: "£20" },
+  ] };
+  const ui = await renderV2(t, "SteamOptions.tsx", "SteamOptions", { game, country: "GB" },
+    async () => assert.fail("listed options need no lookup"), { openWebUrl: url => opened.push(url) });
+  assert.match(ui.content(), /Steam purchase options/);
+  assert.match(ui.content(), /Set · Complete the set · Check your price on Steam/);
+  assert.doesNotMatch(ui.content(), /£99/);
+  await ui.click("Deluxe · £20");
+  await ui.click("Set · Complete");
+  assert.deepEqual(opened, ["https://store.steampowered.com/sub/60/", "https://store.steampowered.com/bundle/50/"]);
 });
 
-test("bundle view separates set pricing and identifies matches within a tier", async t => {
-  const game = { appId: 5, steamOptions: [{ bundle: true, set: false, id: 50, name: "Set", price: "£99" }] };
-  const ui = await renderV2(t, "Bundles.tsx", "Bundles", { game, country: "GB", configured: true, games: [] },
-    async () => [{ id: 1, title: "Bundle", page: { name: "Shop" }, url: "https://example.org/",
-      tiers: [{ games: [{ id: "x", title: "Target", selected: true, appIds: [5] }],
-        price: { amountInt: 1200, currency: "GBP" } }] }]);
-  assert.match(ui.content(), /Check your price on Steam/);
-  assert.doesNotMatch(ui.content(), /£99/);
-  assert.match(ui.content(), /£12.00/);
-  assert.match(ui.content(), /♥ Target/);
+test("Steam purchase options load on demand and stay hidden when Steam lists none", async t => {
+  const calls = [];
+  const api = async (...args) => { calls.push(args); return { steamOptions: [{ bundle: true, set: true, id: 7, name: "Pack", price: "£30" }] }; };
+  const ui = await renderV2(t, "SteamOptions.tsx", "SteamOptions", { game: { appId: 9 }, country: "GB" }, api);
+  assert.deepEqual(calls, [["get_game_profile", 9, "GB", "options"]]);
+  assert.match(ui.content(), /Pack · Full set · £30/);
+  const empty = await renderV2(t, "SteamOptions.tsx", "SteamOptions", { game: { appId: 10 }, country: "GB" }, async () => ({}));
+  assert.equal(empty.content(), "null");
 });
 
 test("Steam search marks owned and wishlisted games and opens details for DLC on request", async t => {

@@ -54,7 +54,7 @@ export const deckyUi = {
   ConfirmModal: "div", DialogBody: "div", DialogButton: "div", DialogButtonPrimary: "div",
   DialogFooter: "div", DialogHeader: "div", Dropdown: "div", DropdownItem: "div", Focusable: "div",
   ModalRoot: "div", Spinner: "div", TextField: "div",
-  GamepadButton: { BUMPER_LEFT: 5, BUMPER_RIGHT: 6, TRIGGER_LEFT: 7, TRIGGER_RIGHT: 8 },
+  GamepadButton: { BUMPER_LEFT: 5, BUMPER_RIGHT: 6, TRIGGER_LEFT: 7, TRIGGER_RIGHT: 8, SELECT: 13 },
   NavEntryPositionPreferences: { MAINTAIN_X: 1 },
 };
 
@@ -74,8 +74,8 @@ const shared = {
   "@decky/api": {},
   "./DeckCompatIcon": { DeckCompatIcon: "div", DeckCompatBadge: "div" },
   "./gamepadFocus": { focusGamepadElement() {} },
-  "./Waitlist": { Waitlist: "div" },
   "./ServiceSettings": { ServiceSettings: "div" },
+  "./wheelFocus": { useWheelHidesFocus() {} },
 };
 
 // Keep unused dependencies local to the component that imports them.
@@ -145,7 +145,7 @@ export async function mount(t, {
   const checked = [];
   let lastModal;
   const modules = {
-    "./Bundles": { Bundles: "div" },
+    "./SteamOptions": { SteamOptions: "div" },
     "./CollectionsModal": { CollectionsModal: "div" },
     "./FiltersModal": { FiltersModal: "div" },
     "./GameCard": { GameCard: "div", ActionMenu: "div", CARD_CSS: "" },

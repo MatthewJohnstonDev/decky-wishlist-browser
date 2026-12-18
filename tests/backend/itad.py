@@ -8,23 +8,16 @@ from .support import PluginTestCase, main
 
 
 class ItadTest(PluginTestCase):
-    def test_bundles_match_itad_ids_and_preserve_tiers(self):
-        self.plugin._settings["itadApiKey"] = "test"
-        items = [{"id": 123, "tiers": [{"games": [{"id": "g"}]}, {"games": [{"id": "h"}]}]}]
-        with mock.patch.object(self.plugin, "_itad_ids", return_value={42: "g"}), \
-                mock.patch.object(self.plugin, "_lookup_steam_ids_from_itad_sync", return_value={"g": [42]}), \
-                mock.patch.object(self.plugin, "_http_get_json", return_value=items) as get:
-            bundle, = asyncio.run(self.plugin.get_bundles("GB", 42))
-            self.assertIn("games/bundles/v2?id=g&country=GB", get.call_args.args[0])
-            self.assertTrue(bundle["tiers"][0]["games"][0]["selected"])
-            self.assertFalse(bundle["tiers"][1]["games"][0]["selected"])
-        data = {"prices": [{"id": "g"}, {"id": "h"}], "bundles": items}
+    def test_itad_overview_keeps_bundle_count_without_bundle_listings(self):
+        data = {"prices": [{"id": "g", "bundled": 3}], "bundles": [{"id": 123, "tiers": [{"games": [{"id": "g"}]}]}]}
         with mock.patch.object(self.plugin, "_http_post_json", return_value=data):
             from py_modules.itad import fetch_itad_overview_sync
-            result, error = fetch_itad_overview_sync({42: "g", 43: "h"}, "GB", "test", True,
+            result, error = fetch_itad_overview_sync({42: "g"}, "GB", "test", True,
                 cache=self.plugin._cache, io_pool=self.plugin._itad_pool, http_post_json=self.plugin._http_post_json)
             self.assertIsNone(error)
-            self.assertEqual(result[42]["bundles"], [123])
+            self.assertEqual(result[42]["bundledCount"], 3)
+            self.assertNotIn("bundles", result[42])
+        self.assertFalse(hasattr(self.plugin, "get_bundles"))
 
     def test_itad_key_verification_keeps_key_out_of_url_and_errors(self):
         key = "private-test-value"

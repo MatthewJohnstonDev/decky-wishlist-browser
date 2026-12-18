@@ -3,8 +3,6 @@ import { StoreSearch } from "./StoreSearch";
 import { addAppToSteamWishlist, ownedSteamIds } from "./steamClient";
 import { ChangeLog, markNewDealsSeen, nextNewDealsFilter, useJournal, useNewDealsSince } from "./ChangeLog";
 import { dealPriceScope, newDealsSections, normalizeNewDealsFilter } from "./changes";
-import { Bundles } from "./Bundles";
-import { Waitlist, autoPush } from "./Waitlist";
 import { useHeroic } from "./heroic";
 import { PAGE_CSS } from "./browserStyles";
 import { useOrganizer } from "./useOrganizer";
@@ -27,6 +25,7 @@ import {
 } from "@decky/ui";
 import {
   FaArrowLeft,
+  FaArrowUp,
   FaSync,
   FaSlidersH,
 } from "react-icons/fa";
@@ -35,6 +34,7 @@ import { collectionGames, randomGame, type Selection } from "./collections";
 import { FiltersModal } from "./FiltersModal";
 import { useCardMetadata, useMetadataUpdates } from "./metadata";
 import { openSettings } from "./ViewModal";
+import { useWheelHidesFocus } from "./wheelFocus";
 import { GameCard, setCountdownClockPaused } from "./GameCard";
 import { browserDownOrRight } from "./browserNavigation";
 import { GameDetailsPage } from "./GameDetailsPage";
@@ -395,13 +395,13 @@ export const WishlistPage: React.FC = () => {
         const existing = uiStateCache.games.some(g => g.appId === item.appId);
         setDetailsPage(<GameDetailsPage game={game} games={[game]} country={country}
           familyName={familyLibrary.familyName} returnSection="Steam Store" returnTab={query}
-          readOnly={readOnly} onAdd={readOnly || existing || ownedSteamIds().has(item.appId) ? undefined : g => { void add(g).then(back); }}
+          onAdd={readOnly || existing || ownedSteamIds().has(item.appId) ? undefined : g => { void add(g).then(back); }}
           onReturn={back} onLeave={() => setDetailsPage(null)} onSimilar={findSimilar}
           onHltbLoaded={() => {}} onMetacriticLoaded={() => {}} />);
       }} />);
   };
   const handleOpenSearch = () => {
-    if (activeTab === "calendar" || isNewDeals || activeTab === "hot_deals" && hotDealsSort === "bundles") {
+    if (activeTab === "calendar" || isNewDeals) {
       openStoreSearch("");
       return;
     }
@@ -521,7 +521,6 @@ export const WishlistPage: React.FC = () => {
 
   const handleGameWishlistedFromHotDeals = useCallback((game: WishlistGame) => {
     if (account !== detectCurrentSteamId()) return;
-    autoPush(account, game.appId);
     setGames((prev) => {
       if (prev.some((g) => g.appId === game.appId)) return prev;
       const next = [
@@ -633,6 +632,18 @@ export const WishlistPage: React.FC = () => {
 
   const discoverDetails = useRef<DiscoverDetails | null>(null);
   const newDealsGamesRef = useRef<WishlistGame[]>([]);
+  const pageRef = useRef<HTMLDivElement>(null);
+  // Offer a way back once the list has scrolled more than a screen.
+  const [scrolledDown, setScrolledDown] = useState(false);
+  const jumpToTop = () => {
+    const browser = scrollContainerRef.current;
+    if (!browser) return;
+    const card = browser.querySelector<HTMLElement>(".dwb-card");
+    const target = card ?? browser.querySelector<HTMLElement>(".dwb-tab-bar .dwb-chip-active");
+    if (target) focusGamepadElement(card ? cardNavRefs.current.get(Number(card.dataset.dwbAppid)) : null, target);
+    browser.scrollTop = 0;
+  };
+  useWheelHidesFocus(pageRef);
   const newDealsRevealRef = useRef<((index: number) => void) | null>(null);
   const detailGames = useRef<WishlistGame[]>([]);
   const collectionsAction = useRef(openCollections);
@@ -687,7 +698,7 @@ export const WishlistPage: React.FC = () => {
       <GameDetailsPage
         returnSection={returnSection} returnTab={returnTab}
         game={game} games={results} country={country} familyName={familyLibrary.familyName}
-        readOnly={readOnly} onReturn={returnToCard} onLeave={() => setDetailsPage(null)}
+        onReturn={returnToCard} onLeave={() => setDetailsPage(null)}
         onSimilar={findSimilar} onAdd={discover?.add} onIgnore={discover?.ignore}
         onCollections={activeTab === "wishlist" ? item => collectionsAction.current(item) : undefined}
         onRequestRemoveFromWishlist={activeTab === "hot_deals" ? undefined : handleRequestRemoveFromWishlist}
@@ -729,6 +740,7 @@ export const WishlistPage: React.FC = () => {
 
   return (
     <div
+      ref={pageRef}
       className="dwb-page"
       data-dcc-ignore="true"
       data-dlp-ignore="true"
@@ -761,6 +773,7 @@ export const WishlistPage: React.FC = () => {
         aria-hidden={!!detailsPage}
         onOptionsActionDescription={<span className="dwb-display-hint">Settings</span>}
         onOptionsButton={openView}
+        actionDescriptionMap={scrolledDown ? { [GamepadButton.SELECT]: "Back to top" } : undefined}
         onButtonDown={(event) => {
           if (event.defaultPrevented) return;
           const { button, is_repeat } = event.detail;
@@ -816,6 +829,8 @@ export const WishlistPage: React.FC = () => {
                 if (target) focusGamepadElement(null, target);
               }
             }
+          } else if (button === GamepadButton.SELECT) {
+            if (!is_repeat) jumpToTop();
           } else if (button === GamepadButton.LSTICK_CLICK) {
             if (!is_repeat) handleOpenSearch();
           } else if (isNewDeals && button === GamepadButton.SECONDARY) {
@@ -831,17 +846,19 @@ export const WishlistPage: React.FC = () => {
             }
           } else if (isNewDeals && button === GamepadButton.RSTICK_CLICK) {
             if (!is_repeat) void chooseNewDealsFilter(nextNewDealsFilter(settings.newDealsFilter));
-          } else if ((activeTab === "wishlist" && !isNewDeals || activeTab === "hot_deals" && hotDealsSort !== "bundles") && button === GamepadButton.RSTICK_CLICK) {
+          } else if ((activeTab === "wishlist" && !isNewDeals || activeTab === "hot_deals") && button === GamepadButton.RSTICK_CLICK) {
             if (!is_repeat) handleOpenFilters();
-          } else if ((activeTab === "wishlist" && !isNewDeals || activeTab === "hot_deals" && hotDealsSort !== "bundles") && button === GamepadButton.SECONDARY) {
+          } else if ((activeTab === "wishlist" && !isNewDeals || activeTab === "hot_deals") && button === GamepadButton.SECONDARY) {
             if (!is_repeat) openCollections();
           } else return;
           event.stopPropagation();
           event.preventDefault();
         }}
         onScroll={(e) => {
+          const container = e.currentTarget as HTMLDivElement;
+          setScrolledDown(container.scrollTop > container.clientHeight);
           if (restoringScrollRef.current) return;
-          const top = (e.currentTarget as HTMLDivElement).scrollTop;
+          const top = container.scrollTop;
           if (activeTab === "hot_deals") {
             // The spinner can shrink the scroll range and clamp the previous tab's offset.
             if (!hotDealsSummary.loading) uiStateCache.hotDealsScrollTop = top;
@@ -908,7 +925,7 @@ export const WishlistPage: React.FC = () => {
           </span>
 
           {activeTab === "hot_deals" ? (
-            hotDealsSort !== "bundles" && !hotDealsSummary.loading &&
+            !hotDealsSummary.loading &&
             !hotDealsSummary.needsItadKey && (
               <span className="dwb-summary">
                 {hotDealsSummary.visibleCount !== hotDealsSummary.loadedCount
@@ -971,8 +988,6 @@ export const WishlistPage: React.FC = () => {
       </Focusable>
 
       <BrowserToolbar unseen={journal.unseen} readOnly={readOnly} wishlistSubTab={wishlistSubTab} chooseNewDeals={chooseNewDeals}
-        waitlist={() => showModal(<Waitlist games={gamesWithFamily}
-          readOnly={readOnly} refresh={() => void loadWishlist(true)} />)}
         collections={organizer.groups} activeCollection={group?.id} chooseCollection={chooseCollection}
         activeTab={activeTab} setActiveTab={handleSelectTab} calendarSubTab={calendarSubTab} setCalendarSubTab={handleSelectCalendarSubTab}
         releasedCount={filters.releaseScope === "all" ? games.length : filters.releaseScope === "upcoming" ? unreleasedCount : releasedGames.length} recentCount={recentGames.length} unreleasedCount={unreleasedCount}
@@ -1008,8 +1023,6 @@ export const WishlistPage: React.FC = () => {
           gamesRef={newDealsGamesRef}
           revealRef={newDealsRevealRef}
         />
-        : activeTab === "hot_deals" && hotDealsSort === "bundles" ?
-          <Bundles key={hotDealsRefreshNonce} country={country} configured={!!settings.itadApiKey} games={gamesWithFamily} />
         : activeTab === "hot_deals" ? (
         <HotDealsTab key={hotDealsSort} order={order}
           readOnly={readOnly}
@@ -1261,6 +1274,13 @@ export const WishlistPage: React.FC = () => {
         </>
       )}
       </Focusable>
+      {scrolledDown && !detailsPage && (
+        // Plain button: for mouse and touch only, so D-pad navigation never lands on it.
+        <button type="button" className="dwb-back-to-top" onClick={jumpToTop}>
+          <FaArrowUp size={12} aria-hidden="true" /> Back to top
+          <span className="dwb-bumper dwb-bumper-hint" aria-label="View button">View</span>
+        </button>
+      )}
       {detailsPage}
     </div>
   );

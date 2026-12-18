@@ -69,6 +69,41 @@ test("Discover ignores scroll clamping while loading and saves scroll again once
   assert.equal(cache.hotDealsScrollTop, 950);
 });
 
+test("View and the floating button jump back to the top once the list scrolls past a screen", async t => {
+  const view = await mount(t, { ready: true });
+  const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  const browser = () => nodes(view.page).find(n => n.props.onOptionsButton);
+  const card = { dataset: { dwbAppid: "1" } };
+  const container = { scrollTop: 0, clientHeight: 700,
+    querySelector: selector => selector === ".dwb-card" ? card : null };
+  browser().ref.current = container;
+  const scroll = top => act(async () => {
+    container.scrollTop = top;
+    browser().props.onScroll({ currentTarget: container });
+  });
+  const button = () => nodes(view.page).find(n => n.props.className === "dwb-back-to-top");
+  const press = (is_repeat = false) => act(async () => browser().props.onButtonDown(
+    { detail: { button: 13, is_repeat }, stopPropagation() {}, preventDefault() {} }));
+
+  await scroll(600);
+  assert.equal(button(), undefined, "no button within the first screen");
+  assert.equal(browser().props.actionDescriptionMap, undefined);
+  await scroll(2400);
+  assert.ok(button(), "button appears after scrolling past a screen");
+  assert.equal(browser().props.actionDescriptionMap[13], "Back to top");
+  await press(true);
+  assert.equal(container.scrollTop, 2400, "a held View button does not repeat");
+  await press();
+  assert.equal(container.scrollTop, 0);
+  assert.equal(ui.uiStateCache.scrollTop, 2400, "the saved position updates from the scroll event, not the jump");
+  await scroll(0);
+  assert.equal(ui.uiStateCache.scrollTop, 0);
+  assert.equal(button(), undefined);
+  await scroll(3000);
+  await act(async () => button().props.onClick());
+  assert.equal(container.scrollTop, 0);
+});
+
 test("Bumper entry to Discover does not restore a cached card over the tab", async t => {
   const view = await mount(t, { ready: true });
   ui.uiStateCache.hotDealsLastAppId = 2;

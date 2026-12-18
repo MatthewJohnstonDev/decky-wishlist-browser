@@ -2,6 +2,7 @@ import { getSession, publishSettings, useSessionField } from "./browserSession";
 import { ServiceSettings } from "./ServiceSettings";
 import { call } from "@decky/api";
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useWheelHidesFocus } from "./wheelFocus";
 import {
   showModal,
   DialogBody,
@@ -545,6 +546,8 @@ export function ViewModal({
 }: Props) {
   const [sessionSettings] = useSessionField("settings");
   const prevSessionSettingsRef = useRef(sessionSettings);
+  const headerRef = useRef<HTMLDivElement>(null);
+  useWheelHidesFocus(headerRef);
   const [settings, setSettings] = useState(() => (syncSession ? sessionSettings : original));
   const [initial, setInitial] = useState(() => (syncSession ? (sessionSettings.cardView ?? DEFAULT_VIEW) : initialView));
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
@@ -632,7 +635,7 @@ export function ViewModal({
         navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
         onButtonDown={handleButtonDown}
       >
-        <div className="dwb-settings-header">
+        <div ref={headerRef} className="dwb-settings-header">
           <div className="dwb-settings-title">
             <FaSlidersH color="#66c0f4" size={14} aria-hidden="true" />
             <span>Settings</span>

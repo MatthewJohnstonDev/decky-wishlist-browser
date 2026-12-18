@@ -75,7 +75,7 @@ inside Decky on a Steam Deck. Shared tooling comes from `decky-plugin-kit` (`npx
 ## This plugin
 
 Wishlist Browser (`decky-wishlist-browser`): a controller-friendly Steam wishlist browser for Gaming Mode. It covers
-New Deals, store search, deal comparison, bundles, price history, HowLongToBeat, IsThereAnyDeal Waitlist sync and
+New Deals, store search, deal comparison, price history, HowLongToBeat and
 backups.
 
 - **User docs ship in the plugin.** `docs/browser.md` and `docs/setup.md` are included in the ZIP
@@ -84,12 +84,12 @@ backups.
   - `src/index.tsx`, `WishlistPage.tsx`, `QamPanel.tsx`: UI entry points.
   - `src/steam*.ts`: Steam client and protobuf transport.
   - `src/dealMonitor.ts`, `dealJournal.ts`, `changes.ts`: deal tracking.
-  - `py_modules/`: backend. `itad.py`, `hltb.py`, `steam.py`, `waitlist.py`, `cache.py`, `workers.py`,
+  - `py_modules/`: backend. `itad.py`, `hltb.py`, `steam.py`, `cache.py`, `workers.py`,
     `key_server.py`, among others.
 - **dashjs** is loaded as a local plugin asset, not bundled. `rollup.config.js` keeps it external and emits
   `dist/assets/dash.all.min.js`, loaded from `http://127.0.0.1:1337/plugins/<plugin name>/…`. Keep that arrangement,
   and keep the dashjs notices in `decky.copy`.
-- **Secrets:** ITAD OAuth tokens, API keys and the LAN key setup server (`key_server.py`) handle credentials. Never log
+- **Secrets:** API keys and the LAN key setup server (`key_server.py`) handle credentials. Never log
   them or return them to the frontend beyond what's needed. The key server is a short-lived LAN page for entering an
   API key: keep its automatic shutdown and don't extend what it serves or accepts.
 - **Tests:**

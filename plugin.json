@@ -5,7 +5,7 @@
   "api_version": 1,
   "publish": {
     "tags": ["wishlist", "deals", "hltb", "isthereanydeal", "store", "ui"],
-    "description": "Browse your wishlist, track new deals, search Steam, compare deals and bundles, and manage your IsThereAnyDeal Waitlist in Gaming Mode.",
+    "description": "Browse your wishlist, track new deals, search Steam and compare deals in Gaming Mode.",
     "image": ""
   }
 }

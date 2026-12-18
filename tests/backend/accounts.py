@@ -7,12 +7,24 @@ from .support import PluginTestCase, main
 
 
 class AccountDataTest(PluginTestCase):
+    def test_startup_removes_only_waitlist_credentials_left_by_the_removed_sync(self):
+        directory = Path(self.tmpdir.name) / "legacy-settings"
+        directory.mkdir()
+        tokens = directory / "waitlist-76561198000000001.json"
+        tokens.write_text('{"access": "private-token", "refresh": "private-refresh"}')
+        keep = [directory / "settings.json", directory / "waitlist-notes.json", directory / "waitlist-1.json"]
+        for path in keep:
+            path.write_text("{}")
+        self.assertEqual(main.remove_waitlist_credentials(directory), 1)
+        self.assertFalse(tokens.exists())
+        self.assertTrue(all(path.exists() for path in keep))
+        self.assertEqual(main.remove_waitlist_credentials(directory), 0)
+
     def test_backups_are_portable_account_bound_and_credential_free(self):
         account = "76561198000000001"
         def run(op, name="", digest=""):
             return main.backup(self.plugin, self.tmpdir.name, account, op, name, digest)
         self.plugin._settings.update(itadApiKey="private-key", cardsPerRow=4)
-        self.plugin._waitlist.save(account, {"access": "private-token"})
         saved = {"groups": [{"name": "A", "id": "x", "appIds": [42]}], "presets": []}
         db = self.plugin.settings_path.parent
         main.document(db, account, "organizer", 0, saved)

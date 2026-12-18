@@ -504,16 +504,6 @@ def fetch_itad_overview_sync(
                 gid = parsed.get("itadId")
                 if gid:
                     by_gid[gid] = parsed
-            for entry in by_gid.values():
-                entry["bundles"] = []
-            for bundle in resp.get("bundles") or []:
-                if not isinstance(bundle, dict) or type(bundle.get("id")) is not int:
-                    continue
-                for tier in bundle.get("tiers") or []:
-                    for game in tier.get("games") or []:
-                        entry = by_gid.get(game.get("id"))
-                        if entry and bundle["id"] not in entry["bundles"]:
-                            entry["bundles"].append(bundle["id"])
             chunk_parsed = {}
             for gid in gids:
                 overview = by_gid.get(gid) or {

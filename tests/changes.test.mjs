@@ -15,12 +15,12 @@ import { makeGame } from "./gameFixture.mjs";
 
 test("unseen price drops survive repeat refreshes, ignore non-price changes, and mark historical lows once", () => {
   const now = 1800000000000;
-  const itad = { lowest: { priceCents: 999, currency: "USD" }, bundles: [] };
+  const itad = { lowest: { priceCents: 999, currency: "USD" } };
   const initial = makeGame({ isComingSoon: true, deckCategory: 2, itad });
   const run = (old, g, at = now, complete = true) => observe(old, [g], "US", "scope", complete, at);
   const base = run(emptyJournal(), initial);
   assert.deepEqual(base.events, []);
-  const sold = makeGame({ priceCents: 999, familyCopies: 1, deckCategory: 3, itad: { ...itad, bundles: [1, 2] } });
+  const sold = makeGame({ priceCents: 999, familyCopies: 1, deckCategory: 3, itad });
   const changes = run(base, sold, now + 10);
   assert.deepEqual(changes.events.map(e => e.kind), ["Price drops"]);
   assert.equal(changes.events[0].historicalLow, true);

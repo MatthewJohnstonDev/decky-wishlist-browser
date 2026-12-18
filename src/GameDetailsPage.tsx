@@ -1,6 +1,4 @@
-import { Bundles } from "./Bundles";
 import { focusGamepadElement } from "./gamepadFocus";
-import { openWaitlistGame } from "./Waitlist";
 import { useDetailArt } from "./detailArt";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { call, toaster } from "@decky/api";
@@ -24,8 +22,9 @@ import { countdown, detailOffers, formatCalendarDate, formatPrice,
   formatReviewCount, getMetacriticColor, getReviewColor, type StoreOffer } from "./utils";
 import { horizontalTarget, isInDetailTabs, revealControl, scrollLongControl, verticalTarget } from "./detailNavigation";
 import { DETAIL_CSS } from "./detailStyles";
+import { SteamOptions } from "./SteamOptions";
 
-const tabs = ["All Deals", "Price History", "Bundles", "Steam Reviews", "Metacritic"] as const;
+const tabs = ["All Deals", "Price History", "Steam Reviews", "Metacritic"] as const;
 const sorts = ["Cheapest first", "Biggest discount", "Ending soon"] as const;
 const CAPSULE_RATIO = 231 / 87;
 
@@ -94,7 +93,6 @@ function useDetailPreference(key: string) {
 }
 
 interface GameDetailsPageProps {
-  readOnly?: boolean;
   game: WishlistGame;
   games?: WishlistGame[];
   returnSection: string;
@@ -113,7 +111,7 @@ interface GameDetailsPageProps {
 }
 
 export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
-  game: initial, readOnly, games, returnSection, returnTab, onReturn, onAdd, onIgnore, onCollections, onSimilar,
+  game: initial, games, returnSection, returnTab, onReturn, onAdd, onIgnore, onCollections, onSimilar,
   country,
   familyName,
   onHltbLoaded,
@@ -245,7 +243,6 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
     const list: ActionMenuItem[] = [];
     const leave = (run: () => void) => () => { onLeave(); run(); };
     if (onAdd) list.push(["Add to Wishlist", leave(() => onAdd(game)), "wishlist"]);
-    if (!readOnly) list.push(["ITAD Waitlist…", () => openWaitlistGame(game, onAdd ? leave(() => onAdd(game)) : undefined), "wishlist"]);
     if (onCollections) list.push(["Manage collections…", leave(() => onCollections(game)), "wishlist"]);
     if (onIgnore) list.push(["Ignore…", leave(() => onIgnore(game)), "wishlist"]);
     if (onRequestRemoveFromWishlist) list.push(["Remove from Wishlist…", leave(() => onRequestRemoveFromWishlist(game)), "wishlist"]);
@@ -428,9 +425,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
                 ))}
               </Focusable>
               <div className="dwb-price-panel">
-                {tab === "Bundles" ? (
-                  <Bundles key={appId} country={country} game={game} games={[]} configured={!!dealsResp?.itadConfigured} />
-                ) : tab === "Steam Reviews" ? (
+                {tab === "Steam Reviews" ? (
                   <SteamReviewsPanel
                     key={appId}
                     appId={appId}
@@ -481,6 +476,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
                       <span className="dwb-ends">{countdown(offer.expiry, now).replace("Ends in ", "") || "—"}</span>
                     </Focusable>
                   ))}
+                  <SteamOptions key={appId} game={game} country={country} />
                 </>}
               </div>
             </Focusable>

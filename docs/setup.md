@@ -15,15 +15,6 @@ Open **Settings** in Quick Access, or press **Y** in the browser and switch to *
 
 Choose **ITAD Storefronts** under **Services & data** to limit the shops included in comparisons. Press **Y** in the browser and open **Functionality** to change your DRM preference.
 
-## ITAD Waitlist
-
-An API key for price data and OAuth access to a personal Waitlist are separate. To authorise the latter, use **Services & data → Connect ITAD Waitlist**.
-
-1. Open [ITAD apps](https://isthereanydeal.com/dev/app/) and configure the OAuth redirect URL as `http://127.0.0.1:34827/callback`.
-2. Enter the OAuth client ID and client secret if required, then select **Authorize Waitlist access**. Complete the prompt on this Deck within five minutes. The callback listens on this device only. The link uses the [ITAD API](https://docs.isthereanydeal.com/) with Waitlist read and write permissions.
-3. Open **Wishlist → ITAD Waitlist** to review Steam, ITAD, both lists or differences. Select a game or review the matching batch, deselect unwanted titles and confirm. Only unique Steam app matches are offered for import. **Game actions → ITAD Waitlist** handles individual additions and removals. Discover also offers **Add to both**.
-4. Optionally enable copying new Steam additions made through Wishlist Browser to ITAD. Removals never propagate automatically. Manage notification rules at ITAD. Disconnect in Settings to remove local OAuth credentials for this Steam account.
-
 ## Service status
 
 **Services & data → Service Status** shows whether the latest lookup worked for Steam, IsThereAnyDeal, HowLongToBeat, Metacritic and ProtonDB. If one failed, it shows the reason and when the service last worked. **Steam client** names any internal Steam parts the plugin can no longer find, usually after a Steam update.
@@ -34,7 +25,7 @@ The list starts again when Decky restarts. A service stays on **Not contacted ye
 
 **Services & data → Data & Maintenance → Backup & restore** saves JSON files to `~/Downloads/Wishlist Browser/`. Copy a file to the same folder on another device, sign in to the same Steam account, refresh the file list and select a backup to preview it. Weekly backups run on browser open when enabled. The newest five automatic backups are kept separately from manual files.
 
-**Merge** combines collection memberships, presets, hidden recommendations and feedback while keeping local preferences. **Replace** also restores card layout, browsing, region and shop preferences. Reopen the browser after restoring. Backups exclude API keys, OAuth credentials, account links, price caches, change history and old alert rules. Restoring never edits either online list.
+**Merge** combines collection memberships, presets, hidden recommendations and feedback while keeping local preferences. **Replace** also restores card layout, browsing, region and shop preferences. Reopen the browser after restoring. Backups exclude API keys, account links, price caches, change history and old alert rules. Restoring never edits your Steam wishlist.
 
 ## Connected Libraries (Heroic)
 

@@ -118,7 +118,6 @@ export interface ItadOverview {
   itadId: string | null;
   itadUrl: string | null;
   bundledCount: number;
-  bundles?: number[];
   current: ItadPriceSummary | null;
   lowest: ItadPriceSummary | null;
 }
@@ -306,7 +305,7 @@ export type WishlistSubTab = "all" | "new_deals";
 export type CalendarSubTab = "upcoming" | "recent";
 
 export type DiscoverOrder = "default" | "price_asc" | "price_desc" | "discount" | "reviews" | "release_date" | "metacritic" | "hltb_asc";
-export type HotDealsSortMode = "trending" | "for_you" | "hot" | "popular" | "waitlisted" | "ending_soon" | "bundles";
+export type HotDealsSortMode = "trending" | "for_you" | "hot" | "popular" | "waitlisted" | "ending_soon";
 
 export interface HotDealsResponse {
   status: "ok" | "no_itad_key" | "error";

@@ -81,7 +81,7 @@ test("shared cards render the selected fields, preserve calendar dates and keep 
   assert.equal(controls.onSecondaryActionDescription, undefined);
   assert.ok(React.isValidElement(controls.onMenuActionDescription));
   controls.onMenuButton();
-  assert.ok(modal.props.actions.some(([label]) => label.startsWith("ITAD Waitlist")));
+  assert.ok(!modal.props.actions.some(([label]) => label.startsWith("ITAD Waitlist")));
   modal.props.actions.find(([label]) => label === "Open Steam Store")[1]();
   assert.ok(modal.props.actions.some(([label]) => label.startsWith("Remove")));
   const reason = "Automation · Base Building · Like Factorio";
@@ -361,7 +361,6 @@ test("ActionMenu uses compact title styling and inserts dividers between distinc
     react: React,
     "./utils": utils,
     "./DeckCompatIcon": { DeckCompatBadge: "span" },
-    "./Waitlist": { openWaitlistGame() {} },
   });
   const tree = ActionMenu({
     title: "Long Game Title Example",

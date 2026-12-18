@@ -1,4 +1,4 @@
-"""Versioned, portable backups. Never copy the settings file or OAuth credentials."""
+"""Versioned, portable backups. Never copy the settings file or credentials."""
 from __future__ import annotations
 
 import hashlib

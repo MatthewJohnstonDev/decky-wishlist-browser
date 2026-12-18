@@ -13,7 +13,6 @@ export const DISCOVER_FEEDS: { data: HotDealsSortMode; label: string }[] = [
   { data: "hot", label: "Hottest Deals" },
   { data: "waitlisted", label: "Most Wishlisted" },
   { data: "ending_soon", label: "Ending Soon" },
-  { data: "bundles", label: "Bundles" },
 ];
 
 function feedRequest(mode: HotDealsSortMode) {
@@ -128,7 +127,6 @@ export function useDiscoverFeed({
       for (const step of [1, -1]) {
         if (cancelled) return;
         const next = DISCOVER_FEEDS[(index + step + DISCOVER_FEEDS.length) % DISCOVER_FEEDS.length].data;
-        if (next === "bundles") continue;
         if (!settings.itadApiKey && next !== "popular" && next !== "trending") continue;
         const view = uiStateCache.discoverViews[next];
         if (view && Date.now() - view.hotDealsFetchedAt < 300000) continue;

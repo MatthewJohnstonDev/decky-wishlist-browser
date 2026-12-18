@@ -100,7 +100,7 @@ export const DETAIL_CSS = `
 }
 .dwb-strip-tile img { display:block; width:100%; height:100%; object-fit:contain; background:#101c29; }
 .dwb-strip-tile > img { opacity:.58; border-radius:.3em; pointer-events:none; }
-.dwb-details .dwb-detail-nav button.dwb-hero:is(:hover,:focus,.gpfocus,[aria-current=true]) { opacity:1; }
+.dwb-details .dwb-detail-nav button.dwb-hero:is(:hover,.gpfocus,[aria-current=true]) { opacity:1; }
 @media(max-width:720px) {
   .dwb-strip { gap:.3em; }
   .dwb-strip > span { display:none; }
@@ -187,7 +187,7 @@ export const DETAIL_CSS = `
 }
 .dwb-media-thumb img { width:100%; height:100%; object-fit:cover; }
 .dwb-media-thumb svg { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); color:white; filter:drop-shadow(0 1px 3px black); }
-.dwb-details .dwb-media-strip button.dwb-media-thumb:is([aria-current=true],:hover,:focus,.gpfocus) { opacity:1; }
+.dwb-details .dwb-media-strip button.dwb-media-thumb:is([aria-current=true],:hover,.gpfocus) { opacity:1; }
 .dwb-details .dwb-media-strip button.dwb-media-thumb[aria-current=true] { box-shadow:0 0 0 2px rgb(var(--dwb-accent)); }
 .dwb-details :is(.dwb-strip,.dwb-media-controls) button:has(.dwb-bumper) {
   background:transparent !important; padding:.15em !important; min-height:0 !important;
@@ -195,7 +195,7 @@ export const DETAIL_CSS = `
 .dwb-details button .dwb-bumper { display:block; font-size:.88em; }
 .dwb-details button .dwb-bumper:first-child { border-radius:10px 4px 4px 4px; }
 .dwb-details button[aria-label^="Next"] .dwb-bumper { border-radius:4px 10px 4px 4px; }
-.dwb-details button:is(:focus,.gpfocus) .dwb-bumper { background:#fff; color:#142434; }
+.dwb-details button.gpfocus .dwb-bumper { background:#fff; color:#142434; }
 .dwb-synopsis {
   /* Let the player set the grid row height, even with expanded or late-loading text. */
   contain:size; container:summary / inline-size; min-height:0; overflow-y:auto; scrollbar-width:thin; scroll-padding:.5em;
@@ -274,7 +274,7 @@ export const DETAIL_CSS = `
   display:flex; align-items:center; justify-content:center; gap:.5em;
 }
 .dwb-deck-links svg { width:1.25em; height:1.25em; flex:none; }
-.dwb-details .dwb-deck-links button:not(:focus,.gpfocus,:hover,:active) {
+.dwb-details .dwb-deck-links button:not(.gpfocus,:hover,:active) {
   box-shadow:inset 0 0 0 1px var(--status);
   background:color-mix(in srgb,var(--status) 17%,#111e2c) !important;
   color:color-mix(in srgb,var(--status) 50%,white) !important;
@@ -343,7 +343,7 @@ export const DETAIL_CSS = `
   box-shadow:inset 0 0 0 1px #a4de68; border-radius:.3em;
 }
 .dwb-detail-actions .dwb-best-store strong::before { content:"✓ "; }
-.dwb-details .dwb-detail-actions .dwb-best-store:is(:focus,.gpfocus,:hover) {
+.dwb-details .dwb-detail-actions .dwb-best-store:is(.gpfocus,:hover) {
   background:#dcffac !important; color:#122610 !important;
 }
 .dwb-detail-actions button:only-child { grid-column:1/-1; }

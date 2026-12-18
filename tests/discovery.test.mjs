@@ -180,7 +180,7 @@ test("Discover triggers wrap feeds, preserve order and position, and leave bumpe
   const bar = toolbar().type(toolbar().props);
   const strip = nodes(bar).find(n => n.props.className?.includes("dwb-feed-bar"));
   assert.deepEqual(nodes(strip).filter(n => n.props.onActivate).map(n => n.props.children),
-    ["For You", "Trending", "Popular", "Hottest Deals", "Most Wishlisted", "Ending Soon", "Bundles"]);
+    ["For You", "Trending", "Popular", "Hottest Deals", "Most Wishlisted", "Ending Soon"]);
   const cache = ui.uiStateCache;
   assert.equal(session.getSession().hotDealsSort, "for_you");
   await act(async () => nodes(bar).find(n => n.props.rgOptions).props.onChange({ data: "price_desc" }));
@@ -188,15 +188,15 @@ test("Discover triggers wrap feeds, preserve order and position, and leave bumpe
   cache.hotDealsLastAppId = 50;
   cache.hotDealsDisplayLimit = 60;
   await press(7);
-  assert.equal(session.getSession().hotDealsSort, "bundles");
-  await press(7);
   assert.equal(session.getSession().hotDealsSort, "ending_soon");
+  await press(7);
+  assert.equal(session.getSession().hotDealsSort, "waitlisted");
   assert.equal(cache.hotDealsScrollTop, 0);
   assert.equal(session.getSession().discoverOrder, "default");
   await press(7, true);
-  assert.equal(session.getSession().hotDealsSort, "ending_soon");
+  assert.equal(session.getSession().hotDealsSort, "waitlisted");
   await press(8);
-  assert.equal(session.getSession().hotDealsSort, "bundles");
+  assert.equal(session.getSession().hotDealsSort, "ending_soon");
   await press(8);
   assert.equal(cache.hotDealsLastAppId, 50);
   assert.equal(cache.hotDealsScrollTop, 780);

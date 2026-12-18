@@ -122,7 +122,7 @@ test("Details gallery, on-screen bumpers and independent trailer preferences", a
   assert.deepEqual(nodes(tree).filter(n => n.props.className?.startsWith("dwb-detail-tab "))
     .map(n => n.props.children), ["All Deals"]);
   assert.deepEqual(nodes(tree).filter(n => n.props.className?.split(" ").includes("dwb-detail-tab"))
-    .map(n => n.props.children), ["All Deals", "Price History", "Bundles", "Steam Reviews", "Metacritic"]);
+    .map(n => n.props.children), ["All Deals", "Price History", "Steam Reviews", "Metacritic"]);
   const selectTab = label => act(async () => nodes(tree).find(n => n.props.children === label && n.props.onActivate).props.onActivate());
   await selectTab("Price History");
   assert.equal(find("listing").tab, "Price History");

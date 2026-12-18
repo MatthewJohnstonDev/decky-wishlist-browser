@@ -28,7 +28,6 @@ interface Props {
   readOnly?: boolean;
   wishlistSubTab: WishlistSubTab;
   chooseNewDeals: () => void;
-  waitlist: () => void;
   activeTab: BrowserTab;
   setActiveTab: (tab: BrowserTab) => void;
   collections: { id: string; name: string }[];
@@ -62,7 +61,7 @@ interface Props {
 }
 
 export function BrowserToolbar({
-  unseen, readOnly, wishlistSubTab, chooseNewDeals, waitlist, activeTab, setActiveTab, collections, activeCollection, chooseCollection, calendarSubTab, setCalendarSubTab, releasedCount, recentCount, unreleasedCount,
+  unseen, readOnly, wishlistSubTab, chooseNewDeals, activeTab, setActiveTab, collections, activeCollection, chooseCollection, calendarSubTab, setCalendarSubTab, releasedCount, recentCount, unreleasedCount,
   filteredCount, scopedCount, hotDealsSummary, currentSearchQuery, currentModalFilterCount,
   currentHasAnyFilters, currentActiveTags, handleOpenSearch, handleOpenFilters, openCollections,
   pickRandom, handleRemoveFilterTag, reset, clearSearch, sortMode, setSortMode, order, setOrder, hotDealsSort, setHotDealsSort,
@@ -135,7 +134,7 @@ export function BrowserToolbar({
           <span className="dwb-bumper" aria-label="Next tab">RB</span>
         </div>
 
-        {(activeTab === "wishlist" && !isNewDeals || activeTab === "hot_deals" && hotDealsSort !== "bundles") && (
+        {(activeTab === "wishlist" && !isNewDeals || activeTab === "hot_deals") && (
           <div className="dwb-tab-group">
             <Focusable
               className={`dwb-chip ${currentSearchQuery ? "dwb-chip-active" : ""}`}
@@ -180,8 +179,6 @@ export function BrowserToolbar({
               <FaDice size={14} /> Random
             </Focusable>
 
-            {activeTab === "wishlist" && <Focusable className="dwb-chip" focusClassName="dwb-focused"
-              onActivate={waitlist} onClick={waitlist}>ITAD Waitlist</Focusable>}
             <div className="dwb-sort-dropdown">
               {activeTab === "hot_deals" ? (
                 <Dropdown
@@ -231,7 +228,7 @@ export function BrowserToolbar({
       )}
 
       {/* Slim Active Filters Strip (only visible when at least one filter or search is active) */}
-      {(activeTab === "wishlist" && !isNewDeals || activeTab === "hot_deals" && hotDealsSort !== "bundles") && currentHasAnyFilters && (
+      {(activeTab === "wishlist" && !isNewDeals || activeTab === "hot_deals") && currentHasAnyFilters && (
         <Focusable
           flow-children="row"
           navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}

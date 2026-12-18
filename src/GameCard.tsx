@@ -1,5 +1,4 @@
 import { SiEpicgames, SiGogdotcom } from "react-icons/si";
-import { openWaitlistGame } from "./Waitlist";
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { DialogBody, DialogButton, DialogHeader, Focusable, ModalRoot, showModal } from "@decky/ui";
 import { FaAmazon, FaClock, FaSteam, FaUsers } from "react-icons/fa";
@@ -223,7 +222,6 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
       const actions: ActionMenuItem[] = [];
       actions.push(["Deals & Details", handleActivate, "open"], ["Open Steam Store", () => onOpenStore(game), "open"]);
       if (onAdd) actions.push(["Add to Wishlist", () => onAdd(game), "wishlist"]);
-      if (onAdd || !discover && onRemoveOrIgnore) actions.push(["ITAD Waitlist…", () => openWaitlistGame(game, onAdd), "wishlist"]);
       if (onCollections) actions.push(["Manage collections…", () => onCollections(game), "wishlist"]);
       if (onRemoveOrIgnore) {
         actions.push([discover || onAdd ? "Ignore…" : "Remove from Wishlist…", () => onRemoveOrIgnore(game), "wishlist"]);

@@ -12,7 +12,6 @@ from tests.backend.itad import ItadTest
 from tests.backend.parsing import PureHelpersTest
 from tests.backend.service_health import ServiceHealthTest
 from tests.backend.steam import SteamTest
-from tests.backend.waitlist import WaitlistTest
 
 
 if __name__ == "__main__":

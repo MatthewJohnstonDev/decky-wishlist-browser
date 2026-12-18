@@ -21,7 +21,7 @@ Steam can return your wishlist directly when **Game details** is public. For pri
 ## What you can do
 
 - **Wishlist** — track price drops, get optional background alerts, revisit expired deals, organise collections and save filters for later.
-- **Discover** — browse Steam's Trending and Popular charts. Connect IsThereAnyDeal for personalised recommendations, deal feeds and bundles.
+- **Discover** — browse Steam's Trending and Popular charts. Connect IsThereAnyDeal for personalised recommendations and deal feeds.
 - **Release Calendar** — see upcoming games by month and catch up on releases from the last 30 days.
 - **Deals & Details** — watch trailers, read reviews and check Steam Deck compatibility, ProtonDB ratings and HowLongToBeat estimates.
 - **Steam Family** — see which games you can already play through your family library.
@@ -44,7 +44,6 @@ See the [browser guide](docs/browser.md) for [recommendations](docs/browser.md#d
 Press **Y** in the browser or open **Quick Access → Decky → Wishlist Browser → Settings**. Use **LB / RB** to reach **Services & data**.
 
 - [IsThereAnyDeal prices](docs/setup.md#isthereanydeal-prices) — add a free API key by QR code, file or keyboard for store comparisons and price history.
-- [ITAD Waitlist](docs/setup.md#itad-waitlist) — authorise separately with OAuth to compare lists and copy games between them.
 - [Heroic libraries](docs/setup.md#connected-libraries-heroic) — check Epic, GOG and Amazon ownership using local game lists.
 - [Backup and restore](docs/setup.md#backup-and-restore) — move saved collections and preferences between devices.
 
