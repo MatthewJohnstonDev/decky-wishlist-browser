@@ -177,7 +177,8 @@ test("Discover triggers wrap feeds, preserve order and position, and leave bumpe
   const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
   const press = (button, is_repeat = false) => act(async () => nodes(view.page).find(n => n.props.onOptionsButton)
     .props.onButtonDown({ detail: { button, is_repeat }, stopPropagation() {}, preventDefault() {} }));
-  await press(6);
+  await press(6); // Wishlist -> New Deals
+  await press(6); // New Deals -> Discover
   const toolbar = () => nodes(view.page).find(n => n.type.name === "BrowserToolbar");
   const bar = toolbar().type(toolbar().props);
   const strip = nodes(bar).find(n => n.props.className?.includes("dwb-feed-bar"));
@@ -186,7 +187,8 @@ test("Discover triggers wrap feeds, preserve order and position, and leave bumpe
   const locked = toolbar().type({ ...toolbar().props, itadConfigured: false });
   assert.equal(nodes(locked).filter(n => n.props["aria-label"] === "Requires IsThereAnyDeal").length, 4);
   assert.equal(nodes(strip).filter(n => n.props["aria-label"] === "Requires IsThereAnyDeal").length, 0);
-  assert.ok(nodes(view.page).some(n => n.props.children === "Discover"));
+  const activeTab = nodes(bar).find(n => n.props.className === "dwb-chip dwb-chip-active");
+  assert.ok(React.Children.toArray(activeTab.props.children).includes("Discover"));
   const cache = ui.uiStateCache;
   assert.equal(session.getSession().hotDealsSort, "for_you");
   await act(async () => nodes(bar).find(n => n.props.rgOptions).props.onChange({ data: "price_desc" }));

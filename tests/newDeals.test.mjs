@@ -224,6 +224,7 @@ test("New Deals leads with deals found since the last visit, then earlier days, 
     ],
   };
 
+  const firstVisit = logState;
   let seenUpdates = 0;
   let rerender;
   const gamesRef = { current: [] };
@@ -232,7 +233,7 @@ test("New Deals leads with deals found since the last visit, then earlier days, 
   t.after(() => act(async () => root.unmount()));
 
   let captured;
-  function Capture({ filterMode = "any", onFilterChange }) {
+  function Capture({ filterMode = "any" }) {
     const [, bump] = React.useState(0);
     rerender = () => bump(n => n + 1);
     const journal = {
@@ -250,7 +251,6 @@ test("New Deals leads with deals found since the last visit, then earlier days, 
       journal,
       games,
       filterMode,
-      onFilterChange,
       country: "GB",
       hltbDisplay: "main",
       cardsPerRow: 2,
@@ -301,21 +301,24 @@ test("New Deals leads with deals found since the last visit, then earlier days, 
   await act(async () => root.render(React.createElement(Capture, { filterMode: "near_low" })));
   assert.deepEqual(cardIds(), [10, 30, 40, 50]);
 
-  // The filter row shows how many games each tier lists and reports the choice.
-  const chosen = [];
-  const chips = () => allNodes(captured).filter((n) => n.props?.["aria-pressed"] !== undefined);
-  assert.equal(chips().length, 0);
-  await act(async () => root.render(React.createElement(Capture, { filterMode: "near_low", onFilterChange: (m) => chosen.push(m) })));
-  assert.deepEqual(chips().map(text), ["Any price drop (5)", "Great deals (4)R3", "All-time low (2)"]);
-  assert.deepEqual(chips().map((c) => c.props["aria-pressed"]), [false, true, false]);
-  chips()[2].props.onActivate();
-  assert.deepEqual(chosen, ["all_time_low"]);
-  const { nextNewDealsFilter } = load("ChangeLog.tsx", {
-    react: React, "./GameCard": { GameCard: FakeGameCard }, "./types": typesMod, "./changes": changesMod, "./utils": utils,
-    "./userData": {}, "@decky/api": { toaster: {} },
-  });
-  assert.deepEqual(["any", "near_low", "all_time_low", undefined].map(nextNewDealsFilter),
+  // The filters moved to the toolbar's section bar (LT / RT), which shows how many games each lists.
+  assert.equal(allNodes(captured).filter((n) => n.props?.["aria-pressed"] !== undefined).length, 0);
+  const nowSec = Math.floor(now / 1000);
+  assert.deepEqual(changesMod.countNewDealsByFilter(logState, games, false, nowSec, now - 3600_000),
+    { any: 5, near_low: 4, all_time_low: 2 });
+  assert.deepEqual(changesMod.NEW_DEALS_FILTERS.map(f => f.label), ["Any price drop", "Great deals", "All-time low"]);
+  assert.deepEqual(["any", "near_low", "all_time_low", undefined].map(mode => changesMod.stepNewDealsFilter(mode, 1)),
     ["near_low", "all_time_low", "any", "all_time_low"]);
+  assert.deepEqual(["any", "near_low", "all_time_low"].map(mode => changesMod.stepNewDealsFilter(mode, -1)),
+    ["all_time_low", "any", "near_low"]);
+
+  // Quick Access previews the best deals found since the last visit, lows first.
+  const top = (log, filter, limit = 3) => changesMod.topUnseenDeals(log, games, filter, false, nowSec, limit)
+    .map(deal => deal.game.appId);
+  assert.deepEqual(top(firstVisit, "any"), [10, 20]);
+  assert.deepEqual(top(firstVisit, "any", 1), [10]);
+  assert.deepEqual(top(firstVisit, "all_time_low"), [10]);
+  assert.deepEqual(top(logState, "any"), [], "nothing is new once the seen time passes the deals");
 
   // A live offer wins over a later, lower price that has ended.
   const before = logState;

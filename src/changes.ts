@@ -48,6 +48,19 @@ export function normalizeNewDealsFilter(value: unknown): NewDealsFilterMode {
   return "near_low";
 }
 
+/** The New Deals filters, in the order LT / RT step through them. */
+export const NEW_DEALS_FILTERS: readonly { mode: NewDealsFilterMode; label: string }[] = [
+  { mode: "any", label: "Any price drop" },
+  { mode: "near_low", label: "Great deals" },
+  { mode: "all_time_low", label: "All-time low" },
+];
+
+/** The neighbouring New Deals filter, wrapping at either end. */
+export function stepNewDealsFilter(current: unknown, step: -1 | 1): NewDealsFilterMode {
+  const index = NEW_DEALS_FILTERS.findIndex(({ mode }) => mode === normalizeNewDealsFilter(current));
+  return NEW_DEALS_FILTERS[(index + step + NEW_DEALS_FILTERS.length) % NEW_DEALS_FILTERS.length].mode;
+}
+
 export function normalizeNotifyMode(value: unknown): NotifyMode {
   if (value === "all_time_low" || value === "historical_low") return "all_time_low";
   if (value === "near_low" || value === "deals" || value === true) return "near_low";
@@ -200,6 +213,27 @@ export function newDealsSections(
     ...days.values(),
     ...(ended.length ? [{ key: "ended", kind: "ended" as const, title: "Ended", deals: ended }] : []),
   ];
+}
+
+/** How many games New Deals lists under each filter. */
+export function countNewDealsByFilter(
+  log: Journal, games: WishlistGame[], complete: boolean, nowSec: number, newAfter: number
+): Record<NewDealsFilterMode, number> {
+  const counts = {} as Record<NewDealsFilterMode, number>;
+  for (const { mode } of NEW_DEALS_FILTERS) {
+    counts[mode] = newDealsSections(log, games, mode, complete, nowSec, newAfter)
+      .reduce((total, section) => total + section.deals.length, 0);
+  }
+  return counts;
+}
+
+/** The best deals found since the last visit, for the Quick Access preview. */
+export function topUnseenDeals(
+  log: Journal, games: WishlistGame[], filter: NewDealsFilterMode | undefined, complete: boolean,
+  nowSec: number, limit: number
+): ListedDeal[] {
+  const [first] = newDealsSections(log, games, normalizeNewDealsFilter(filter), complete, nowSec, log.seen);
+  return first?.kind === "new" ? first.deals.slice(0, limit) : [];
 }
 
 export const emptyJournal = (): Journal => ({ previous: {}, events: [], seen: 0 });

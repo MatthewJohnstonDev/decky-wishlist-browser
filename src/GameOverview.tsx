@@ -3,9 +3,10 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { call } from "@decky/api";
 import { DialogButton, Focusable } from "@decky/ui";
 import type { MediaPlayerClass } from "dashjs";
-import { FaCloud, FaTrophy, FaGamepad, FaUsers, FaUser, FaGlobe, FaTools, FaRegClock, FaCheckCircle, FaTv, FaExpand, FaCompress, FaPlay, FaPause, FaVolumeMute, FaVolumeUp, FaSteam, FaThumbsUp, FaThumbsDown } from "react-icons/fa";
+import { FaCloud, FaTrophy, FaGamepad, FaUsers, FaUser, FaGlobe, FaTools, FaRegClock, FaCheckCircle, FaTv, FaExpand, FaCompress, FaPlay, FaPause, FaVolumeMute, FaVolumeUp, FaSteam, FaThumbsUp, FaThumbsDown, FaChevronLeft, FaChevronRight } from "react-icons/fa";
 import { SiProtondb } from "react-icons/si";
 import { DeckCompatIcon } from "./DeckCompatIcon";
+import { ButtonHint } from "./inputMode";
 import type { WishlistGame, HltbData } from "./types";
 import { formatHltbHours, getDeckCompatInfo } from "./utils";
 import { openWebUrl } from "./steamClient";
@@ -93,13 +94,33 @@ function useProfile(props: Props, showDeck: boolean) {
     checkingDeck: showDeck && deck === undefined };
 }
 
+// Steam lists each trailer as DASH in H.264 and AV1, plus HLS. Its browser can lack one of the DASH
+// codecs (Steam's client build in late 2026 reports no H.264 for MediaSource), and dash.js then
+// drops the video and plays only the sound.
+const DASH_CODECS = { h264: 'video/mp4; codecs="avc1.640029"', av1: 'video/mp4; codecs="av01.0.08M.08"' };
+
+/** Move DASH sources whose video this browser says it can't decode to the end, keeping the order otherwise. */
+export function orderTrailerSources(
+  sources: string[],
+  mediaSource: { isTypeSupported?: (type: string) => boolean } | undefined = window.MediaSource,
+): string[] {
+  const unsupported = (url: string) => {
+    let path: string;
+    try { path = new URL(url).pathname; } catch { return false; }
+    if (!path.endsWith(".mpd") || typeof mediaSource?.isTypeSupported !== "function") return false;
+    return !mediaSource.isTypeSupported(/av1/i.test(path) ? DASH_CODECS.av1 : DASH_CODECS.h264);
+  };
+  return [...sources.filter(url => !unsupported(url)), ...sources.filter(unsupported)];
+}
+
 function TrailerVideo({ movie, muted, playing, onPlaying, onFailure }: {
   movie: Trailer; muted: boolean; playing: boolean;
   onPlaying: (state: boolean) => void; onFailure: () => void;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
   const [source, setSource] = useState(0);
-  const src = movie.sources[source];
+  const sources = useMemo(() => orderTrailerSources(movie.sources), [movie.sources]);
+  const src = sources[source];
   const [ready, setReady] = useState(false);
   // Keep the user's play/pause choice separate from temporary scroll pauses.
   // The viewport observer also accounts for clipping by the inner Details scroller.
@@ -129,9 +150,11 @@ function TrailerVideo({ movie, muted, playing, onPlaying, onFailure }: {
       setSource(n => n + 1);
     };
     // Try a fallback sooner when the first source stalls.
-    const timer = window.setTimeout(fail, source + 1 < movie.sources.length ? 6000 : 15000);
+    const timer = window.setTimeout(fail, source + 1 < sources.length ? 6000 : 15000);
     const loaded = () => {
       if (!active) return;
+      // Sound without a picture means the browser couldn't decode this format's video. Try the next.
+      if (video.videoWidth === 0 && video.videoHeight === 0) { fail(); return; }
       window.clearTimeout(timer);
       setReady(true);
     };
@@ -169,7 +192,7 @@ function TrailerVideo({ movie, muted, playing, onPlaying, onFailure }: {
       video.removeAttribute("src");
       video.load();
     };
-  }, [src, source, movie.sources.length]);
+  }, [src, source, sources.length]);
   useEffect(() => {
     const video = ref.current;
     if (!video || !ready) return;
@@ -262,7 +285,9 @@ function Gallery({ data, game, mediaRef, onPlayAction, cinema, toggleCinema, aut
       {active && !playing && <span className="dwb-play">{error ? "Trailer unavailable · Retry" : <FaPlay />}</span>}
     </div>
     <Focusable flow-children="row" className="dwb-media-controls">
-      {total > 1 && <DialogButton onClick={() => move(index - 1)} aria-label="Previous media"><span className="dwb-bumper">LB</span></DialogButton>}
+      {total > 1 && <DialogButton onClick={() => move(index - 1)} aria-label="Previous media">
+        <ButtonHint button="LT" className="dwb-bumper" label="Previous media" pointer={<FaChevronLeft className="dwb-nav-glyph" aria-hidden="true" />} />
+      </DialogButton>}
       {active && <DialogButton className="dwb-trailer-control" onClick={play} aria-label={playing ? "Pause" : "Play trailer"}>
         {playing ? <FaPause /> : <FaPlay />}
       </DialogButton>}
@@ -291,7 +316,9 @@ function Gallery({ data, game, mediaRef, onPlayAction, cinema, toggleCinema, aut
       <DialogButton className="dwb-expand" aria-label={cinema ? "Exit fullscreen" : "Fullscreen"} onClick={toggleCinema}>
         {cinema ? <FaCompress /> : <FaExpand />}
       </DialogButton>
-      {total > 1 && <DialogButton onClick={() => move(index + 1)} aria-label="Next media"><span className="dwb-bumper">RB</span></DialogButton>}
+      {total > 1 && <DialogButton onClick={() => move(index + 1)} aria-label="Next media">
+        <ButtonHint button="RT" className="dwb-bumper" label="Next media" pointer={<FaChevronRight className="dwb-nav-glyph" aria-hidden="true" />} />
+      </DialogButton>}
     </Focusable>
   </div>;
 }

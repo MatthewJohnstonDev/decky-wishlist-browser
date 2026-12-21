@@ -298,9 +298,7 @@ export interface IgnoredAppEntry {
   ignoredAt: number;
 }
 
-export type BrowserTab = "wishlist" | "hot_deals" | "calendar";
-
-export type WishlistSubTab = "all" | "new_deals";
+export type BrowserTab = "wishlist" | "new_deals" | "hot_deals" | "calendar";
 
 export type CalendarSubTab = "upcoming" | "recent";
 

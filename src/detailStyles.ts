@@ -14,7 +14,7 @@ export const DETAIL_CSS = `
 .dwb-backdrop img:last-child { animation:dwb-reveal .5s ease-in-out; }
 .dwb-backdrop::after { content:""; background:linear-gradient(#0c1b2bd9,#0b1928ed 56%,#101b27); }
 .dwb-cinema .dwb-backdrop { display:none; }
-/* Keep text readable throughout rapid LT/RT navigation. Leave focus targets still. */
+/* Keep text readable throughout rapid LB/RB navigation. Leave focus targets still. */
 @media (prefers-reduced-motion:no-preference) {
   .dwb-detail-page :is(.dwb-detail-name,.dwb-header-price,.dwb-copy-clip span,
     .dwb-detail-badges,.dwb-in-family,.dwb-hltb strong,.dwb-game-info dd) {
@@ -145,13 +145,20 @@ export const DETAIL_CSS = `
 .dwb-media-thumb svg { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); color:white; filter:drop-shadow(0 1px 3px black); }
 .dwb-details .dwb-media-strip button.dwb-media-thumb:is([aria-current=true],:hover,.gpfocus) { opacity:1; }
 .dwb-details .dwb-media-strip button.dwb-media-thumb[aria-current=true] { box-shadow:0 0 0 2px rgb(var(--dwb-accent)); }
-.dwb-details :is(.dwb-detail-nav,.dwb-media-controls) button:has(.dwb-bumper) {
+.dwb-details :is(.dwb-detail-nav,.dwb-media-controls) button:has(.dwb-bumper,.dwb-nav-glyph) {
   background:transparent !important; padding:.15em !important; min-height:0 !important;
 }
 .dwb-details button .dwb-bumper { display:block; font-size:.88em; }
 .dwb-details button .dwb-bumper:first-child { border-radius:10px 4px 4px 4px; }
 .dwb-details button[aria-label^="Next"] .dwb-bumper { border-radius:4px 10px 4px 4px; }
+.dwb-details button .dwb-bumper.is-key { border-radius:4px; }
 .dwb-details button.gpfocus .dwb-bumper { background:#fff; color:#142434; }
+.dwb-details .dwb-nav-glyph { display:block; width:1.15em; height:1.15em; padding:.2em .45em; }
+.dwb-detail-tabs .dwb-tab-hint { flex:none; align-self:center; font-size:.78em; }
+/* Steam only draws focus for controllers and keyboards, so give the mouse hover feedback. */
+:root[data-dwb-input=pointer] .dwb-detail-tabs > div:not(.is-selected):hover,
+:root[data-dwb-input=pointer] .dwb-details .dwb-retail-row:not(.dwb-kicker):hover { background:#ffffff18; }
+:root[data-dwb-input=pointer] .dwb-details-content { scrollbar-color:rgba(var(--dwb-accent),.55) transparent; }
 .dwb-synopsis {
   /* Let the player set the grid row height, even with expanded or late-loading text. */
   contain:size; container:summary / inline-size; min-height:0; overflow-y:auto; scrollbar-width:thin; scroll-padding:.5em;

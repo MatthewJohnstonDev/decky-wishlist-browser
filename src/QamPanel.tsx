@@ -1,16 +1,39 @@
 import { requestWishlist } from "./wishlistRequest";
-import { countUnseenDeals, dealPriceScope, emptyJournal, observe, type Journal } from "./changes";
+import { countUnseenDeals, dealPriceScope, emptyJournal, observe, topUnseenDeals, type Journal, type ListedDeal } from "./changes";
 import { readDocument } from "./userData";
-import { isUnreleasedGame, summarizeWishlist } from "./utils";
+import { formatPrice, isUnreleasedGame, summarizeWishlist } from "./utils";
 import React, { useEffect, useMemo, useState } from "react";
 import { call, toaster } from "@decky/api";
-import { ButtonItem, Field, Navigation, PanelSection, PanelSectionRow } from "@decky/ui";
+import { ButtonItem, DialogButton, Field, Navigation, PanelSection, PanelSectionRow } from "@decky/ui";
 import { getSession, updateSession, useSessionField } from "./browserSession";
 import { openSettings } from "./ViewModal";
 import { detectCountryCode, detectCurrentSteamId, fetchSteamFamilyLibrary, readClientWishlistAppIds } from "./steamClient";
 import { WISHLIST_ROUTE, type WishlistSettings } from "./types";
 import { cacheFamilyLibrary, applyWishlistResponseToCache, getWishlistRequestKey, selectBrowserAccount,
   uiStateCache, useCachedField, WISHLIST_CACHE_TTL_MS } from "./uiStateCache";
+
+/** How many of the new deals Quick Access lists. The browser shows the rest. */
+const QAM_DEALS = 3;
+
+const QAM_CSS = `
+.dwb-qam-deals { display:flex; flex-direction:column; gap:6px; }
+.dwb-qam-deal.DialogButton { display:flex; align-items:center; gap:10px; min-width:0; padding:6px 8px; text-align:left; }
+.dwb-qam-deal img { flex:none; width:72px; height:34px; object-fit:cover; border-radius:3px; background:#0003; }
+.dwb-qam-deal-text { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; }
+.dwb-qam-deal-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; }
+.dwb-qam-deal-price { font-size:12px; opacity:.85; }
+.dwb-qam-deal-tier { flex:none; font-size:11px; font-weight:700; }
+.dwb-qam-deal-tier[data-tier=record] { color:#ffda70; }
+.dwb-qam-deal-tier[data-tier=near] { color:#83e6bf; }
+`;
+
+function dealPrice({ change, game }: ListedDeal): string {
+  const currency = change.currency ?? game.currency ?? undefined;
+  const cents = change.priceCents ?? game.priceCents;
+  const price = cents != null && currency ? formatPrice(cents, currency) : "";
+  const discount = change.discountPct ?? game.discountPct;
+  return [discount ? `−${discount}%` : "", price].filter(Boolean).join(" · ");
+}
 
 export const QamPanel: React.FC = () => {
   const [settings, setSettings] = useSessionField("settings");
@@ -33,7 +56,7 @@ export const QamPanel: React.FC = () => {
     return () => { current = false; };
   }, [account]);
 
-  const summary = useMemo(() => {
+  const { summary, deals } = useMemo(() => {
     const now = Date.now();
     const released = games.filter(game => !isUnreleasedGame(game, now / 1000));
     const { onSaleCount } = summarizeWishlist(released, now / 1000);
@@ -41,8 +64,11 @@ export const QamPanel: React.FC = () => {
     const preview = account && history?.account === account
       ? observe(history.log, games, country, dealPriceScope(configured, settings), !itadError, now) : null;
     const unseen = preview && countUnseenDeals(preview, games, settings.newDealsFilter, now / 1000);
-    return <>{released.length} released · {games.length - released.length} upcoming<br />
-      {onSaleCount} on sale{unseen != null && ` · ${unseen} new ${unseen === 1 ? "deal" : "deals"}`}</>;
+    return {
+      summary: <>{released.length} released · {games.length - released.length} upcoming<br />
+        {onSaleCount} on sale{unseen != null && ` · ${unseen} new ${unseen === 1 ? "deal" : "deals"}`}</>,
+      deals: preview ? topUnseenDeals(preview, games, settings.newDealsFilter, !itadError, now / 1000, QAM_DEALS) : [],
+    };
   }, [games, account, history, country, configured, settings, itadError]);
 
   const prefetchWishlistInBackground = async (loadedSettings: WishlistSettings) => {
@@ -112,9 +138,10 @@ export const QamPanel: React.FC = () => {
       .catch(() => setReady(true));
   }, [detectedSteamId]);
 
-  const handleOpenWishlist = () => {
+  const handleOpenWishlist = (appId?: number) => {
     // Each visit lists the deals found since the last one as new.
-    updateSession({ newDealsSince: null });
+    updateSession(appId == null ? { newDealsSince: null }
+      : { newDealsSince: null, activeTab: "new_deals", openDetails: appId });
     // Decky needs the focused window until navigation starts in Big Picture.
     Navigation.Navigate(WISHLIST_ROUTE);
     try {
@@ -163,20 +190,44 @@ export const QamPanel: React.FC = () => {
         </PanelSectionRow>
 
         <PanelSectionRow>
-          <ButtonItem layout="below" onClick={handleOpenWishlist}>
+          <ButtonItem layout="below" onClick={() => handleOpenWishlist()}>
             Open Wishlist Browser
+          </ButtonItem>
+        </PanelSectionRow>
+
+        {deals.length > 0 && <PanelSectionRow>
+          <style>{QAM_CSS}</style>
+          <div className="dwb-qam-deals" aria-label="New deals">
+            {deals.map(deal => {
+              const { change, game } = deal;
+              const tier = change.historicalLow ? "record" : change.nearLow ? "near" : null;
+              return (
+                <DialogButton key={game.appId} className="dwb-qam-deal"
+                  onClick={() => handleOpenWishlist(game.appId)}
+                  onOKActionDescription="Deals & Details">
+                  <img src={game.capsuleImage || game.headerImage} alt="" loading="lazy" />
+                  <span className="dwb-qam-deal-text">
+                    <span className="dwb-qam-deal-name">{game.name}</span>
+                    <span className="dwb-qam-deal-price">{dealPrice(deal)}</span>
+                  </span>
+                  {tier && <span className="dwb-qam-deal-tier" data-tier={tier}>
+                    {tier === "record" ? "★ Low" : "Near low"}
+                  </span>}
+                </DialogButton>
+              );
+            })}
+          </div>
+        </PanelSectionRow>}
+
+        <PanelSectionRow>
+          <ButtonItem layout="below" onClick={() => openSettings("services")}>
+            Settings
           </ButtonItem>
         </PanelSectionRow>
 
         <PanelSectionRow>
           <ButtonItem layout="below" disabled={busy} onClick={handleRefreshWishlist}>
             {busy ? "Working..." : "Refresh Wishlist"}
-          </ButtonItem>
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <ButtonItem layout="below" onClick={() => openSettings("services")}>
-            Settings
           </ButtonItem>
         </PanelSectionRow>
       </PanelSection>

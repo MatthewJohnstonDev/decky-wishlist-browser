@@ -10,7 +10,6 @@ export function useWishlistNavigation(
 ) {
   const [activeTab, setActiveTab] = useSessionField("activeTab");
   const [calendarSubTab, setCalendarSubTab] = useSessionField("calendarSubTab");
-  const [wishlistSubTab, setWishlistSubTab] = useSessionField("wishlistSubTab");
   const [hotDealsSort] = useSessionField("hotDealsSort");
   const enteringBrowser = useRef(true);
   const bumperTarget = useRef<HTMLElement | null>(null);
@@ -90,16 +89,11 @@ export function useWishlistNavigation(
       setScrollTopGuarded(scrollContainerRef.current, savedTop);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [loading, activeTab, wishlistSubTab, isNewDeals, calendarSubTab, setScrollTopGuarded]);
+  }, [loading, activeTab, isNewDeals, calendarSubTab, setScrollTopGuarded]);
 
-  const chooseNewDeals = useCallback(() => {
-    shouldRestoreScrollRef.current = false;
-    keepToolbarVisibleRef.current = true;
-    setWishlistSubTab("new_deals");
-  }, [setWishlistSubTab]);
   return {
     enteringBrowser, bumperTarget, scrollContainerRef, restoringScrollRef, setScrollTopGuarded,
-    handleSelectTab, handleSelectCalendarSubTab, chooseNewDeals,
+    handleSelectTab, handleSelectCalendarSubTab,
   };
 }
 

@@ -1,7 +1,6 @@
 import { useCallback, useSyncExternalStore, type SetStateAction } from "react";
 import { DEFAULT_SETTINGS, type BrowserTab, type CalendarSubTab, type DiscoverOrder,
-  type HotDealsSortMode, type SortMode, type WishlistFilters, type WishlistSettings,
-  type WishlistSubTab } from "./types.ts";
+  type HotDealsSortMode, type SortMode, type WishlistFilters, type WishlistSettings } from "./types.ts";
 
 export const DEFAULT_FILTERS: WishlistFilters = {
   onSaleOnly: false,
@@ -18,7 +17,6 @@ export const DEFAULT_FILTERS: WishlistFilters = {
 
 interface BrowserSession {
   activeTab: BrowserTab;
-  wishlistSubTab: WishlistSubTab;
   calendarSubTab: CalendarSubTab;
   filters: WishlistFilters;
   sortMode: SortMode;
@@ -35,11 +33,12 @@ interface BrowserSession {
   discoverRevision: number;
   /** Deals found after this time are listed as new until the browser is next opened from Quick Access. */
   newDealsSince: { account: string; at: number } | null;
+  /** A game chosen in Quick Access. The browser opens its Deals & Details once the list has loaded. */
+  openDetails: number | null;
 }
 
 const freshSession = (): BrowserSession => ({
   activeTab: "wishlist",
-  wishlistSubTab: "all",
   calendarSubTab: "upcoming",
   filters: { ...DEFAULT_FILTERS },
   sortMode: "discount",
@@ -55,6 +54,7 @@ const freshSession = (): BrowserSession => ({
   pricingRevision: 0,
   discoverRevision: 0,
   newDealsSince: null,
+  openDetails: null,
 });
 
 let session = freshSession();

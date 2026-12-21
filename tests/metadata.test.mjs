@@ -157,10 +157,15 @@ test("Discover respects disabled autoFetchHltb even when sorted by Shortest to B
 test("Wishlist keeps country and both active scans visible together, then removes completed scans", async t => {
   const view = await mount(t, { length: "short", count: 6, showMc: true });
   const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
-  const summary = () => nodes(view.page).find(n => n.props.className === "dwb-summary");
+  // The summary sits in the toolbar's bottom bar, beside the filters and tools.
+  const summary = () => {
+    const toolbar = nodes(view.page).find(n => n.type.name === "BrowserToolbar");
+    return nodes(toolbar.type(toolbar.props)).find(n => n.props.className === "dwb-summary");
+  };
   const progress = () => nodes(summary()).find(n => n.props.className === "dwb-scan-status")?.props.children;
   await act(async () => updateSession({ sortMode: "metacritic" }));
-  assert.ok(React.Children.toArray(summary().props.children).includes(" · US"));
+  const [text] = React.Children.toArray(summary().props.children);
+  assert.ok(React.Children.toArray(text.props.children).includes(" · US"));
   assert.equal(progress(), "Checking playtimes · Scanning MC 0/6");
   await view.finish("hltb");
   assert.equal(progress(), "Scanning MC 0/6");

@@ -116,6 +116,23 @@ test("shared cards render the selected fields, preserve calendar dates and keep 
   modal.props.actions.find(([label]) => label === "Add to Wishlist")[1]();
   modal.props.actions.find(([label]) => label.startsWith("Ignore"))[1]();
   assert.deepEqual(calls, ["store", "store", "add", "options"]);
+
+  // With the All-time low field on, the cover shows the deal tier: gold at a record low, mint near it.
+  const withLow = (priceCents, layout = "grid") => render({ view: { layout, fields: ["low"] },
+    game: { ...game, itad: { ...game.itad, lowest: { priceCents, currency: "USD" } } } });
+  const record = withLow(1000);
+  assert.match(record, /class="dwb-deal-tier" data-tier="record" data-short="★">★ All-time low</);
+  assert.doesNotMatch(record, /Low \$10\.00/, "a record low doesn't repeat its own price");
+  const near = withLow(900);
+  assert.match(near, /data-tier="near" data-short="≈">Near low</);
+  assert.match(near, /Low \$9\.00/);
+  const far = withLow(500);
+  assert.doesNotMatch(far, /dwb-deal-tier/);
+  assert.match(far, /Low \$5\.00/);
+  assert.match(withLow(1000, "list"), /data-short="★"/);
+  assert.doesNotMatch(render({ view: { layout: "grid", fields: [] },
+    game: { ...game, itad: { ...game.itad, lowest: { priceCents: 1000, currency: "USD" } } } }), /dwb-deal-tier/,
+    "no tier when the All-time low field is off");
 });
 
 test("collection manager saves membership and restores a named selection after reopening", async (t) => {
@@ -263,13 +280,14 @@ test("idle cover prefetch is bounded, skips duplicates and cancels when Details 
   assert.equal(idle.size, 0);
 });
 
-test("Settings applies display and functionality choices together, supports LB/RB tabs, and guards List columns", async t => {
+test("Settings saves each display and functionality choice as it's made, supports LB/RB tabs, and guards List columns", async t => {
   const view = await mount(t, { ready:true });
   const { ViewModal } = load("ViewModal.tsx", { react:React });
   const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
-  let tree, saved;
+  let tree;
+  const saves = [];
   function Settings() {
-    tree = ViewModal({ initial:types.DEFAULT_VIEW, settings:types.DEFAULT_SETTINGS, onSave:async patch => { saved = patch; } });
+    tree = ViewModal({ initial:types.DEFAULT_VIEW, settings:types.DEFAULT_SETTINGS, onSave:async patch => { saves.push(patch); } });
     return null;
   }
   await view.render(React.createElement(Settings));
@@ -279,6 +297,7 @@ test("Settings applies display and functionality choices together, supports LB/R
 
   // Display tab: select 4 columns and Main + Extras HLTB style
   await click("4");
+  assert.deepEqual(saves, [{ cardsPerRow:4 }], "each choice saves straight away");
   await click("Main + Extras");
 
   // Switching to List disables Cards per row pills, switching back re-enables them
@@ -286,6 +305,8 @@ test("Settings applies display and functionality choices together, supports LB/R
   const col4InList = nodes(tree).find(n => n.props.onClick && nodes(n).some(c => React.Children.toArray(c.props.children).includes("4")));
   assert.equal(col4InList.props["aria-disabled"], true);
   await click("Grid");
+  assert.deepEqual(saves.slice(-2).map(patch => patch.cardView), [
+    { ...types.DEFAULT_VIEW, layout:"list" }, types.DEFAULT_VIEW]);
 
   // Switch to Functionality tab via RB bumper
   await act(async () => {
@@ -304,11 +325,11 @@ test("Settings applies display and functionality choices together, supports LB/R
   });
   await clickInGroup("Show in New Deals", "Any price drop");
   await clickInGroup("Deal notifications", "All-time low");
-  assert.equal(saved, undefined);
-  await click("Apply");
-  assert.deepEqual(saved, { cardView:types.DEFAULT_VIEW, cardsPerRow:4, country:"GB", itadDrmFilter:"steam_gog",
+  assert.equal(saves.length, 10);
+  assert.deepEqual(Object.assign({}, ...saves), { cardView:types.DEFAULT_VIEW, cardsPerRow:4, country:"GB", itadDrmFilter:"steam_gog",
     hltbDisplay:"main_extra", defaultSort:"priority", autoFetchHltb:false,
     newDealsFilter:"any", newDealsNotify:"all_time_low" });
+  assert.ok(!nodes(tree).some(n => n.props.children === "Apply"));
 });
 
 test("ReleaseCalendarTab paginates large upcoming lists while preserving full section counts", async (t) => {

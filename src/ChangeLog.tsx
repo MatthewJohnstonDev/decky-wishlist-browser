@@ -21,6 +21,8 @@ import {
   observe,
   type Journal,
 } from "./changes";
+import { ButtonHint } from "./inputMode";
+import { alpha, token } from "./theme";
 import { chunkIntoRows, formatPrice, isUnreleasedGame } from "./utils";
 
 const PAGE_SIZE = 30;
@@ -102,8 +104,8 @@ export function markNewDealsSeen(account: string, log: Journal) {
 export interface ChangeLogProps {
   journal: ReturnType<typeof useJournal>;
   games: WishlistGame[];
+  /** The filter is chosen in the toolbar's section bar (LT / RT). */
   filterMode?: NewDealsFilterMode;
-  onFilterChange?: (mode: NewDealsFilterMode) => void;
   country?: string;
   hltbDisplay?: HltbDisplayMode;
   view?: CardView;
@@ -130,18 +132,6 @@ function dealNote(change: Change, ended: boolean) {
 
 const noopStore = () => {};
 
-const FILTERS: { mode: NewDealsFilterMode; label: string }[] = [
-  { mode: "any", label: "Any price drop" },
-  { mode: "near_low", label: "Great deals" },
-  { mode: "all_time_low", label: "All-time low" },
-];
-
-/** R3 steps through the filters: Any → Great deals → All-time low → Any. */
-export function nextNewDealsFilter(current: unknown): NewDealsFilterMode {
-  const index = FILTERS.findIndex(({ mode }) => mode === normalizeNewDealsFilter(current));
-  return FILTERS[(index + 1) % FILTERS.length].mode;
-}
-
 function filterDescription(mode: NewDealsFilterMode): string {
   if (mode === "all_time_low") return "all-time lows";
   if (mode === "any") return "price drops";
@@ -152,7 +142,6 @@ export function ChangeLog({
   journal,
   games,
   filterMode = "near_low",
-  onFilterChange,
   country = "US",
   hltbDisplay = "main",
   view = DEFAULT_VIEW,
@@ -183,10 +172,6 @@ export function ChangeLog({
   );
   const deals = useMemo(() => sections.flatMap(section => section.deals), [sections]);
   const fresh = sections[0]?.kind === "new" ? sections[0] : undefined;
-  const counts = useMemo(() => new Map(FILTERS.map(({ mode }) => [mode, mode === effectiveFilter
-    ? deals.length
-    : newDealsSections(log, games, mode, journal.complete, now, newAfter).reduce((n, s) => n + s.deals.length, 0)])),
-  [deals, log, games, effectiveFilter, journal.complete, now, newAfter]);
   const shownFilter = useRef(effectiveFilter);
   useEffect(() => {
     if (shownFilter.current === effectiveFilter) return;
@@ -244,8 +229,8 @@ export function ChangeLog({
       style={{
         fontSize: "11px",
         fontWeight: 700,
-        color: accent ? "#ffffff" : "#a7b6c4",
-        backgroundColor: accent ? "#1a9fff" : "rgba(255, 255, 255, 0.08)",
+        color: accent ? token.text : token.textMuted,
+        backgroundColor: accent ? token.link : alpha("white", 0.08),
         padding: "2px 8px",
         borderRadius: "999px",
       }}
@@ -256,11 +241,11 @@ export function ChangeLog({
   const caughtUp = (
     <div
       key="caught-up"
-      style={{ display: "flex", alignItems: "center", gap: "12px", color: "#8fa3b5", fontSize: "13px", margin: "4px 0" }}
+      style={{ display: "flex", alignItems: "center", gap: token.space3, color: token.textMuted, fontSize: "13px", margin: "4px 0" }}
     >
-      <span style={{ flex: 1, height: "1px", backgroundColor: "rgba(255,255,255,0.12)" }} />
+      <span style={{ flex: 1, height: "1px", backgroundColor: token.lineStrong }} />
       <span>{fresh ? "You’re caught up · Earlier deals" : `You’re caught up · No new ${label} since your last visit`}</span>
-      <span style={{ flex: 1, height: "1px", backgroundColor: "rgba(255,255,255,0.12)" }} />
+      <span style={{ flex: 1, height: "1px", backgroundColor: token.lineStrong }} />
     </div>
   );
 
@@ -269,43 +254,12 @@ export function ChangeLog({
       className="dwb-new-deals-shell"
       flow-children="column"
       navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-      style={{ display: "flex", flexDirection: "column", gap: "16px" }}
+      style={{ display: "flex", flexDirection: "column", gap: token.space4 }}
     >
-      {onFilterChange && (
-        <Focusable flow-children="row" style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
-          {FILTERS.map(({ mode, label }) => (
-            <Focusable
-              key={mode}
-              className={"dwb-chip" + (mode === effectiveFilter ? " dwb-chip-active" : "")}
-              focusClassName="dwb-focused"
-              aria-pressed={mode === effectiveFilter}
-              onActivate={() => onFilterChange(mode)}
-              onClick={() => onFilterChange(mode)}
-            >
-              {label} ({counts.get(mode)})
-              {mode === effectiveFilter && <span className="dwb-bumper dwb-bumper-hint" aria-label="Right stick click">R3</span>}
-            </Focusable>
-          ))}
-        </Focusable>
-      )}
-
-      {error && <span style={{ color: "#ffb4b4", fontSize: "13px" }}>Couldn’t save deal history. Refresh to retry.</span>}
+      {error && <span style={{ color: token.danger, fontSize: "13px" }}>Couldn’t save deal history. Refresh to retry.</span>}
 
       {!deals.length ? (
-        <div
-          style={{
-            backgroundColor: "rgba(255,255,255,0.04)",
-            border: "1px solid rgba(255,255,255,0.1)",
-            borderRadius: "10px",
-            padding: "28px",
-            maxWidth: "560px",
-            margin: "24px auto",
-            textAlign: "center",
-            color: "#c6d4df",
-            fontSize: "13.5px",
-            lineHeight: 1.5,
-          }}
-        >
+        <div className="dwb-empty" style={{ margin: "24px auto", fontSize: "13.5px", lineHeight: 1.5 }}>
           No {label} in the last 30 days. Open or refresh your wishlist later to catch new deals.
         </div>
       ) : (
@@ -315,22 +269,23 @@ export function ChangeLog({
             <React.Fragment key={section.key}>
               {fresh && section === visibleSections[1] && caughtUp}
               <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: token.space2 }}>
                   <span
                     data-section={section.kind}
-                    style={{ fontSize: section.kind === "new" ? "18px" : "16px", fontWeight: 700, color: "#ffffff" }}
+                    style={{ fontSize: section.kind === "new" ? "18px" : "16px", fontWeight: 700, color: token.text }}
                   >
                     {section.title}
                   </span>
                   {pill(section.shown, section.deals.length, section.kind === "new")}
                   {section.kind === "new" && (
-                    // Touch only. Controllers press X, so focus never lands on a button that disappears.
+                    // Mouse and touch only. Controllers press X, so focus never lands on a button that disappears.
                     <div
                       className="dwb-chip"
+                      role="button"
                       style={{ marginLeft: "auto" }}
                       onClick={() => markNewDealsSeen(account, log)}
                     >
-                      Mark all seen <span className="dwb-bumper dwb-bumper-hint" aria-label="X button">X</span>
+                      Mark all seen <ButtonHint button="X" />
                     </div>
                   )}
                 </div>
@@ -342,7 +297,7 @@ export function ChangeLog({
                     style={{
                       display: "grid",
                       gridTemplateColumns: `repeat(${cardsPerRow}, minmax(0, 1fr))`,
-                      gap: "16px",
+                      gap: token.space4,
                     }}
                   >
                     {row.map(({ game, change, ended }) => (

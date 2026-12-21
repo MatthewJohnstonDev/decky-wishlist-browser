@@ -2,7 +2,7 @@
 
 [Back to Wishlist Browser](../README.md)
 
-Open **Settings** in Quick Access, or press **Y** in the browser and switch to **Services & data** with **LB / RB**. Service toggles save immediately. For a typed API key or SteamID override, use **Save & test** or **Save** beside the field. Switching tabs keeps drafts. The footer names any unsaved fields. **Apply** saves Display and Browsing & deals and returns you to Services if a field still needs saving. Press **B** inside Storefronts or Ignored apps to return to Services.
+Open **Settings** in Quick Access, or press **Y** in the browser and switch to **Services & data** with **LB / RB**. Every choice in Settings saves as soon as you make it. A typed API key or SteamID override is the exception: use **Save & test** or **Save** beside the field. Switching tabs keeps what you typed, the footer names any unsaved field, and **Done** asks before discarding it. Press **B** inside Storefronts or Ignored apps to return to Services.
 
 ## IsThereAnyDeal prices
 

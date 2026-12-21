@@ -3,7 +3,7 @@ import { useDetailArt } from "./detailArt";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { call, toaster } from "@decky/api";
 import { DialogButton, Focusable, GamepadButton, showModal } from "@decky/ui";
-import { FaSteam, FaStore, FaUsers } from "react-icons/fa";
+import { FaChevronLeft, FaChevronRight, FaSteam, FaStore, FaUsers } from "react-icons/fa";
 import { SiEa, SiEpicgames, SiGogdotcom, SiHumblebundle, SiItchdotio, SiUbisoft } from "react-icons/si";
 import { ActionMenu, type ActionMenuItem } from "./GameCard";
 import { GameOverview, type MediaControls, type Profile } from "./GameOverview";
@@ -25,6 +25,7 @@ import { horizontalTarget, isInDetailTabs, nextGame, pagingFocus, previousGame, 
 import { DETAIL_CSS } from "./detailStyles";
 import { readTrailerPreference, saveTrailerPreference, type TrailerPreference } from "./trailerPreferences";
 import { SteamOptions } from "./SteamOptions";
+import { ButtonHint, useInputWatcher } from "./inputMode";
 
 const tabs = ["All Deals", "Price History", "Steam Reviews", "Metacritic"] as const;
 const sorts = ["Cheapest first", "Biggest discount", "Ending soon"] as const;
@@ -98,6 +99,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
   const media = useRef<MediaControls>(null);
   const [playAction, setPlayAction] = useState<string>();
   const panel = useRef<HTMLDivElement>(null);
+  useInputWatcher(panel);
   const [profiles] = useState(() => new DetailCache<Profile>(96, 120_000));
   const [deals] = useState(() => new DetailCache<GameDealsResponse>(24, 60_000, r => !r.itadError));
   const [family] = useState(() => new DetailCache<number>(48, 120_000));
@@ -311,17 +313,19 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
             }
             return;
           }
+          // As in the browser, the bumpers move between the outermost items (games) and the
+          // triggers between sections within one: the pricing tabs, or the trailer and screenshots.
           const { BUMPER_LEFT, BUMPER_RIGHT, TRIGGER_LEFT, TRIGGER_RIGHT } = GamepadButton;
           if (![BUMPER_LEFT, BUMPER_RIGHT, TRIGGER_LEFT, TRIGGER_RIGHT].includes(button)) return;
           event.stopPropagation();
           event.preventDefault();
           if (is_repeat) return;
-          if (button === TRIGGER_LEFT || button === TRIGGER_RIGHT) {
-            move(button === TRIGGER_LEFT ? -1 : 1, pagingFocus(panel.current, event.target));
+          if (button === BUMPER_LEFT || button === BUMPER_RIGHT) {
+            move(button === BUMPER_LEFT ? -1 : 1, pagingFocus(panel.current, event.target));
           } else if (!cinema && panel.current && isInDetailTabs(panel.current, event.target)) {
-            const step = button === BUMPER_LEFT ? -1 : 1;
+            const step = button === TRIGGER_LEFT ? -1 : 1;
             selectTab((tabIndex + step + tabs.length) % tabs.length);
-          } else media.current?.step(button === BUMPER_LEFT ? -1 : 1);
+          } else media.current?.step(button === TRIGGER_LEFT ? -1 : 1);
         }}>
         <div className="dwb-detail-layout">
           <div className="dwb-header-frame">
@@ -329,13 +333,15 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
               <div className="dwb-detail-nav">
                 {multiple && <DialogButton aria-label="Previous game" onOKActionDescription="Previous game"
                   disabled={index === 0} preferredFocus={pageFocus === previousGame} onClick={() => move(-1)}>
-                  <span className="dwb-bumper">LT</span>
+                  <ButtonHint button="LB" className="dwb-bumper" label="Previous game"
+                    pointer={<FaChevronLeft className="dwb-nav-glyph" aria-hidden="true" />} />
                 </DialogButton>}
                 <div className="dwb-detail-name" role="heading" aria-level={1} title={game.name}>{game.name}</div>
                 {multiple && <>
                   <DialogButton aria-label="Next game" onOKActionDescription="Next game"
                     disabled={index === sequence.length - 1} preferredFocus={pageFocus === nextGame} onClick={() => move(1)}>
-                    <span className="dwb-bumper">RT</span>
+                    <ButtonHint button="RB" className="dwb-bumper" label="Next game"
+                      pointer={<FaChevronRight className="dwb-nav-glyph" aria-hidden="true" />} />
                   </DialogButton>
                   <span className="dwb-game-position">{index + 1} / {sequence.length}</span>
                 </>}
@@ -363,6 +369,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
                 facts={overviewFacts} steamReviews={steamReviews} mcReviews={mcReviews}
                 mcScore={mcScore} mcUrl={mcUrl} onOpenReviews={openReviewTab} />
               <Focusable className="dwb-detail-tabs" flow-children="row">
+                <ButtonHint button="LT" className="dwb-bumper dwb-tab-hint" label="Previous tab" />
                 {tabs.map((label, i) => (
                   <Focusable key={label} focusClassName="dwb-highlight"
                     className={i === tabIndex ? "dwb-detail-tab is-selected" : "dwb-detail-tab"}
@@ -370,6 +377,7 @@ export const GameDetailsPage: React.FC<GameDetailsPageProps> = ({
                     {label}
                   </Focusable>
                 ))}
+                <ButtonHint button="RT" className="dwb-bumper dwb-tab-hint" label="Next tab" />
               </Focusable>
               <div className="dwb-price-panel">
                 {tab === "Steam Reviews" ? (

@@ -2,13 +2,14 @@ import { getSession, publishSettings, useSessionField } from "./browserSession";
 import { readTrailerPreference, saveTrailerPreference } from "./trailerPreferences";
 import { Divider, SettingsCard, ToggleRow } from "./settingsControls";
 import { ServiceSettings, type PendingServiceFields } from "./ServiceSettings";
-import { call } from "@decky/api";
+import { call, toaster } from "@decky/api";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useWheelHidesFocus } from "./wheelFocus";
+import { ButtonHint, useInputWatcher } from "./inputMode";
+import { THEME_ROOT } from "./theme";
 import {
   showModal, ConfirmModal,
   DialogBody,
-  DialogButton,
   DialogButtonPrimary,
   DialogFooter,
   Dropdown,
@@ -121,7 +122,7 @@ const PRESETS: Record<"Compact" | "Standard" | "Detailed", CardField[]> = {
   Detailed: ALL_FIELDS,
 };
 
-const SETTINGS_MODAL_CSS = `
+const SETTINGS_MODAL_CSS = THEME_ROOT + `
 .dwb-settings-modal {
   width: min(650px, calc(100vw - 80px)) !important;
   max-width: min(650px, calc(100vw - 80px)) !important;
@@ -193,6 +194,20 @@ const SETTINGS_MODAL_CSS = `
 }
 .dwb-settings-bumper.is-right {
   border-radius: 4px 9px 4px 4px;
+}
+.dwb-settings-bumper.is-key {
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.dwb-settings-modal {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+:root[data-dwb-input=pointer] .dwb-settings-modal {
+  scrollbar-color: rgba(var(--dwb-accent), 0.55) transparent;
+}
+:root[data-dwb-input=pointer] :is(.dwb-settings-tab, .dwb-settings-pill, .dwb-settings-check, .dwb-settings-toggle-row):not(.is-active):hover {
+  background: rgba(255, 255, 255, 0.07);
 }
 .dwb-settings-tab {
   flex: 1;
@@ -637,34 +652,63 @@ export function ViewModal({
   closeModal,
 }: Props) {
   const [sessionSettings] = useSessionField("settings");
-  const prevSessionSettingsRef = useRef(sessionSettings);
   const headerRef = useRef<HTMLDivElement>(null);
   useWheelHidesFocus(headerRef);
-  const [settings, setSettings] = useState(() => (syncSession ? sessionSettings : original));
-  const [initial, setInitial] = useState(() => (syncSession ? (sessionSettings.cardView ?? DEFAULT_VIEW) : initialView));
+  useInputWatcher(headerRef);
+  // What is saved. From QAM and the browser this follows the session, so settings that load
+  // after the modal opens still show up.
+  const [localSettings, setLocalSettings] = useState<WishlistSettings>(() => ({ ...original, cardView: initialView }));
+  const saved = syncSession ? sessionSettings : localSettings;
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [visitedServices, setVisitedServices] = useState(initialTab === "services");
   const [pendingFields, setPendingFields] = useState<PendingServiceFields>(null);
-  const [applied, setApplied] = useState(false);
   const serviceBack = useRef<(() => void) | null>(null);
   useEffect(() => { if (activeTab === "services") setVisitedServices(true); }, [activeTab]);
-  const [originalPlayback, setOriginalPlayback] = useState(() => ({
+  const [playback, setPlayback] = useState(() => ({
     autoplay: readTrailerPreference("autoplay"), sound: readTrailerPreference("sound"),
   }));
-  const [playback, setPlayback] = useState(originalPlayback);
   const playbackKeys = ["autoplay", "sound"] as const;
-  const playbackChanged = playbackKeys.some(key => originalPlayback[key] !== playback[key]);
-  const [changes, setChanges] = useState<Partial<WishlistSettings>>({});
-  const draft = { ...settings, ...changes };
-  const [layout, setLayout] = useState(initial.layout);
-  const [selected, setSelected] = useState<CardField[]>(initial.fields);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState(false);
 
+  // Every choice saves straight away. Changes still on their way show at once, and saves run
+  // one at a time so a quick run of choices arrives in order. If one fails, what is saved shows again.
+  const [unsaved, setUnsaved] = useState<Partial<WishlistSettings>>({});
+  const [status, setStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  const inFlight = useRef(0);
+  const failed = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => () => { mounted.current = false; }, []);
+  const draft = { ...saved, ...unsaved };
+  const view = draft.cardView ?? DEFAULT_VIEW;
+  const { layout, fields: selected } = view;
+
+  const commit = (patch: Partial<WishlistSettings>) => {
+    setUnsaved(prev => ({ ...prev, ...patch }));
+    setStatus("saving");
+    inFlight.current += 1;
+    queue.current = queue.current.then(async () => {
+      try {
+        await onSave(patch);
+        setLocalSettings(prev => ({ ...prev, ...patch }));
+      } catch {
+        failed.current = true;
+      }
+      inFlight.current -= 1;
+      if (inFlight.current > 0) return;
+      const ok = !failed.current;
+      failed.current = false;
+      setUnsaved({});
+      setStatus(ok ? "saved" : "error");
+      if (!ok && !mounted.current) toaster.toast({ title: "Wishlist Browser", body: "Couldn’t save settings." });
+    });
+  };
+  const setView = (next: Partial<CardView>) => commit({ cardView: { ...view, ...next } });
   const toggleField = (field: CardField) =>
-    setSelected((prev) =>
-      prev.includes(field) ? prev.filter((item) => item !== field) : [...prev, field]
-    );
+    setView({ fields: selected.includes(field) ? selected.filter(item => item !== field) : [...selected, field] });
+  const setPlaybackPreference = (key: typeof playbackKeys[number], value: boolean) => {
+    saveTrailerPreference(key, value);
+    setPlayback(prev => ({ ...prev, [key]: value }));
+  };
 
   const matchedPreset = useMemo(() => {
     for (const [name, items] of Object.entries(PRESETS)) {
@@ -675,60 +719,10 @@ export function ViewModal({
     return null;
   }, [selected]);
 
-  const cardViewChanged =
-    layout !== initial.layout ||
-    selected.length !== initial.fields.length ||
-    selected.some((f) => !initial.fields.includes(f));
-
-  const cardViewChangedRef = useRef(cardViewChanged);
-  cardViewChangedRef.current = cardViewChanged;
-
-  useEffect(() => {
-    if (!syncSession || sessionSettings === prevSessionSettingsRef.current) return;
-    prevSessionSettingsRef.current = sessionSettings;
-    setSettings(sessionSettings);
-    const nextView = sessionSettings.cardView ?? DEFAULT_VIEW;
-    setInitial(nextView);
-    if (!cardViewChangedRef.current) {
-      setLayout(nextView.layout);
-      setSelected(nextView.fields);
-    }
-  }, [syncSession, sessionSettings]);
-
-  const hasChanges = playbackChanged || cardViewChanged || Object.keys(changes).length > 0;
-
-  useEffect(() => {
-    if (!pendingFields || hasChanges) setApplied(false);
-  }, [pendingFields, hasChanges]);
-
-  const save = async () => {
-    setSaving(true);
-    setError(false);
-    try {
-      await onSave({ ...changes, cardView: { layout, fields: selected } });
-      for (const key of playbackKeys) {
-        if (playback[key] !== originalPlayback[key]) saveTrailerPreference(key, playback[key]);
-      }
-      if (pendingFields) {
-        setInitial({ layout, fields: selected });
-        if (!syncSession) setSettings(draft);
-        setApplied(true);
-        serviceBack.current?.();
-        setOriginalPlayback(playback);
-        setChanges({});
-        setSaving(false);
-        setActiveTab("services");
-      } else closeModal?.();
-    } catch {
-      setError(true);
-      setSaving(false);
-    }
-  };
-
   const close = () => {
     if (!pendingFields) return closeModal?.();
     showModal(<ConfirmModal strTitle="Discard unsaved changes?"
-      strDescription="The API key or SteamID still needs its own Save button. Closing discards all unsaved edits."
+      strDescription={`Your ${pendingFields} isn’t saved yet. It needs its own Save button in Services & data.`}
       strOKButtonText="Discard" strCancelButtonText="Keep editing" bDestructiveWarning onOK={() => closeModal?.()} />);
   };
   const back = () => {
@@ -754,16 +748,14 @@ export function ViewModal({
   const fieldsSummary = matchedPreset
     ? `${matchedPreset} · ${selected.length} ${selected.length === 1 ? "field" : "fields"}`
     : `Custom · ${selected.length} ${selected.length === 1 ? "field" : "fields"}`;
-  let footerSummary = `${layoutSummary} · ${selected.length} ${selected.length === 1 ? "field" : "fields"}`;
-  if (activeTab === "services") {
-    footerSummary = "Save API key and SteamID separately. Other changes save immediately.";
-    if (hasChanges) footerSummary = "Unsaved changes in Display / Browsing & deals";
-    else if (pendingFields) {
-      footerSummary = (applied ? "Preferences saved. " : "") + `Save your ${pendingFields} separately.`;
-    }
-  } else if (pendingFields) {
-    footerSummary = `Unsaved ${pendingFields} in Services & data`;
-  }
+  let footerSummary = "Changes save as you make them.";
+  if (status === "error") footerSummary = "Couldn’t save the last change, so it was undone.";
+  else if (status === "saving") footerSummary = "Saving…";
+  else if (pendingFields) {
+    footerSummary = activeTab === "services"
+      ? `Save your ${pendingFields} with its Save button.`
+      : `Unsaved ${pendingFields} in Services & data`;
+  } else if (status === "saved") footerSummary = "All changes saved.";
   const playtimeEnabled = selected.includes("playtime");
 
   return (
@@ -779,7 +771,7 @@ export function ViewModal({
           <div className="dwb-settings-title">
             <FaSlidersH color="#66c0f4" size={14} aria-hidden="true" />
             <span>Settings</span>
-            {(hasChanges || pendingFields) && <span className="dwb-settings-badge">Unsaved changes</span>}
+            {pendingFields && <span className="dwb-settings-badge">Unsaved changes</span>}
           </div>
         </div>
 
@@ -788,7 +780,7 @@ export function ViewModal({
           className="dwb-settings-tabs"
           navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
         >
-          <span className="dwb-settings-bumper" aria-hidden="true">LB</span>
+          <ButtonHint button="LB" className="dwb-settings-bumper" label="Previous tab" />
           <Focusable
             className={`dwb-settings-tab${activeTab === "display" ? " is-active" : ""}`}
             focusClassName="dwb-focused"
@@ -819,18 +811,14 @@ export function ViewModal({
             <FaGlobe size={12} aria-hidden="true" />
             <span>Services &amp; data</span>
           </Focusable>
-          <span className="dwb-settings-bumper is-right" aria-hidden="true">RB</span>
+          <ButtonHint button="RB" className="dwb-settings-bumper is-right" label="Next tab" />
         </Focusable>
 
         <DialogBody className="dwb-settings-body">
           {(visitedServices || activeTab === "services") && (
-            <ServiceSettings active={activeTab === "services"} back={serviceBack} onDirty={setPendingFields} onReset={saved => {
-              const nextView = saved.cardView ?? DEFAULT_VIEW;
-              setSettings(saved);
-              setInitial(nextView);
-              setChanges({});
-              setLayout(nextView.layout);
-              setSelected(nextView.fields);
+            <ServiceSettings active={activeTab === "services"} back={serviceBack} onDirty={setPendingFields} onReset={reset => {
+              setLocalSettings({ ...reset, cardView: reset.cardView ?? DEFAULT_VIEW });
+              setUnsaved({});
             }} />
           )}
           {activeTab === "services" ? null : activeTab === "display" ? (
@@ -853,8 +841,8 @@ export function ViewModal({
                       className={`dwb-settings-pill${layout === "grid" ? " is-active" : ""}`}
                       focusClassName="dwb-focused"
                       aria-pressed={layout === "grid"}
-                      onActivate={() => !saving && setLayout("grid")}
-                      onClick={() => !saving && setLayout("grid")}
+                      onActivate={() => setView({ layout: "grid" })}
+                      onClick={() => setView({ layout: "grid" })}
                     >
                       <FaThLarge size={11} aria-hidden="true" />
                       <span>Grid</span>
@@ -863,8 +851,8 @@ export function ViewModal({
                       className={`dwb-settings-pill${layout === "list" ? " is-active" : ""}`}
                       focusClassName="dwb-focused"
                       aria-pressed={layout === "list"}
-                      onActivate={() => !saving && setLayout("list")}
-                      onClick={() => !saving && setLayout("list")}
+                      onActivate={() => setView({ layout: "list" })}
+                      onClick={() => setView({ layout: "list" })}
                     >
                       <FaList size={11} aria-hidden="true" />
                       <span>List</span>
@@ -886,7 +874,7 @@ export function ViewModal({
                   <Focusable flow-children="row" className="dwb-settings-seg-group">
                     {CARDS_PER_ROW_OPTIONS.map((opt) => {
                       const active = draft.cardsPerRow === opt.data;
-                      const disabled = saving || layout === "list";
+                      const disabled = layout === "list";
                       return (
                         <Focusable
                           key={opt.data}
@@ -894,8 +882,8 @@ export function ViewModal({
                           focusClassName="dwb-focused"
                           aria-pressed={active}
                           aria-disabled={disabled}
-                          onActivate={() => !disabled && setChanges((prev) => ({ ...prev, cardsPerRow: opt.data }))}
-                          onClick={() => !disabled && setChanges((prev) => ({ ...prev, cardsPerRow: opt.data }))}
+                          onActivate={() => !disabled && commit({ cardsPerRow: opt.data })}
+                          onClick={() => !disabled && commit({ cardsPerRow: opt.data })}
                         >
                           <span>{opt.label}</span>
                           <small>{opt.hint}</small>
@@ -928,8 +916,8 @@ export function ViewModal({
                           className={`dwb-settings-pill${active ? " is-active" : ""}`}
                           focusClassName="dwb-focused"
                           aria-pressed={active}
-                          onActivate={() => !saving && setSelected(items)}
-                          onClick={() => !saving && setSelected(items)}
+                          onActivate={() => setView({ fields: items })}
+                          onClick={() => setView({ fields: items })}
                         >
                           <span>{name}</span>
                         </Focusable>
@@ -958,8 +946,8 @@ export function ViewModal({
                               className={`dwb-settings-check${checked ? " is-active" : ""}`}
                               focusClassName="dwb-focused"
                               aria-pressed={checked}
-                              onActivate={() => !saving && toggleField(field)}
-                              onClick={() => !saving && toggleField(field)}
+                              onActivate={() => toggleField(field)}
+                              onClick={() => toggleField(field)}
                             >
                               <span className="dwb-settings-check-box" aria-hidden="true">
                                 {checked && <FaCheck size={10} />}
@@ -996,8 +984,8 @@ export function ViewModal({
                           className={`dwb-settings-pill${active ? " is-active" : ""}`}
                           focusClassName="dwb-focused"
                           aria-pressed={active}
-                          onActivate={() => !saving && setChanges((prev) => ({ ...prev, hltbDisplay: opt.data }))}
-                          onClick={() => !saving && setChanges((prev) => ({ ...prev, hltbDisplay: opt.data }))}
+                          onActivate={() => commit({ hltbDisplay: opt.data })}
+                          onClick={() => commit({ hltbDisplay: opt.data })}
                         >
                           <span>{opt.label}</span>
                         </Focusable>
@@ -1009,10 +997,10 @@ export function ViewModal({
               <SettingsCard icon={<FaVideo size={10} aria-hidden="true" />} title="Game trailers" meta="This device">
                 {playbackKeys.map((key, index) => <React.Fragment key={key}>
                   {index > 0 && <Divider />}
-                  <ToggleRow disabled={saving}
+                  <ToggleRow
                     label={key === "autoplay" ? "Autoplay trailers" : "Trailer sound"}
                     desc={key === "autoplay" ? "Start the trailer when opening game details." : "The player’s speaker button also updates this setting."}
-                    checked={playback[key]} onChange={value => setPlayback(prev => ({ ...prev, [key]: value }))} />
+                    checked={playback[key]} onChange={value => setPlaybackPreference(key, value)} />
                 </React.Fragment>)}
               </SettingsCard>
             </>
@@ -1034,9 +1022,8 @@ export function ViewModal({
                     <Dropdown
                       rgOptions={DEFAULT_SORT_OPTIONS}
                       selectedOption={draft.defaultSort}
-                      disabled={saving}
                       onChange={(option) =>
-                        setChanges((previous) => ({ ...previous, defaultSort: option.data }))
+                        commit({ defaultSort: option.data })
                       }
                     />
                   </div>
@@ -1071,8 +1058,8 @@ export function ViewModal({
                           className={`dwb-settings-pill${active ? " is-active" : ""}`}
                           focusClassName="dwb-focused"
                           aria-pressed={active}
-                          onActivate={() => !saving && setChanges((prev) => ({ ...prev, newDealsFilter: opt.data }))}
-                          onClick={() => !saving && setChanges((prev) => ({ ...prev, newDealsFilter: opt.data }))}
+                          onActivate={() => commit({ newDealsFilter: opt.data })}
+                          onClick={() => commit({ newDealsFilter: opt.data })}
                         >
                           <span>{opt.label}</span>
                         </Focusable>
@@ -1104,8 +1091,8 @@ export function ViewModal({
                           className={`dwb-settings-pill${active ? " is-active" : ""}`}
                           focusClassName="dwb-focused"
                           aria-pressed={active}
-                          onActivate={() => !saving && setChanges((prev) => ({ ...prev, newDealsNotify: opt.data }))}
-                          onClick={() => !saving && setChanges((prev) => ({ ...prev, newDealsNotify: opt.data }))}
+                          onActivate={() => commit({ newDealsNotify: opt.data })}
+                          onClick={() => commit({ newDealsNotify: opt.data })}
                         >
                           <span>{opt.label}</span>
                         </Focusable>
@@ -1127,10 +1114,10 @@ export function ViewModal({
                   focusClassName="dwb-focused"
                   aria-pressed={draft.autoFetchHltb}
                   onActivate={() =>
-                    !saving && setChanges((prev) => ({ ...prev, autoFetchHltb: !draft.autoFetchHltb }))
+                    commit({ autoFetchHltb: !draft.autoFetchHltb })
                   }
                   onClick={() =>
-                    !saving && setChanges((prev) => ({ ...prev, autoFetchHltb: !draft.autoFetchHltb }))
+                    commit({ autoFetchHltb: !draft.autoFetchHltb })
                   }
                 >
                   <div className="dwb-settings-label-col">
@@ -1171,8 +1158,8 @@ export function ViewModal({
                           className={`dwb-settings-pill${active ? " is-active" : ""}`}
                           focusClassName="dwb-focused"
                           aria-pressed={active}
-                          onActivate={() => !saving && setChanges((prev) => ({ ...prev, itadDrmFilter: opt.data }))}
-                          onClick={() => !saving && setChanges((prev) => ({ ...prev, itadDrmFilter: opt.data }))}
+                          onActivate={() => commit({ itadDrmFilter: opt.data })}
+                          onClick={() => commit({ itadDrmFilter: opt.data })}
                         >
                           <span>{opt.label}</span>
                         </Focusable>
@@ -1192,9 +1179,8 @@ export function ViewModal({
                     <Dropdown
                       rgOptions={COUNTRY_OPTIONS}
                       selectedOption={draft.country}
-                      disabled={saving}
                       onChange={(option) =>
-                        setChanges((previous) => ({ ...previous, country: option.data }))
+                        commit({ country: option.data })
                       }
                     />
                   </div>
@@ -1207,9 +1193,9 @@ export function ViewModal({
             </>
           )}
 
-          {error && (
+          {status === "error" && (
             <div className="dwb-settings-error" role="alert">
-              Couldn&rsquo;t save settings. Please try again.
+              Couldn&rsquo;t save settings. Check that Decky is running, then try again.
             </div>
           )}
         </DialogBody>
@@ -1218,12 +1204,7 @@ export function ViewModal({
           <Focusable flow-children="row" className="dwb-settings-footer-bar">
             <span className="dwb-settings-summary" role="status">{footerSummary}</span>
             <Focusable flow-children="row" className="dwb-settings-footer-actions">
-              <DialogButton onClick={close}>{hasChanges || pendingFields ? "Cancel" : "Close"}</DialogButton>
-              {(activeTab !== "services" || hasChanges) && (
-                <DialogButtonPrimary disabled={saving || !hasChanges} onClick={save}>
-                  {saving ? "Saving…" : "Apply"}
-                </DialogButtonPrimary>
-              )}
+              <DialogButtonPrimary onClick={close}>Done</DialogButtonPrimary>
             </Focusable>
           </Focusable>
         </DialogFooter>

@@ -6,9 +6,9 @@ import test from "node:test";
 import React, { act } from "react";
 import * as ui from "../src/uiStateCache.ts";
 import * as utils from "../src/utils.ts";
-import { load, mount } from "./harness.mjs";
+import { inputMode, load, mount } from "./harness.mjs";
 
-test("Y opens Settings from the browser and bumper hints flank the three tabs", async (t) => {
+test("Y opens Settings from the browser and bumper hints flank the four tabs beside Back", async (t) => {
   const { page } = await mount(t, { ready: true });
   const children = (node) => React.Children.toArray(node.props.children).filter(React.isValidElement);
   const browser = children(page).find(node => node.props.onOptionsButton);
@@ -16,9 +16,11 @@ test("Y opens Settings from the browser and bumper hints flank the three tabs", 
   assert.equal(browser.props.onOptionsButton().type.name, "ViewModal");
   const toolbar = children(browser).find(node => node.type.name === "BrowserToolbar");
   const bar = children(toolbar.type(toolbar.props)).find(node => node.props.className === "dwb-tab-bar");
-  const tabs = children(children(bar)[0]);
-  assert.deepEqual(tabs.map(node => node.props.onActivate ? "tab" : node.props.children),
-    ["LB", "tab", "tab", "tab", "RB"]);
+  const [back, tabs, actions] = children(bar);
+  assert.equal(back.props["aria-label"], "Back");
+  assert.deepEqual(children(tabs).map(node => node.props.onActivate ? "tab" : node.props.button),
+    ["LB", "tab", "tab", "tab", "tab", "RB"]);
+  assert.deepEqual(children(actions).map(node => node.props["aria-label"] ?? "Settings"), ["Settings", "Refresh"]);
 });
 
 test("Menu and Y stay together in native footer rows and reset on blur", () => {
@@ -85,12 +87,16 @@ test("View and the floating button jump back to the top once the list scrolls pa
   const press = (is_repeat = false) => act(async () => browser().props.onButtonDown(
     { detail: { button: 13, is_repeat }, stopPropagation() {}, preventDefault() {} }));
 
+  // The floating button is for the mouse and touch. Controllers and keyboards get the View / F8 hint.
+  t.after(() => inputMode().setInputMode("controller"));
   await scroll(600);
   assert.equal(button(), undefined, "no button within the first screen");
   assert.equal(browser().props.actionDescriptionMap, undefined);
   await scroll(2400);
-  assert.ok(button(), "button appears after scrolling past a screen");
+  assert.equal(button(), undefined, "no floating button for a controller");
   assert.equal(browser().props.actionDescriptionMap[13], "Back to top");
+  await act(async () => inputMode().setInputMode("pointer"));
+  assert.ok(button(), "button appears for the pointer after scrolling past a screen");
   await press(true);
   assert.equal(container.scrollTop, 2400, "a held View button does not repeat");
   await press();
@@ -110,7 +116,7 @@ test("Bumper entry to Discover does not restore a cached card over the tab", asy
   const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
   const press = button => act(async () => nodes(view.page).find(n => n.props.onOptionsButton)
     .props.onButtonDown({ detail: { button }, stopPropagation() {}, preventDefault() {} }));
-  for (const button of [6, 6, 5]) {
+  for (const button of [6, 6, 6, 5]) {
     await press(button);
     if (session.getSession().activeTab === "hot_deals") {
       assert.equal(nodes(view.page).find(n => n.props.restoreCardFocus !== undefined).props.restoreCardFocus, false);
@@ -119,24 +125,21 @@ test("Bumper entry to Discover does not restore a cached card over the tab", asy
   assert.equal(session.getSession().activeTab, "hot_deals");
 });
 
-test("browser Back has paths to Settings, active tab, filters and game cards", () => {
-  const back = { closest: () => back };
-  const display = {};
-  const tab = { closest: () => tab, matches: selector => selector.includes(".dwb-tab-bar") };
+test("browser Down from Back or a tab goes to the selected section, then filters, then games", () => {
+  const control = () => { const el = { closest: () => el }; return el; };
+  const back = control(), tab = control(), settings = control();
   const card = {};
-  const header = { contains: el => el === back, querySelectorAll: () => [back, display] };
-  const targets = {
-    ".dwb-browser-header": header, ".dwb-card": card,
-    ".dwb-tab-bar .dwb-tab-group:first-child .dwb-chip-active": tab,
-  };
+  const bar = { contains: el => [back, tab, settings].includes(el), querySelector: () => back };
+  const targets = { ".dwb-tab-bar": bar, ".dwb-main-tabs": { contains: el => el === tab }, ".dwb-card": card };
   const browser = { contains: () => true, querySelector: selector => targets[selector] ?? null };
-  assert.equal(browserDownOrRight(browser, back, false), display);
-  assert.equal(browserDownOrRight(browser, back, true), tab);
+  assert.equal(browserDownOrRight(browser, back, false), null, "Right keeps Steam's choice");
+  assert.equal(browserDownOrRight(browser, back, true), card);
   assert.equal(browserDownOrRight(browser, tab, true), card);
+  assert.equal(browserDownOrRight(browser, settings, true), null, "Settings and Refresh keep Steam's choice");
   targets[".dwb-active-tag"] = {};
   assert.equal(browserDownOrRight(browser, tab, true), targets[".dwb-active-tag"]);
   targets[".dwb-subtab-bar .dwb-chip-active"] = {};
-  assert.equal(browserDownOrRight(browser, tab, true), targets[".dwb-subtab-bar .dwb-chip-active"]);
+  assert.equal(browserDownOrRight(browser, back, true), targets[".dwb-subtab-bar .dwb-chip-active"]);
   assert.equal(browserDownOrRight(browser, tab, false), null);
 });
 
@@ -243,7 +246,7 @@ test("history navigation follows wrapped controls and skips unavailable chart bu
   assert.equal(verticalTarget(panel, earlier, 1), controls.at(-1));
 });
 
-test("Calendar triggers switch sections and collection tabs keep All available", async t => {
+test("Triggers switch Calendar views and New Deals filters, and collection tabs keep All available", async t => {
   const view = await mount(t, { ready: true });
   const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
   const toolbar = () => nodes(view.page).find(n => n.type.name === "BrowserToolbar");
@@ -251,22 +254,16 @@ test("Calendar triggers switch sections and collection tabs keep All available",
     .props.onButtonDown({ detail: { button }, stopPropagation() {}, preventDefault() {} }));
   const bar = extra => nodes(toolbar().type({ ...toolbar().props, ...extra })).find(n => n.props.className?.includes("dwb-feed-bar"));
   let selected;
-  let openedNewDeals = false;
-  const items = nodes(bar({ collections: [{ id: "abc", name: "RPGs" }], chooseCollection: id => { selected = id; }, chooseNewDeals: () => { openedNewDeals = true; } })).filter(n => n.props.onActivate);
-  assert.deepEqual(items.map(n => n.props.children), ["All", "New Deals", "RPGs"]);
+  const items = nodes(bar({ collections: [{ id: "abc", name: "RPGs" }], chooseCollection: id => { selected = id; } })).filter(n => n.props.onActivate);
+  assert.deepEqual(items.map(n => n.props.children), ["All", "RPGs"]);
   items[1].props.onClick();
-  assert.equal(openedNewDeals, true);
-  items[2].props.onClick();
   assert.equal(selected, "abc");
   items[0].props.onActivate();
   assert.equal(selected, undefined);
-  await press(8);
-  assert.equal(toolbar().props.wishlistSubTab, "new_deals");
-  await press(7);
-  assert.equal(toolbar().props.wishlistSubTab, "all");
+  assert.equal(bar(), undefined, "Wishlist without collections has no section bar");
   await press(5);
   assert.equal(toolbar().props.activeTab, "calendar");
-  assert.deepEqual(nodes(bar()).filter(n => n.props.className === "dwb-bumper").map(n => n.props.children), ["LT","RT"]);
+  assert.deepEqual(nodes(bar()).filter(n => n.type?.name === "ButtonHint").map(n => n.props.button), ["LT", "RT"]);
   await press(8);
   assert.equal(toolbar().props.calendarSubTab, "recent");
   await press(7);
@@ -277,6 +274,21 @@ test("Calendar triggers switch sections and collection tabs keep All available",
   assert.equal(upcoming().onLoadMore, onLoadMore);
   await act(async () => onLoadMore());
   assert.equal(upcoming().visibleLimit, visibleLimit + 30);
+
+  // New Deals is a tab of its own. Its sections are the deal filters, the same setting as in Settings.
+  await press(6);
+  await press(6);
+  assert.equal(toolbar().props.activeTab, "new_deals");
+  const filters = () => nodes(bar()).filter(n => n.props.onActivate);
+  // No deal history has loaded here, so the filters show no counts.
+  assert.deepEqual(filters().map(n => n.props.children), ["Any price drop", "Great deals", "All-time low"]);
+  assert.equal(filters().find(n => n.props["aria-pressed"]).props.children, "Great deals");
+  await press(8);
+  assert.equal(session.getSession().settings.newDealsFilter, "all_time_low");
+  await press(8);
+  assert.equal(session.getSession().settings.newDealsFilter, "any", "the filters wrap");
+  await press(7);
+  assert.equal(session.getSession().settings.newDealsFilter, "all_time_low");
 });
 
 test("Discover defers scroll restoration until stale cached cards have refreshed", async t => {
@@ -340,7 +352,10 @@ test("Bumper tab switches and Calendar triggers keep focused toolbar controls vi
     preventDefault() {},
   }));
 
-  // Wishlist -> Discover via RB keeps toolbar visible (scrollTop = 0)
+  // Wishlist -> New Deals -> Discover via RB keeps toolbar visible (scrollTop = 0)
+  await press(6);
+  assert.equal(session.getSession().activeTab, "new_deals");
+  container.scrollTop = 600;
   await press(6);
   assert.equal(session.getSession().activeTab, "hot_deals");
   assert.equal(container.scrollTop, 0);
@@ -363,10 +378,12 @@ test("Bumper tab switches and Calendar triggers keep focused toolbar controls vi
   assert.equal(session.getSession().activeTab, "wishlist");
   assert.equal(container.scrollTop, 0);
 
-  // Wishlist All -> New Deals via RT keeps focused subtab chip visible
+  // New Deals filter via RT keeps the focused section chip visible
+  await press(6);
+  assert.equal(session.getSession().activeTab, "new_deals");
   container.scrollTop = 300;
   await press(8);
-  assert.equal(session.getSession().wishlistSubTab, "new_deals");
+  assert.equal(session.getSession().settings.newDealsFilter, "all_time_low");
   assert.equal(container.scrollTop, 0);
 });
 

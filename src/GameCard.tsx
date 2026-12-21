@@ -75,7 +75,7 @@ const ExpiryBadge = React.memo(({ expiry, nowEpochSec }: { expiry: number | null
   }, [expiry, nowEpochSec]);
   if (!remaining) return null;
   return (
-    <span className="dwb-expiry" style={{ color: endingSoon ? "#ffcc83" : "#e1effb" }}>
+    <span className="dwb-expiry" style={{ color: endingSoon ? "var(--dwb-warn)" : "var(--dwb-text-body)" }}>
       {remaining}
     </span>
   );
@@ -156,7 +156,7 @@ export function ActionMenu({ title, actions, reason, closeModal }: ActionMenuPro
         .dwb-action-divider { height:1px; flex-shrink:0; background:rgba(255,255,255,0.14); margin:4px 2px; }`}</style>
       <DialogHeader className="dwb-action-title">{title}</DialogHeader>
       <DialogBody>
-        {reason && <div style={{ color: "#a5d9fa", fontSize: 14, marginBottom: 10, whiteSpace: "normal", overflowWrap: "anywhere" }}>{reason}</div>}
+        {reason && <div style={{ color: "var(--dwb-accent-text)", fontSize: 14, marginBottom: 10, whiteSpace: "normal", overflowWrap: "anywhere" }}>{reason}</div>}
         <Focusable flow-children="column" style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: "54vh", overflowY: "auto" }}>
           {actions.map(([label, run, group], index) => {
             const prevGroup = index > 0 ? actions[index - 1][2] : undefined;
@@ -250,6 +250,8 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
         ? formatPrice(offer.regularCents, offer.currency)
         : null;
     const lowest = fields.includes("low") && game.itad?.lowest;
+    // Gold and mint match the deal colours in Deals & Details.
+    const tier = lowest && price ? deal.isHistoricalLow ? "record" : deal.isNearHistoricalLow ? "near" : null : null;
     const playtime = fields.includes("playtime") && formatHltbPill(game.hltb, hltbDisplay);
     const date = calendar ? formatCalendarDate(game.releaseDate, game.releaseText)
       : fields.includes("release") && formatReleaseDateShort(game.releaseDate, game.releaseText);
@@ -275,6 +277,9 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
         <div className={`dwb-card-cover ${DCC_IGNORE_CLASS}`} data-dcc-ignore="true">
           <img src={game.headerImage} alt="" loading="lazy" decoding="async" />
           <ExpiryBadge expiry={deal.expiry} nowEpochSec={now} />
+          {tier && <span className="dwb-deal-tier" data-tier={tier} data-short={tier === "record" ? "★" : "≈"}>
+            {tier === "record" ? "★ All-time low" : "Near low"}
+          </span>}
           {(!!game.ownedOn?.length || !!game.otherEditions?.length) &&
             <span className="dwb-ownership" data-edition={!game.ownedOn?.length} title={[
               game.ownedOn?.length && "Owned on " + game.ownedOn.join(", "),
@@ -319,11 +324,8 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
           {fields.includes("family") && !!game.familyCopies && (
             <span title={formatFamilyBadgeLabel(game.familyCopies)}><FaUsers /> <span className="dwb-family-text">{formatFamilyBadgeLabel(game.familyCopies)}</span></span>
           )}
-          {lowest && lowest.priceCents !== null && (
-            <span style={{ color: deal.isHistoricalLow ? "#ffda70" : undefined }}>
-              {deal.isHistoricalLow ? "★ All-time low" :
-                (deal.isNearHistoricalLow ? "Near low · " : "Low ") + formatPrice(lowest.priceCents, lowest.currency)}
-            </span>
+          {lowest && lowest.priceCents !== null && !deal.isHistoricalLow && (
+            <span>Low {formatPrice(lowest.priceCents, lowest.currency)}</span>
           )}
           {fields.includes("metacritic") && game.metacriticScore != null && (
             <span className="dwb-mc" style={{ color: getMetacriticColor(game.metacriticScore) }}>MC {game.metacriticScore}</span>
@@ -343,27 +345,32 @@ export const CARD_CSS = `
   .dwb-list .dwb-ownership[data-edition=true]::before { content:"≈"; font-size:13px; }
   .dwb-ownership svg { width:15px; height:15px; }
   .dwb-list .dwb-ownership { font-size:0; gap:3px; padding:3px; }
-  .dwb-expiry { position:absolute; top:6px; left:6px; padding:3px 7px; font-size:12px;
-    font-weight:700; background:rgba(10,17,24,.92); border-radius:4px; }
+  .dwb-expiry, .dwb-deal-tier { position:absolute; top:6px; left:6px; padding:3px 7px; font-size:12px;
+    font-weight:700; background:rgba(10,17,24,.92); border-radius:var(--dwb-radius-sm); }
+  .dwb-deal-tier { left:auto; right:6px; white-space:nowrap; }
+  .dwb-deal-tier[data-tier=record] { color:var(--dwb-gold); box-shadow:inset 0 0 0 1px rgba(255,218,112,.55); }
+  .dwb-deal-tier[data-tier=near] { color:var(--dwb-mint); box-shadow:inset 0 0 0 1px rgba(131,230,191,.45); }
+  .dwb-list .dwb-deal-tier { font-size:0; padding:3px 6px; }
+  .dwb-list .dwb-deal-tier::before { content:attr(data-short); font-size:12px; }
   .dwb-card .dwb-title { padding:10px 12px 0; min-width:0; flex:1; }
-  .dwb-title strong { font-size:16px; line-height:1.25; color:white; overflow:hidden;
+  .dwb-title strong { font-size:16px; line-height:1.25; color:var(--dwb-text); overflow:hidden;
     display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow-wrap:anywhere; }
   .dwb-deal-ended:not(.dwb-focused):not(.gpfocus) .dwb-card-cover img { opacity:.4; }
   .dwb-match.dwb-deal-note { color:#ffd893; }
-  .dwb-match { display:block; color:#a5d9fa; margin-top:4px; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .dwb-match { display:block; color:var(--dwb-accent-text); margin-top:4px; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .dwb-match[title] { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-  .dwb-date { display:block; color:#92d5ff; font-size:14px; margin-top:4px; }
+  .dwb-date { display:block; color:var(--dwb-accent-text); font-size:14px; margin-top:4px; }
   .dwb-offer, .dwb-price, .dwb-meta {
-    display:flex; align-items:center; gap:5px 9px; font-size:13px; color:#c2d1df;
+    display:flex; align-items:center; gap:5px 9px; font-size:13px; color:var(--dwb-text-soft);
   }
   .dwb-offer { min-width:0; justify-content:space-between; padding:9px 12px 11px; }
   .dwb-price { flex:none; white-space:nowrap; }
-  .dwb-price strong { font-size:17px; color:white; }
-  .dwb-price b { padding:3px 6px; background:#466318; color:#d4ff67; border-radius:4px; }
-  .dwb-price b + strong { color:#c5f862; }
-  .dwb-price s { color:#a6b2bf; }
+  .dwb-price strong { font-size:17px; color:var(--dwb-text); }
+  .dwb-price b { padding:3px 6px; background:var(--dwb-sale-bg); color:var(--dwb-sale-text); border-radius:var(--dwb-radius-sm); }
+  .dwb-price b + strong { color:var(--dwb-sale-price); }
+  .dwb-price s { color:var(--dwb-text-muted); }
   .dwb-shop { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .dwb-meta { container-type:inline-size; flex-wrap:nowrap; white-space:nowrap; min-width:0; margin:0 12px; border-top:1px solid #ffffff1c; padding:8px 0 10px; color:#a5d9fa; }
+  .dwb-meta { container-type:inline-size; flex-wrap:nowrap; white-space:nowrap; min-width:0; margin:0 12px; border-top:1px solid rgba(var(--dwb-white),.11); padding:8px 0 10px; color:var(--dwb-accent-text); }
   .dwb-meta > span { min-width:0; overflow:hidden; text-overflow:ellipsis; line-height:18px; }
   .dwb-meta > :is(.dwb-mc,.dwb-reviews) { flex:none; }
   @container (max-width:340px) {

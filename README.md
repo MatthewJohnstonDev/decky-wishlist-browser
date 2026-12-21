@@ -20,7 +20,8 @@ Steam can return your wishlist directly when **Game details** is public. For pri
 
 ## What you can do
 
-- **Wishlist** — track price drops, get optional background alerts, revisit expired deals, organise collections and save filters for later.
+- **Wishlist** — track price drops, organise collections and save filters for later. Cards mark all-time lows in gold and near lows in mint.
+- **New Deals** — see the price drops found since your last visit, with optional background alerts and expired deals you saw. Quick Access lists the best new ones.
 - **Discover** — browse Steam's Trending and Popular charts. Connect IsThereAnyDeal for personalised recommendations and deal feeds.
 - **Release Calendar** — see upcoming games by month and catch up on releases from the last 30 days.
 - **Deals & Details** — watch trailers, read reviews and check Steam Deck compatibility, ProtonDB ratings and HowLongToBeat estimates.
@@ -28,14 +29,16 @@ Steam can return your wishlist directly when **Game details** is public. For pri
 
 ## Controls
 
-| Button | In the browser |
-| --- | --- |
-| A / B | Open game details / go back |
-| Menu | Open game actions |
-| LB / RB | Switch tabs |
-| LT / RT | Switch sections or Discover feeds |
-| L3 / R3 | Search / filter |
-| Y | Open Settings |
+| Button | Keyboard | In the browser | In Deals & Details |
+| --- | --- | --- | --- |
+| A / B | Enter / Esc | Open game details / go back | Select / go back |
+| Menu | F9 | Open game actions | Open game actions |
+| LB / RB | F6 / F7 | Switch tabs: Wishlist, New Deals, Discover, Calendar | Previous / next game |
+| LT / RT | Shift F6 / Shift F7 | Switch sections: collections, deal filters, feeds | Switch pricing tabs or media |
+| L3 / R3 | Ctrl F6 / Ctrl F7 | Search / filter | |
+| Y | F4 | Open Settings | Play or pause the trailer |
+
+On-screen hints follow what you use: buttons for a controller, keys for a keyboard, and none for a mouse or touch, which also shows scrollbars.
 
 See the [browser guide](docs/browser.md) for [recommendations](docs/browser.md#discover), [collections](docs/browser.md#collections-and-presets), [trailer controls](docs/browser.md#deals--details) and [deal ratings](docs/browser.md#price-history-and-best-buys).
 

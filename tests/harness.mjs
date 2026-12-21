@@ -99,6 +99,12 @@ function loadSteamPart(key, modules) {
 
 export const detailCache = load("detailCache.ts", { react: React });
 
+// Input mode is one shared store, as in Steam. Tests that change it put it back.
+let inputModeModule;
+export const inputMode = () => inputModeModule ??= load("inputMode.tsx", { react: React, "@decky/ui": deckyUi });
+let themeModule;
+const theme = () => themeModule ??= load("theme.ts", {});
+
 function resolveModule(file, key, modules) {
   const local = isolated[file];
 
@@ -112,6 +118,8 @@ function resolveModule(file, key, modules) {
   if (key === "./settingsControls") return load("settingsControls.tsx", modules);
   if (steamParts.has(key)) return loadSteamPart(key, modules);
   if (key === "./detailCache") return detailCache;
+  if (key === "./inputMode") return inputMode();
+  if (key === "./theme") return theme();
   if (Object.hasOwn(shared, key)) return shared[key];
   throw new Error(`Unmocked import "${key}" in ${file}`);
 }
@@ -120,6 +128,7 @@ export async function mount(t, {
   tab = "wishlist", ready = false, length = "any", stale = false, library = [], count = 30,
   showMc = false, autoFetchHltb = true, order = "default", hasMore = false, failAppend = false,
   failIgnore = false, noKey = false, initialCache = {}, discoverProps = {},
+  journal = { unseen: 0 }, editGames = () => {},
 } = {}) {
   const cache = ui.uiStateCache;
   Object.assign(cache, structuredClone(defaults), initialCache);
@@ -142,6 +151,7 @@ export async function mount(t, {
     hltb: ready ? { status: "ok", mainHours: 12, stale } : null,
     metacriticLoaded: ready, metacriticScore: ready ? 80 : null,
   }));
+  editGames(games);
   const feedCalls = [];
   const pending = [];
   const checked = [];
@@ -219,11 +229,11 @@ export async function mount(t, {
   modules["./detailNavigation"] = detailNavigation;
   modules["./GameDetailsPage"] = load("GameDetailsPage.tsx", modules);
   const { GameDetailsPage } = modules["./GameDetailsPage"];
+  modules["./changes"] = load("changes.ts", { "./utils.ts": utils });
   modules["./BrowserToolbar"] = load("BrowserToolbar.tsx", modules);
   modules["./useWishlistData"] = load("useWishlistData.ts", modules);
-  modules["./changes"] = load("changes.ts", { "./utils.ts": utils });
-  modules["./ChangeLog"] = { ChangeLog: "div", useJournal: () => ({ unseen: 0 }), useNewDealsSince: () => 0,
-    markNewDealsSeen() {}, nextNewDealsFilter: () => "any" };
+  modules["./ChangeLog"] = { ChangeLog: "div", useJournal: () => journal, useNewDealsSince: () => 0,
+    markNewDealsSeen() {} };
   modules["./browserStyles"] = load("browserStyles.ts", modules);
   modules["./useOrganizer"] = load("useOrganizer.ts", modules);
   modules["./useWishlistNavigation"] = load("useWishlistNavigation.ts", modules);

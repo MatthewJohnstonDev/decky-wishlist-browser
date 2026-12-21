@@ -258,6 +258,61 @@ test("A stalled DASH trailer falls back, plays at first frame and releases the p
   assert.equal(timers.size, 0);
 });
 
+test("Trailers try the DASH codec Steam's browser can decode first", () => {
+  const { orderTrailerSources } = load("GameOverview.tsx", { react: React, "./utils": utils });
+  const base = "https://video.akamai.steamstatic.com/store_trailers/1/2/";
+  const h264 = base + "dash_h264.mpd?t=1", av1 = base + "dash_av1.mpd?t=1", hls = base + "hls_264_master.m3u8";
+  const webm = base + "movie_max.webm";
+  // Steam's client in late 2026: MediaSource has AV1 but no H.264.
+  const noH264 = { isTypeSupported: type => type.includes("av01") };
+  assert.deepEqual(orderTrailerSources([h264, av1, hls], noH264), [av1, hls, h264]);
+  assert.deepEqual(orderTrailerSources([webm, h264, av1], noH264), [webm, av1, h264]);
+  assert.deepEqual(orderTrailerSources([h264, av1, hls], { isTypeSupported: () => true }), [h264, av1, hls]);
+  assert.deepEqual(orderTrailerSources([h264, av1], {}), [h264, av1], "keeps the order when the browser can't say");
+  assert.deepEqual(orderTrailerSources([h264, av1], undefined), [h264, av1]);
+});
+
+test("A trailer that loads with sound but no picture moves on to the next format", async t => {
+  const view = await mount(t, { ready: true, count: 1 });
+  captureTimers(t);
+  const original = [globalThis.document, window.MediaSource];
+  globalThis.document = new EventTarget();
+  window.MediaSource = class { static isTypeSupported(type) { return type.includes("av01"); } };
+  t.after(() => { [globalThis.document, window.MediaSource] = original; });
+  let plays = 0, destroys = 0;
+  const initialized = [];
+  const video = Object.assign(new EventTarget(), {
+    videoWidth: 0, videoHeight: 0,
+    play: async () => { plays++; }, pause() {}, load() {}, removeAttribute() { delete this.src; },
+  });
+  const player = {
+    updateSettings() {}, on() {}, initialize(_, url) { initialized.push(url); }, destroy() { destroys++; },
+  };
+  const MediaPlayer = Object.assign(() => ({ create: () => player }), { events: { ERROR: "error" } });
+  const { GameOverview } = load("GameOverview.tsx", { react: React, "./utils": utils, dashjs: { MediaPlayer } });
+  const profiles = new detailCache.DetailCache(4, 60000);
+  const h264 = "https://example.com/dash_h264.mpd", av1 = "https://example.com/dash_av1.mpd";
+  await profiles.load("GB:1:media", async () => ({ trailers: [{ name: "Trailer", sources: [h264, av1] }] }));
+  const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  function Preview() {
+    const tree = GameOverview.type({ game: view.games[0], profiles, country: "GB", autoplay: true });
+    const gallery = nodes(tree).find(n => n.type.name === "Gallery");
+    const trailer = nodes(gallery.type(gallery.props)).find(n => n.type.name === "TrailerVideo");
+    nodes(trailer.type(trailer.props)).find(n => n.type === "video").ref.current = video;
+    return null;
+  }
+  await view.render(React.createElement(Preview));
+  assert.deepEqual(initialized, [av1], "AV1 first, because this browser reports no H.264");
+  await act(async () => { video.dispatchEvent(new Event("loadeddata")); });
+  assert.equal(plays, 0, "sound alone doesn't count as playing");
+  assert.equal(destroys, 1);
+  assert.deepEqual(initialized, [av1, h264]);
+  Object.assign(video, { videoWidth: 640, videoHeight: 360 });
+  await act(async () => { video.dispatchEvent(new Event("loadeddata")); });
+  assert.equal(plays, 1);
+  await view.unmount();
+});
+
 test("Scrolling to prices pauses the video without resetting it or undoing manual pause", async t => {
   const view = await mount(t, { ready: true, count: 1 });
   const original = [globalThis.document, window.IntersectionObserver];
@@ -397,7 +452,7 @@ test("Media focus previews full screenshots and respects trailer autoplay and pa
   await act(async () => trailer().props.onPlaying(false));
   await act(async () => thumbs()[0].props.onGamepadFocus());
   assert.equal(trailer().props.playing, false);
-  assert.deepEqual(player.filter(n => n.props.className === "dwb-bumper").map(n => n.props.children), ["LB", "RB"]);
+  assert.deepEqual(player.filter(n => n.type?.name === "ButtonHint").map(n => n.props.button), ["LT", "RT"]);
   assert.equal(action, "Play trailer");
   await act(async () => mediaRef.current.togglePlayback());
   assert.equal(action, "Pause trailer");

@@ -1,3 +1,4 @@
+import * as session from "../src/browserSession.ts";
 import { isInDetailTabs } from "../src/detailNavigation.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -95,7 +96,11 @@ test("Compact details header, on-screen triggers and independent trailer prefere
   assert.ok(!nodes(titleArea).some(n => n.type === "img"), "no game artwork in the header");
   assert.deepEqual(nodes(titleArea).filter(n => n.props.onClick).map(n => n.props["aria-label"]),
     ["Previous game", "Next game"]);
-  assert.deepEqual(nodes(tree).filter(n => n.props.className === "dwb-bumper").map(n => n.props.children), ["LT", "RT"]);
+  // As in the browser, the bumpers change the game and the triggers move within it (pricing tabs, media).
+  const hints = className => nodes(tree).filter(n => n.type?.name === "ButtonHint" && n.props.className === className)
+    .map(n => n.props.button);
+  assert.deepEqual(hints("dwb-bumper"), ["LB", "RB"]);
+  assert.deepEqual(hints("dwb-bumper dwb-tab-hint"), ["LT", "RT"]);
   assert.ok(!nodes(tree).some(n => n.props.children === "Game actions"));
   assert.equal(find("onMenuButton").onMenuActionDescription, "Game actions");
   assert.ok(!nodes(header).some(n => n.props.className === "dwb-return"));
@@ -251,9 +256,9 @@ test("Details follows the supplied order, keeps the tab and returns the last gam
   const details = () => contentOf(tree).find(n => n.props.mediaRef).props;
   const steps = [];
   details().mediaRef.current = { step: direction => steps.push(direction), togglePlayback: () => steps.push("toggle") };
-  await press(6);
-  await press(6, true);
-  await press(5);
+  await press(8);
+  await press(8, true);
+  await press(7);
   await act(async () => details().onPlayAction("Pause trailer"));
   assert.equal(panel().props.onOptionsActionDescription, "Pause trailer");
   for (const is_repeat of [false, true]) {
@@ -262,13 +267,13 @@ test("Details follows the supplied order, keeps the tab and returns the last gam
   assert.deepEqual(steps, [1, -1, "toggle"]);
   assert.equal(contentOf(tree).find(n => n.props.listing).props.tab, "All Deals");
   await act(async () => contentOf(tree).find(n => n.props.children === "Price History" && n.props.onActivate).props.onActivate());
-  await press(8, true);
-  await press(7);
-  await press(7);
+  await press(6, true);
+  await press(5);
+  await press(5);
   assert.deepEqual(requests().map(p => p.args[0]), [1, 3]);
-  await press(8);
-  await press(8);
-  await press(8);
+  await press(6);
+  await press(6);
+  await press(6);
   await act(async () => requests()[0].resolve({ itadConfigured: true, deals: [], itadId: "old" }));
   const child = (parent, name) => React.Children.toArray(parent.props.children).find(c => c.props.className === name);
   const layout = child(panel(), "dwb-detail-layout");
@@ -290,6 +295,43 @@ test("Details follows the supplied order, keeps the tab and returns the last gam
   assert.equal(tree.type, "main");
   panel().props.onCancelButton({ preventDefault() {}, stopPropagation() {} });
   assert.equal(returned, 2);
+});
+
+test("A deal chosen in Quick Access opens its Deals & Details from New Deals, or from the wishlist", async t => {
+  const now = Date.now();
+  const drop = (appId, at) => ({ appId, name: "Game " + appId, kind: "Price drops", at, description: "",
+    priceCents: 500, currency: "USD", historicalLow: true, notable: true });
+  const view = await mount(t, {
+    tab: "new_deals", ready: true, count: 6,
+    journal: { account: "account", log: { seen: 0, previous: {}, events: [drop(3, now - 1000), drop(5, now - 2000)] }, unseen: 2 },
+    editGames: games => games.forEach(game => Object.assign(game, { priceCents: 500, currency: "USD", country: "US" })),
+  });
+  const previous = window.requestAnimationFrame;
+  window.requestAnimationFrame = cb => cb();
+  t.after(() => { window.requestAnimationFrame = previous; });
+  const nodes = node => React.isValidElement(node)
+    ? [node, ...React.Children.toArray(node.props.children).flatMap(nodes)] : [];
+  const details = () => nodes(view.page).find(node => node.type === view.GameDetailsPage)?.props;
+  assert.equal(details(), undefined);
+
+  await act(async () => session.updateSession({ openDetails: 3 }));
+  // Opened from New Deals, so LB / RB page through the deals ChangeLog lists (not rendered here).
+  assert.equal(details().game.appId, 3);
+  assert.equal(details().returnSection, "New Deals");
+  assert.equal(session.getSession().openDetails, null, "it opens once");
+  await act(async () => details().onReturn(3));
+  assert.equal(details(), undefined);
+
+  // A game New Deals doesn't list yet opens from the wishlist once the deal history has had a moment.
+  const realSetTimeout = globalThis.setTimeout;
+  let fallback;
+  t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => ms === 2000 ? (fallback = fn, 0) : realSetTimeout(fn, ms, ...args));
+  await act(async () => session.updateSession({ openDetails: 4 }));
+  assert.equal(details(), undefined);
+  assert.ok(fallback, "waits for the deal history before falling back");
+  await act(async () => fallback());
+  assert.equal(details().game.appId, 4);
+  assert.equal(session.getSession().openDetails, null);
 });
 
 test("Details takes over the browser and reveals a paginated game on return", async t => {
@@ -422,16 +464,16 @@ test("Details keeps the title, position and store controls visible while switchi
   };
   const press = button => act(async () => panel().onButtonDown({ detail: { button }, stopPropagation() {}, preventDefault() {} }));
   check(1, "Open Steam Store");
-  await press(8);
+  await press(6);
   check(2, "Open Steam Store");
-  await press(7);
+  await press(5);
   check(1, "Open Steam Store");
   const click = label => act(async () => nodes(tree).find(n => n.props["aria-label"] === label).props.onClick());
   for (let i = 2; i <= 7; i++) {
     await click("Next game");
     check(i, i === 7 ? "Previous game" : "Next game");
   }
-  await press(8);
+  await press(6);
   check(7, "Previous game");
   await click("Previous game");
   check(6, "Previous game");
@@ -454,7 +496,7 @@ test("A single game keeps its full title and the Steam button without inactive n
     const title = nodes(header).find(n => n.props.role === "heading");
     assert.equal(title.props.children, game.name);
     assert.equal(title.props.title, game.name);
-    assert.ok(!nodes(header).some(n => ["dwb-bumper", "dwb-game-position"].includes(n.props.className)));
+    assert.ok(!nodes(header).some(n => n.type?.name === "ButtonHint" || n.props.className === "dwb-game-position"));
     const actions = nodes(header).filter(n => n.props.onClick);
     assert.equal(actions.length, 1);
     assert.equal(actions[0].props.onOKActionDescription, "Open Steam Store");
@@ -516,7 +558,7 @@ test("Game Details highlights the discounted price and keeps its store in sync",
   checkOffer("Open Fanatical", "£9.00", true);
 });
 
-test("Game Details LB/RB switches tabs when focused on tabs or tab content, and steps media otherwise", async (t) => {
+test("Game Details LT/RT switches tabs when focused on tabs or tab content, and steps media otherwise", async (t) => {
   const view = await mount(t, { ready: true, count: 1 });
   let tree;
   const mediaSteps = [];
@@ -551,23 +593,23 @@ test("Game Details LB/RB switches tabs when focused on tabs or tab content, and 
   assert.equal(isInDetailTabs(panelNode().ref.current, tabEl), true);
   assert.equal(isInDetailTabs(panelNode().ref.current, mediaEl), false);
 
-  // Press RB while on tab -> switches from All Deals to Price History (does not step media)
+  // Press RT while on tab -> switches from All Deals to Price History (does not step media)
   await act(async () => {
-    panelNode().props.onButtonDown({ target: tabEl, detail: { button: 6, is_repeat: false }, preventDefault() {}, stopPropagation() {} });
+    panelNode().props.onButtonDown({ target: tabEl, detail: { button: 8, is_repeat: false }, preventDefault() {}, stopPropagation() {} });
   });
   assert.equal(selectedTab(), "Price History");
   assert.deepEqual(mediaSteps, []);
 
-  // Press LB while on tab -> returns to All Deals
+  // Press LT while on tab -> returns to All Deals
   await act(async () => {
-    panelNode().props.onButtonDown({ target: tabEl, detail: { button: 5, is_repeat: false }, preventDefault() {}, stopPropagation() {} });
+    panelNode().props.onButtonDown({ target: tabEl, detail: { button: 7, is_repeat: false }, preventDefault() {}, stopPropagation() {} });
   });
   assert.equal(selectedTab(), "All Deals");
   assert.deepEqual(mediaSteps, []);
 
-  // Press RB while outside tabs -> steps media instead of changing tabs
+  // Press RT while outside tabs -> steps media instead of changing tabs
   await act(async () => {
-    panelNode().props.onButtonDown({ target: mediaEl, detail: { button: 6, is_repeat: false }, preventDefault() {}, stopPropagation() {} });
+    panelNode().props.onButtonDown({ target: mediaEl, detail: { button: 8, is_repeat: false }, preventDefault() {}, stopPropagation() {} });
   });
   assert.equal(selectedTab(), "All Deals");
   assert.deepEqual(mediaSteps, [1]);
