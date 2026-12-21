@@ -1,14 +1,13 @@
 import { updateSession } from "./browserSession";
 import React, { type ReactNode } from "react";
 import { DialogButton, Dropdown, Focusable, NavEntryPositionPreferences, Spinner } from "@decky/ui";
-import { FaArrowLeft, FaCalendarAlt, FaDice, FaFolder, FaFilter, FaFire, FaHeart, FaLock, FaSearch,
-  FaSlidersH, FaSync, FaTag, FaTimes } from "react-icons/fa";
+import { FaArrowLeft, FaCog, FaDice, FaFolder, FaFilter, FaLock, FaSearch, FaSync, FaTimes } from "react-icons/fa";
 import { NEW_DEALS_FILTERS, normalizeNewDealsFilter } from "./changes";
 import { DISCOVER_FEEDS, DISCOVER_ORDERS } from "./HotDealsTab";
 import { ButtonHint } from "./inputMode";
 import type { BrowserTab, CalendarSubTab, DiscoverOrder, HotDealsSortMode, NewDealsFilterMode, SortMode } from "./types";
 import { uiStateCache } from "./uiStateCache";
-import type { ActiveFilterKey } from "./utils";
+import type { ActiveFilterTag } from "./utils";
 
 export const SORT_OPTIONS: { data: SortMode; label: string }[] = [
   { data: "discount", label: "Sort: Discount" },
@@ -26,12 +25,20 @@ export const SORT_OPTIONS: { data: SortMode; label: string }[] = [
   { data: "date_added", label: "Sort: Date Added" },
 ];
 
-const MAIN_TABS: { id: BrowserTab; label: string; icon: typeof FaHeart }[] = [
-  { id: "wishlist", label: "Wishlist", icon: FaHeart },
-  { id: "new_deals", label: "New Deals", icon: FaTag },
-  { id: "hot_deals", label: "Discover", icon: FaFire },
-  { id: "calendar", label: "Calendar", icon: FaCalendarAlt },
+const MAIN_TABS: { id: BrowserTab; label: string }[] = [
+  { id: "wishlist", label: "Wishlist" },
+  { id: "new_deals", label: "New Deals" },
+  { id: "hot_deals", label: "Discover" },
+  { id: "calendar", label: "Calendar" },
 ];
+
+const STICK_HINT = "dwb-bumper dwb-bumper-hint is-stick";
+const FACE_HINT = "dwb-bumper dwb-bumper-hint is-face";
+/** Active filters listed before the rest fold into "+N more", which opens Filters. */
+const MAX_TAGS = 3;
+
+const counted = (label: string, count?: number) =>
+  count == null ? label : <>{label} <small>{count}</small></>;
 
 /** The tabs LB / RB step through. A read-only wishlist has no deal history, so no New Deals. */
 export function browserTabs(readOnly = false): BrowserTab[] {
@@ -63,12 +70,12 @@ interface Props {
   currentSearchQuery: string;
   currentModalFilterCount: number;
   currentHasAnyFilters: boolean;
-  currentActiveTags: { key: ActiveFilterKey; label: string }[];
+  currentActiveTags: ActiveFilterTag[];
   handleOpenSearch: () => void;
   handleOpenFilters: () => void;
   openCollections: () => void;
   pickRandom: () => void;
-  handleRemoveFilterTag: (key: ActiveFilterKey) => void;
+  handleRemoveFilterTag: (tag: ActiveFilterTag) => void;
   reset: () => void;
   clearSearch: () => void;
   sortMode: SortMode;
@@ -81,9 +88,9 @@ interface Props {
 
 /**
  * The browser's three bars, from the outside in:
- * 1. LB / RB tabs, with Back, Settings and Refresh.
+ * 1. LB / RB tabs, with Back, Settings and Refresh. The selected tab is underlined.
  * 2. LT / RT sections of the current tab: collections, deal filters, Discover feeds or calendar views.
- * 3. What the list shows, any active filters, and the tools that change it.
+ * 3. What the list shows, any active filters, and the tools that change it. Tabs with neither skip it.
  */
 export function BrowserToolbar({
   unseen, readOnly, activeTab, setActiveTab, onBack, openSettings, onRefresh, refreshing, refreshDisabled, summary,
@@ -100,12 +107,12 @@ export function BrowserToolbar({
         ? <><FaLock size={10} aria-label="Requires IsThereAnyDeal" />{label}</> : label, active: hotDealsSort === data, select: () => setHotDealsSort(data) }))
     : activeTab === "calendar"
       ? (["upcoming", "recent"] as const).map(id => ({
-          id, label: id === "upcoming" ? "Upcoming (" + unreleasedCount + ")" : "Recent · Last 30 Days (" + recentCount + ")",
+          id, label: id === "upcoming" ? counted("Upcoming", unreleasedCount) : counted("Recent · Last 30 Days", recentCount),
           active: calendarSubTab === id, select: () => setCalendarSubTab(id),
         }))
       : activeTab === "new_deals"
         ? NEW_DEALS_FILTERS.map(({ mode, label }) => ({
-            id: mode, label: label + (newDealsCounts?.[mode] != null ? " (" + newDealsCounts[mode] + ")" : ""),
+            id: mode, label: counted(label, newDealsCounts?.[mode]),
             active: filter === mode, select: () => chooseNewDealsFilter(mode),
           }))
         : [
@@ -115,6 +122,8 @@ export function BrowserToolbar({
             })),
           ];
   const tools = activeTab === "wishlist" || activeTab === "hot_deals";
+  const shownTags = currentActiveTags.length > MAX_TAGS ? currentActiveTags.slice(0, MAX_TAGS - 1) : currentActiveTags;
+  const hiddenTags = currentActiveTags.length - shownTags.length;
   return (
     <>
       <Focusable
@@ -123,12 +132,12 @@ export function BrowserToolbar({
         navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
       >
         <DialogButton className="dwb-icon-button" aria-label="Back" onOKActionDescription="Back" onClick={onBack}>
-          <FaArrowLeft size={13} aria-hidden="true" />
+          <FaArrowLeft aria-hidden="true" />
         </DialogButton>
         <div className="dwb-tab-group dwb-main-tabs">
           <ButtonHint button="LB" className="dwb-bumper" label="Previous tab" />
           {tabs.map(id => {
-            const { label, icon: Icon } = MAIN_TABS.find(tab => tab.id === id)!;
+            const { label } = MAIN_TABS.find(tab => tab.id === id)!;
             const active = activeTab === id;
             return (
               <Focusable key={id}
@@ -137,7 +146,6 @@ export function BrowserToolbar({
                 onActivate={() => setActiveTab(id)}
                 onClick={() => setActiveTab(id)}
               >
-                <Icon size={11} className={id === "hot_deals" && active ? "dwb-fire" : undefined} aria-hidden="true" />
                 {label}
                 {id === "new_deals" && unseen > 0 && <span className="dwb-tab-count" aria-label={unseen + " new"}>{unseen}</span>}
               </Focusable>
@@ -148,12 +156,12 @@ export function BrowserToolbar({
         <div className="dwb-tab-group dwb-tab-actions">
           <DialogButton className="dwb-header-button" onClick={openSettings}>
             <span className="dwb-settings-button-label">
-              <FaSlidersH size={12} aria-hidden="true" /> Settings <ButtonHint button="Y" />
+              <FaCog aria-hidden="true" /> Settings <ButtonHint button="Y" className={FACE_HINT} />
             </span>
           </DialogButton>
           <DialogButton className="dwb-icon-button" onClick={onRefresh} disabled={refreshDisabled}
             aria-label="Refresh" onOKActionDescription="Refresh">
-            {refreshing ? <Spinner style={{ width: 14, height: 14 }} /> : <FaSync size={13} aria-hidden="true" />}
+            {refreshing ? <Spinner style={{ width: 14, height: 14 }} /> : <FaSync aria-hidden="true" />}
           </DialogButton>
         </div>
       </Focusable>
@@ -174,7 +182,7 @@ export function BrowserToolbar({
         </Focusable>
       )}
 
-      <Focusable
+      {(tools || summary) && <Focusable
         className="dwb-list-bar"
         flow-children="row"
         navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
@@ -189,14 +197,21 @@ export function BrowserToolbar({
                 <FaTimes size={9} aria-hidden="true" />
               </Focusable>
             )}
-            {currentActiveTags.map((tag) => (
-              <Focusable key={tag.key} className="dwb-active-tag" focusClassName="dwb-focused"
+            {shownTags.map((tag) => (
+              <Focusable key={tag.key + ":" + (tag.value ?? "")} focusClassName="dwb-focused"
+                className={"dwb-active-tag" + (tag.excluded ? " is-excluded" : "")}
                 aria-label={"Remove filter " + tag.label}
-                onActivate={() => handleRemoveFilterTag(tag.key)} onClick={() => handleRemoveFilterTag(tag.key)}>
+                onActivate={() => handleRemoveFilterTag(tag)} onClick={() => handleRemoveFilterTag(tag)}>
                 <span>{tag.label}</span>
                 <FaTimes size={9} aria-hidden="true" />
               </Focusable>
             ))}
+            {hiddenTags > 0 && (
+              <Focusable className="dwb-active-tag dwb-active-tag-clear" focusClassName="dwb-focused"
+                aria-label={hiddenTags + " more filters. Open Filters"} onActivate={handleOpenFilters} onClick={handleOpenFilters}>
+                +{hiddenTags} more
+              </Focusable>
+            )}
             <Focusable className="dwb-active-tag dwb-active-tag-clear" focusClassName="dwb-focused"
               onActivate={reset} onClick={reset}>
               Clear All
@@ -207,33 +222,32 @@ export function BrowserToolbar({
         {tools && (
           <div className="dwb-tab-group dwb-tools">
             <Focusable
-              className={`dwb-chip dwb-search-chip ${currentSearchQuery ? "dwb-chip-active" : ""}`}
+              className="dwb-chip"
               focusClassName="dwb-focused"
               onActivate={handleOpenSearch}
               onClick={handleOpenSearch}
             >
-              <FaSearch size={11} aria-hidden="true" />
-              <span className="dwb-chip-text">{currentSearchQuery ? `"${currentSearchQuery}"` : "Search"}</span>
-              <ButtonHint button="L3" />
+              <ButtonHint button="L3" className={STICK_HINT} pointer={<FaSearch aria-hidden="true" />} />
+              <span>Search</span>
             </Focusable>
 
             <Focusable
-              className={`dwb-chip ${currentModalFilterCount > 0 ? "dwb-chip-active" : ""}`}
+              className="dwb-chip"
               focusClassName="dwb-focused"
               onActivate={handleOpenFilters}
               onClick={handleOpenFilters}
             >
-              <FaFilter size={11} aria-hidden="true" />
+              <ButtonHint button="R3" className={STICK_HINT} pointer={<FaFilter aria-hidden="true" />} />
               <span>Filters</span>
-              <ButtonHint button="R3" />
               {currentModalFilterCount > 0 && (
                 <span className="dwb-filter-badge">{currentModalFilterCount}</span>
               )}
             </Focusable>
 
-            <Focusable className="dwb-chip dwb-secondary" focusClassName="dwb-focused"
+            <Focusable className="dwb-chip" focusClassName="dwb-focused"
               onActivate={() => openCollections()} onClick={() => openCollections()}>
-              <FaFolder size={12} aria-hidden="true" /> {activeTab === "wishlist" ? "Collections" : "Presets"} <ButtonHint button="X" />
+              <ButtonHint button="X" className={FACE_HINT} pointer={<FaFolder aria-hidden="true" />} />
+              <span>{activeTab === "wishlist" ? "Collections" : "Presets"}</span>
             </Focusable>
             <div className="dwb-sort-dropdown">
               {activeTab === "hot_deals" ? (
@@ -263,14 +277,14 @@ export function BrowserToolbar({
                 />
               )}
             </div>
-            <Focusable className="dwb-chip dwb-secondary" focusClassName="dwb-focused"
+            <Focusable className="dwb-chip" focusClassName="dwb-focused"
               aria-label="Pick a random game" title="Pick a random game"
               onActivate={pickRandom} onClick={pickRandom} onOKActionDescription="Pick a random game">
-              <FaDice size={16} aria-hidden="true" />
+              <FaDice className="dwb-dice" aria-hidden="true" />
             </Focusable>
           </div>
         )}
-      </Focusable>
+      </Focusable>}
     </>
   );
 }

@@ -339,6 +339,23 @@ test("formatShortPriceLimit, getActiveFilterTags, countActiveModalFilters, and c
   assert.equal(clearSingleFilter(withRelease, "releaseDateFilter").releaseDateFilter, "any");
 });
 
+test("each tag and feature is its own active filter, and removing one keeps the others", () => {
+  const filters = { ...createResetFilters(), includeTags: ["Action", "Indie"], excludeTags: ["Horror"], features: [9, 2] };
+  const tags = getActiveFilterTags(filters, { mode: "wishlist" });
+  assert.deepEqual(tags, [
+    { key: "includeTags", label: "Action", value: "Action" },
+    { key: "includeTags", label: "Indie", value: "Indie" },
+    { key: "excludeTags", label: "Not Horror", value: "Horror", excluded: true },
+    { key: "features", label: "Co-op", value: 9 },
+    { key: "features", label: "Single-player", value: 2 },
+  ]);
+  assert.equal(countActiveModalFilters(filters, { mode: "wishlist" }), 5);
+  const less = clearSingleFilter(clearSingleFilter(filters, "includeTags", "Action"), "features", 9);
+  assert.deepEqual([less.includeTags, less.excludeTags, less.features], [["Indie"], ["Horror"], [2]]);
+  const none = tags.reduce((next, tag) => clearSingleFilter(next, tag.key, tag.value), filters);
+  assert.deepEqual([none.includeTags, none.excludeTags, none.features], [undefined, undefined, undefined]);
+});
+
 test("countMatchingWishlist and countMatchingHotDeals match full filter outputs", () => {
   const now = 1720000000;
   const games = [

@@ -117,15 +117,21 @@ test("shared cards render the selected fields, preserve calendar dates and keep 
   modal.props.actions.find(([label]) => label.startsWith("Ignore"))[1]();
   assert.deepEqual(calls, ["store", "store", "add", "options"]);
 
-  // With the All-time low field on, the cover shows the deal tier: gold at a record low, mint near it.
+  // Later deadlines stay off the artwork, except in lists ordered by deadline.
+  const ends = (hours, extra) => render({ game: { ...game, itad: null, discountEndDate: 1000 + hours * 3600 }, nowEpochSec: 1000, ...extra });
+  assert.match(ends(24), /Ends in 1d 0h/);
+  assert.doesNotMatch(ends(48), /Ends in/);
+  assert.match(ends(48, { showDeadline: true }), /Ends in 2d 0h/);
+
+  // With the All-time low field on, the title row shows the deal tier: gold at a record low, mint near it.
   const withLow = (priceCents, layout = "grid") => render({ view: { layout, fields: ["low"] },
     game: { ...game, itad: { ...game.itad, lowest: { priceCents, currency: "USD" } } } });
   const record = withLow(1000);
   assert.match(record, /class="dwb-deal-tier" data-tier="record" data-short="★">★ All-time low</);
   assert.doesNotMatch(record, /Low \$10\.00/, "a record low doesn't repeat its own price");
   const near = withLow(900);
-  assert.match(near, /data-tier="near" data-short="≈">Near low</);
-  assert.match(near, /Low \$9\.00/);
+  assert.match(near, /data-tier="near" data-short="≈">Near low<span class="dwb-low-price"> \$9\.00</);
+  assert.ok(near.indexOf("dwb-deal-tier") > near.indexOf('class="dwb-title"'), "the tier leaves the artwork clear");
   const far = withLow(500);
   assert.doesNotMatch(far, /dwb-deal-tier/);
   assert.match(far, /Low \$5\.00/);
@@ -133,6 +139,59 @@ test("shared cards render the selected fields, preserve calendar dates and keep 
   assert.doesNotMatch(render({ view: { layout: "grid", fields: [] },
     game: { ...game, itad: { ...game.itad, lowest: { priceCents: 1000, currency: "USD" } } } }), /dwb-deal-tier/,
     "no tier when the All-time low field is off");
+});
+
+test("cards keep the Deck rating in view with every preset, and give a recommendation's reason the details line", async () => {
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const modules = { react: React, "./utils": utils, "@decky/ui": { ...deckyUi, Focusable: props => props.children } };
+  modules["./DeckCompatIcon"] = load("DeckCompatIcon.tsx", modules);
+  const { GameCard } = load("GameCard.tsx", modules);
+  const game = { appId: 1, name: "Example", priceCents: 1000, discountPct: 0, deckCategory: 3, controllerSupport: "full",
+    reviewPercent: 93, reviewCount: 300 };
+  const render = (fields, extra = {}) => renderToStaticMarkup(React.createElement(GameCard,
+    { game, country: "US", hltbDisplay: "main", view: { layout: "grid", fields }, onOpenDetails() {}, onOpenStore() {}, ...extra }));
+  const details = markup => markup.slice(markup.indexOf('<div class="dwb-meta">'));
+
+  assert.match(details(render(["reviews"])), /93%<span> \(300\)<\/span>.*aria-label="[^"]*Verified[^"]*".*>Verified</);
+  const compact = render([]);
+  assert.equal(details(compact), '<div class="dwb-meta"></div>', "Compact cards have no details line");
+  assert.match(compact, /class="dwb-shop".*class="dwb-deck"/, "so the rating sits beside the store");
+
+  const personal = details(render(["reviews"], { reason: "Like Hades · Roguelike" }));
+  assert.match(personal, /^<div class="dwb-meta"><span title="Like Hades · Roguelike" class="dwb-match">/);
+  assert.match(personal, /93%/);
+  assert.doesNotMatch(personal, /\(300\)|>Verified</, "the reason takes the space of the count and label");
+  assert.doesNotMatch(render(["reviews"], { game: { ...game, deckCategory: 0 } }), /dwb-deck/, "unrated games show nothing");
+});
+
+test("New Deals cards say in words why a game is listed, and leave the price row as it is elsewhere", async () => {
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const modules = { react: React, "./utils": utils, "@decky/ui": { ...deckyUi, Focusable: props => props.children } };
+  const { GameCard } = load("GameCard.tsx", modules);
+  const nowEpochSec = new Date(2026, 5, 15, 12).getTime() / 1000;
+  const game = { appId: 1, name: "Example", priceCents: 1000, currency: "GBP", country: "GB", discountPct: 60, deckCategory: 3,
+    reviewPercent: 93, reviewCount: 300 };
+  const change = { at: nowEpochSec * 1000, appId: 1, name: "Example", kind: "Price drops", description: "", currency: "GBP",
+    priceCents: 1000, previousPriceCents: 1749, previousLowCents: 1174 };
+  const words = (props = {}, fields = ["reviews", "low"]) => renderToStaticMarkup(React.createElement(GameCard,
+    { game, country: "GB", hltbDisplay: "main", view: { layout: "grid", fields }, nowEpochSec, onOpenDetails() {}, onOpenStore() {},
+      change, ...props })).replace(/<[^>]+>/g, "");
+  const low = priceCents => ({ game: { ...game, itad: { lowest: { priceCents, currency: "GBP" } } } });
+
+  assert.match(words(low(1000)), /★ Lowest price ever93%/);
+  assert.match(words({ change: { ...change, historicalLow: true } }), /★ Lowest price ever/, "works without price history");
+  assert.match(words(low(1000), []), /★ Lowest price ever/, "Compact cards explain the deal too");
+  assert.match(words(low(900)), /Close to its lowest ever, £9\.00/);
+  assert.match(words({ ...low(500), change: { ...change, historicalLow: true } }), /Price dropped today/, "a record since beaten is no record");
+  assert.match(words({ ...low(500), change: { ...change, at: change.at - 86400_000 } }), /Price dropped yesterday/);
+  assert.match(words({ ...low(500), change: { ...change, at: change.at - 5 * 86400_000 } }), /Price dropped on \D*10/);
+  for (const text of [words(low(1000)), words(low(900)), words(low(500))]) {
+    assert.doesNotMatch(text, /17\.49|11\.74|All-time low|Near low|Low £/, "no second set of prices to decode");
+  }
+
+  const ended = words({ dealEnded: true, game: { ...game, priceCents: 1749, discountPct: 0 } });
+  assert.match(ended, /£17\.49.*Sale ended, was £10\.00/);
+  assert.match(words({ dealEnded: true, change: { ...change, priceCents: undefined } }), /Sale ended93%/);
 });
 
 test("collection manager saves membership and restores a named selection after reopening", async (t) => {

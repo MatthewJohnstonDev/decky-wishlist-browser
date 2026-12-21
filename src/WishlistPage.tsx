@@ -70,7 +70,7 @@ import {
   isUnreleasedGame,
   summarizeWishlist,
   withFamilyCopies,
-  type ActiveFilterKey,
+  type ActiveFilterTag,
 } from "./utils";
 
 const PAGE_SIZE = 30;
@@ -585,18 +585,18 @@ export const WishlistPage: React.FC = () => {
     setHotDealsFilters(createResetFilters());
   }, []);
 
-  const handleRemoveFilterTag = (key: ActiveFilterKey) => {
+  const handleRemoveFilterTag = ({ key, value }: ActiveFilterTag) => {
     if (activeTab === "hot_deals") {
       if (key === "includeFamilyGames") {
         uiStateCache.hotDealsScrollTop = 0;
         uiStateCache.hotDealsLastAppId = null;
         setHotDealsIncludeFamily(false);
       } else {
-        setHotDealsFilters((prev) => clearSingleFilter(prev, key));
+        setHotDealsFilters((prev) => clearSingleFilter(prev, key, value));
       }
       return;
     }
-    setFilters((prev) => clearSingleFilter(prev, key));
+    setFilters((prev) => clearSingleFilter(prev, key, value));
   };
 
   const applySelection = useCallback((selection: Selection) => {
@@ -781,6 +781,7 @@ export const WishlistPage: React.FC = () => {
     else loadWishlist(true);
   };
   const readOnlyNote = readOnly ? " · Another account · Read only" : "";
+  // New Deals and Calendar show their counts on their sections, so they only need a line for a warning.
   const summary = activeTab === "hot_deals" ? (
     !hotDealsSummary.loading && !hotDealsSummary.needsItadKey && <>
       {hotDealsSummary.visibleCount === hotDealsSummary.loadedCount
@@ -793,19 +794,19 @@ export const WishlistPage: React.FC = () => {
         ? ` · Scanning MC ${hotDealsSummary.mcLoadedCount}/${hotDealsSummary.loadedCount}`
         : ""}
     </>
-  ) : activeTab === "calendar" ? (
-    <>{calendarSubTab === "recent"
-      ? `${recentGames.length} released in the last 30 days` : `${unreleasedCount} upcoming releases`} · {country}{readOnlyNote}</>
-  ) : isNewDeals ? (
-    <>Wishlist price drops · Last 30 days · {country}</>
+  ) : activeTab === "calendar" || isNewDeals ? (
+    readOnly ? <>Another account · Read only</> : null
   ) : games.length > 0 ? (
     <>
-      {listSummary.total !== scopedGames.length && `${listSummary.total} of `}
-      {scopedGames.length} {filters.releaseScope === "all" ? "games" : filters.releaseScope === "upcoming" ? "upcoming" : "released"}
+      {listSummary.total !== scopedGames.length && <b>{listSummary.total} of </b>}
+      <b>{scopedGames.length} {filters.releaseScope === "all" ? "games" : filters.releaseScope === "upcoming" ? "upcoming" : "released"}</b>
       {!group && !hasActiveFilters && unreleasedCount > 0 && ` · ${unreleasedCount} upcoming`}
-      {" · "}{listSummary.onSaleCount} on sale
-      {itadConfigured ? ` · ${listSummary.historicalLowCount} at all-time low` : ""}
-      {listSummary.inFamilyCount > 0 ? ` · ${listSummary.inFamilyCount} in family` : ""}
+      {/* The active filters take this space, and already say what the list is limited to. */}
+      {!hasActiveFilters && <>
+        {" · "}{listSummary.onSaleCount} on sale
+        {itadConfigured && <> · <span className="dwb-summary-low">{listSummary.historicalLowCount} at all-time low</span></>}
+        {listSummary.inFamilyCount > 0 ? ` · ${listSummary.inFamilyCount} in family` : ""}
+      </>}
       {` · ${country}`}{readOnlyNote}
       {scanStatus && <span className="dwb-scan-status">{scanStatus}</span>}
     </>
@@ -950,7 +951,7 @@ export const WishlistPage: React.FC = () => {
           overflowAnchor: "none",
           scrollPaddingTop: "60px",
           scrollPaddingBottom: "32px",
-          padding: "54px 28px 36px",
+          padding: "42px 28px 36px",
           boxSizing: "border-box",
         }}
       >
@@ -1146,6 +1147,7 @@ export const WishlistPage: React.FC = () => {
                   key={game.appId}
                   game={game}
                   calendar={isUnreleasedGame(game, nowEpochSec) ? "upcoming" : undefined}
+                  showDeadline={sortMode === "ending_soon"}
                   country={country}
                   hltbDisplay={settings.hltbDisplay}
                   view={view}

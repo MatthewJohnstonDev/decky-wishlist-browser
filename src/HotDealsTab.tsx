@@ -904,6 +904,7 @@ export const HotDealsTab: React.FC<HotDealsTabProps> = ({
                   hltbDisplay={hltbDisplay}
                   view={view}
                   discover
+                  showDeadline={sortMode === "ending_soon"}
                   rating={ratingByAppId.get(game.appId)}
                   onRate={onRate ? handleRate : undefined}
                   onDismiss={personal && onDismiss ? dismiss : undefined}

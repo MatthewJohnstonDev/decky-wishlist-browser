@@ -146,45 +146,25 @@ export const ControllerSupportIcon: React.FC<ControllerSupportIconProps> = React
 interface DeckCompatBadgeProps {
   category: number;
   controllerSupport?: ControllerSupport;
+  /** Spell out the rating beside its icon. */
+  showLabel?: boolean;
 }
 
-/**
- * SteamOS-style bottom-right card overlay pairing controller/keyboard support
- * with the circular Steam Deck compatibility badge.
- */
+const DECK_LABELS: Record<number, string> = { 1: "Unsupported", 2: "Playable", 3: "Verified" };
+
+/** Controller support and Steam Deck rating, set inline at the end of a card's details. */
 export const DeckCompatBadge: React.FC<DeckCompatBadgeProps> = React.memo(({
   category,
   controllerSupport,
+  showLabel = false,
 }) => {
   const hasDeck = category > 0;
-  const hasInput =
-    controllerSupport === "full" ||
-    controllerSupport === "partial" ||
-    controllerSupport === "none";
-
-  if (!hasDeck && !hasInput) {
-    return null;
-  }
-
+  if (!hasDeck && !controllerSupport) return null;
   return (
-    <span
-      style={{
-        position: "absolute",
-        bottom: "8px",
-        right: "8px",
-        display: "inline-flex",
-        alignItems: "center",
-        gap: "6px",
-        backgroundColor: "rgba(12, 18, 25, 0.84)",
-        border: "1px solid rgba(255, 255, 255, 0.12)",
-        borderRadius: "999px",
-        padding: hasDeck && hasInput ? "3px 4px 3px 7px" : hasDeck ? "2px" : "4px 7px",
-        lineHeight: 0,
-        boxShadow: "0 2px 6px rgba(0, 0, 0, 0.55)",
-      }}
-    >
-      {hasInput && <ControllerSupportIcon support={controllerSupport} size={14} />}
-      {hasDeck && <DeckCompatIcon category={category} size={19} />}
+    <span className="dwb-deck">
+      <ControllerSupportIcon support={controllerSupport} size={16} />
+      {hasDeck && <DeckCompatIcon category={category} size={18} style={{ width: "1.2em", height: "1.2em" }} />}
+      {hasDeck && showLabel && <span className="dwb-deck-label" aria-hidden="true">{DECK_LABELS[category]}</span>}
     </span>
   );
 });

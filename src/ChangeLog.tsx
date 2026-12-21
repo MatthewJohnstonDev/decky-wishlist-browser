@@ -17,13 +17,12 @@ import {
   newDealsSections,
   normalizeNewDealsFilter,
   wasViewed,
-  type Change,
   observe,
   type Journal,
 } from "./changes";
 import { ButtonHint } from "./inputMode";
 import { alpha, token } from "./theme";
-import { chunkIntoRows, formatPrice, isUnreleasedGame } from "./utils";
+import { chunkIntoRows, isUnreleasedGame } from "./utils";
 
 const PAGE_SIZE = 30;
 
@@ -120,14 +119,6 @@ export interface ChangeLogProps {
   registerCardNav?: (appId: number, handle: any) => void;
   gamesRef?: React.MutableRefObject<WishlistGame[]>;
   revealRef?: React.MutableRefObject<((index: number) => void) | null>;
-}
-
-function dealNote(change: Change, ended: boolean) {
-  if (ended) return change.priceCents != null && change.currency
-    ? `Expired · Was ${formatPrice(change.priceCents, change.currency)}` : "Expired";
-  if (change.previousLowCents != null && change.currency) {
-    return `Previous low ${formatPrice(change.previousLowCents, change.currency)}`;
-  }
 }
 
 const noopStore = () => {};
@@ -304,7 +295,7 @@ export function ChangeLog({
                       <GameCard
                         key={game.appId}
                         game={game}
-                        dealNote={dealNote(change, ended)}
+                        change={change}
                         dealEnded={ended}
                         calendar={isUnreleasedGame(game, now) ? "upcoming" : undefined}
                         country={country}

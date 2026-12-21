@@ -393,6 +393,10 @@ export type ActiveFilterKey =
 export interface ActiveFilterTag {
   key: ActiveFilterKey;
   label: string;
+  /** One choice from a filter that holds several: a tag name or a feature id. */
+  value?: string | number;
+  /** The filter hides these games instead of asking for them. */
+  excluded?: true;
 }
 
 const LENGTH_TAG_LABELS: Record<LengthFilter, string> = {
@@ -439,9 +443,9 @@ export function getActiveFilterTags(
   if (filters.nearLowOnly) tags.push({ key: "nearLowOnly", label: "Near low" });
   if (filters.releaseScope && filters.releaseScope !== "released")
     tags.push({ key: "releaseScope", label: filters.releaseScope === "upcoming" ? "Upcoming only" : "Include upcoming" });
-  if (filters.includeTags?.length) tags.push({ key: "includeTags", label: filters.includeTags.join(filters.matchAll ? " + " : " / ") });
-  if (filters.excludeTags?.length) tags.push({ key: "excludeTags", label: "Exclude " + filters.excludeTags.join(", ") });
-  if (filters.features?.length) tags.push({ key: "features", label: filters.features.map(i => FEATURES[i]).join(" + ") });
+  for (const value of filters.includeTags ?? []) tags.push({ key: "includeTags", label: value, value });
+  for (const value of filters.excludeTags ?? []) tags.push({ key: "excludeTags", label: "Not " + value, value, excluded: true });
+  for (const value of filters.features ?? []) tags.push({ key: "features", label: FEATURES[value] ?? "Feature " + value, value });
   if (filters.minPrice) tags.push({ key: "minPrice", label: "Min price " + filters.minPrice });
   if (filters.minDiscount) tags.push({ key: "minDiscount", label: filters.minDiscount + "%+ off" });
   if (filters.noDlc) tags.push({ key: "noDlc", label: "No DLC" });
@@ -493,12 +497,18 @@ export function countActiveModalFilters(
   return getActiveFilterTags(filters, opts).length;
 }
 
+/** Turn one filter off. With `value`, only that tag or feature goes and the others stay. */
 export function clearSingleFilter(
   filters: WishlistFilters,
-  key: ActiveFilterKey
+  key: ActiveFilterKey,
+  value?: string | number
 ): WishlistFilters {
   switch (key) {
-    case "releaseScope": case "includeTags": case "excludeTags": case "features": case "minPrice": case "minDiscount":
+    case "includeTags": case "excludeTags": case "features": {
+      const kept = value === undefined ? [] : (filters[key] as (string | number)[] | undefined ?? []).filter(item => item !== value);
+      return { ...filters, [key]: kept.length ? kept : undefined };
+    }
+    case "releaseScope": case "minPrice": case "minDiscount":
     case "noDlc": case "noEarlyAccess": case "hasDemo": case "freeOnly":
       return { ...filters, [key]: undefined };
     case "onSaleOnly":

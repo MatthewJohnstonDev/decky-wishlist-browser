@@ -285,9 +285,9 @@ test("New Deals leads with deals found since the last visit, then earlier days, 
   assert.deepEqual(cardIds(), [10, 20, 30, 40, 50]);
   assert.deepEqual(gamesRef.current.map((g) => g.appId), [10, 20, 30, 40, 50]);
   assert.equal(cardProps()[0].country, "GB");
-  assert.equal(cardProps()[0].dealNote, "Previous low $11.99");
+  assert.equal(cardProps()[0].change.previousLowCents, 1199);
   assert.deepEqual(cardProps().map((c) => c.dealEnded), [false, false, false, false, true]);
-  assert.equal(cardProps()[4].dealNote, "Expired · Was $14.99");
+  assert.equal(cardProps()[4].change.priceCents, 1499);
   assert.equal(cardProps()[4].game.priceCents, 2999);
   assert.ok(allNodes(captured).some((n) => n.props?.style?.gridTemplateColumns === "repeat(2, minmax(0, 1fr))"));
 

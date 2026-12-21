@@ -4,7 +4,8 @@ import { DialogBody, DialogButton, DialogHeader, Focusable, ModalRoot, showModal
 import { FaAmazon, FaClock, FaSteam, FaUsers } from "react-icons/fa";
 import { DeckCompatBadge } from "./DeckCompatIcon";
 import { DEFAULT_VIEW } from "./types";
-import type { CardView, HltbDisplayMode, WishlistGame } from "./types";
+import type { Change } from "./changes";
+import type { CardView, DealMetrics, HltbDisplayMode, WishlistGame } from "./types";
 import {
   computeDealMetrics,
   countdown,
@@ -53,7 +54,8 @@ export function setCountdownClockPaused(paused: boolean): void {
   }
 }
 
-const ExpiryBadge = React.memo(({ expiry, nowEpochSec }: { expiry: number | null; nowEpochSec: number }) => {
+/** The last 24 hours of an offer. `always` also shows later deadlines, for lists ordered by them. */
+const ExpiryBadge = React.memo(({ expiry, nowEpochSec, always }: { expiry: number | null; nowEpochSec: number; always?: boolean }) => {
   const [liveNow, setLiveNow] = useState(nowEpochSec);
   const remaining = countdown(expiry, liveNow);
   const endingSoon = expiry !== null && expiry - liveNow <= 86400;
@@ -73,7 +75,7 @@ const ExpiryBadge = React.memo(({ expiry, nowEpochSec }: { expiry: number | null
       ensureCountdownTimer();
     };
   }, [expiry, nowEpochSec]);
-  if (!remaining) return null;
+  if (!remaining || (!endingSoon && !always)) return null;
   return (
     <span className="dwb-expiry" style={{ color: endingSoon ? "var(--dwb-warn)" : "var(--dwb-text-body)" }}>
       {remaining}
@@ -87,13 +89,16 @@ export interface GameCardProps {
   hltbDisplay: HltbDisplayMode;
   view?: CardView;
   reason?: string;
-  dealNote?: string;
+  /** The price drop New Deals found this game by. */
+  change?: Change;
   dealEnded?: boolean;
   rating?: 1 | -1;
   onRate?: (game: WishlistGame, direction: 1 | -1 | 0) => void;
   onDismiss?: (game: WishlistGame) => void;
   onSimilar?: (game: WishlistGame) => void;
   calendar?: "recent" | "upcoming";
+  /** Show every known sale deadline, not only those in the next 24 hours. */
+  showDeadline?: boolean;
   nowEpochSec?: number;
   onOpenDetails: (game: WishlistGame) => void;
   onOpenStore: (game: WishlistGame) => void;
@@ -176,6 +181,29 @@ export function ActionMenu({ title, actions, reason, closeModal }: ActionMenuPro
   );
 }
 
+/** Why New Deals lists a game. Narrow cards drop the parts marked as extra. */
+function describeDeal(change: Change, ended: boolean | undefined, deal: DealMetrics, game: WishlistGame, nowSec: number) {
+  if (ended) {
+    return { tier: "ended", text: "Sale ended" + (change.priceCents != null && change.currency
+      ? ", was " + formatPrice(change.priceCents, change.currency) : "") };
+  }
+  const lowest = game.itad?.lowest;
+  // Without price history, trust the record noted when the deal was found.
+  if (deal.isHistoricalLow || (lowest?.priceCents == null && change.historicalLow)) {
+    return { tier: "record", text: "★ Lowest price ever" };
+  }
+  if (deal.isNearHistoricalLow && lowest?.priceCents != null) {
+    return { tier: "near", text: <>Close to its lowest<span className="dwb-found-extra"> ever</span>
+      <span className="dwb-found-price">, {formatPrice(lowest.priceCents, lowest.currency)}</span></> };
+  }
+  const day = new Date(change.at), today = new Date(nowSec * 1000);
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  const when = day.toDateString() === today.toDateString() ? "today"
+    : day.toDateString() === yesterday.toDateString() ? "yesterday"
+      : "on " + day.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return { tier: "drop", text: <>Price dropped<span className="dwb-found-extra"> {when}</span></> };
+}
+
 export const GameCard: React.FC<GameCardProps> = React.memo(
   ({
     game,
@@ -183,8 +211,9 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
     hltbDisplay,
     view = DEFAULT_VIEW,
     calendar,
+    showDeadline,
     reason,
-    dealNote,
+    change,
     dealEnded,
     rating, onRate, onDismiss,
     onSimilar,
@@ -250,8 +279,17 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
         ? formatPrice(offer.regularCents, offer.currency)
         : null;
     const lowest = fields.includes("low") && game.itad?.lowest;
+    const lowestPrice = lowest && lowest.priceCents !== null && formatPrice(lowest.priceCents, lowest.currency);
     // Gold and mint match the deal colours in Deals & Details.
     const tier = lowest && price ? deal.isHistoricalLow ? "record" : deal.isNearHistoricalLow ? "near" : null : null;
+    // New Deals cards say in words why the game is listed, judged by the price they show now.
+    const found = change && describeDeal(change, dealEnded, deal, game, now);
+    // The line explaining why a game is listed takes the space of the longer details.
+    const hasLead = !!reason || !!found;
+    // Compact cards drop the details line, so their Deck rating sits beside the store.
+    const hasDetails = hasLead || fields.length > 0;
+    const deckBadge = <DeckCompatBadge category={game.deckCategory} showLabel={hasDetails && !hasLead}
+      controllerSupport={fields.includes("controller") ? game.controllerSupport : undefined} />;
     const playtime = fields.includes("playtime") && formatHltbPill(game.hltb, hltbDisplay);
     const date = calendar ? formatCalendarDate(game.releaseDate, game.releaseText)
       : fields.includes("release") && formatReleaseDateShort(game.releaseDate, game.releaseText);
@@ -276,10 +314,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
       >
         <div className={`dwb-card-cover ${DCC_IGNORE_CLASS}`} data-dcc-ignore="true">
           <img src={game.headerImage} alt="" loading="lazy" decoding="async" />
-          <ExpiryBadge expiry={deal.expiry} nowEpochSec={now} />
-          {tier && <span className="dwb-deal-tier" data-tier={tier} data-short={tier === "record" ? "★" : "≈"}>
-            {tier === "record" ? "★ All-time low" : "Near low"}
-          </span>}
+          <ExpiryBadge expiry={deal.expiry} nowEpochSec={now} always={showDeadline} />
           {(!!game.ownedOn?.length || !!game.otherEditions?.length) &&
             <span className="dwb-ownership" data-edition={!game.ownedOn?.length} title={[
               game.ownedOn?.length && "Owned on " + game.ownedOn.join(", "),
@@ -291,13 +326,16 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
                 return <Icon key={store} aria-label={store} />;
               })}
             </span>}
-          <DeckCompatBadge category={game.deckCategory}
-            controllerSupport={fields.includes("controller") ? game.controllerSupport : undefined} />
         </div>
         <div className="dwb-title">
-          <strong>{game.name}</strong>
-          {dealNote && <span className="dwb-match dwb-deal-note">{dealNote}</span>}
-          {reason && <span title={reason} className="dwb-match">{reason}</span>}
+          <div className="dwb-name">
+            <strong title={game.name}>{game.name}</strong>
+            {found ? null
+              : tier ? <span className="dwb-deal-tier" data-tier={tier} data-short={tier === "record" ? "★" : "≈"}>
+              {tier === "record" ? "★ All-time low" : "Near low"}
+              {tier === "near" && lowestPrice && <span className="dwb-low-price"> {lowestPrice}</span>}
+            </span> : lowestPrice && !deal.isHistoricalLow && <span className="dwb-low">Low {lowestPrice}</span>}
+          </div>
           {date && <span className="dwb-date">{date}{age && ` · ${age}`}</span>}
         </div>
         <div className="dwb-offer">
@@ -313,80 +351,107 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
               </span>
             </>
           ) : <span>{calendar === "upcoming" ? "Price TBA" : "Price unavailable"}</span>}
+          {!hasDetails && deckBadge}
         </div>
         <div className="dwb-meta">
+          {reason && <span title={reason} className="dwb-match">{reason}</span>}
+          {found && <span className="dwb-found" data-tier={found.tier}>{found.text}</span>}
           {fields.includes("reviews") && game.reviewPercent != null && (
             <span className="dwb-reviews" title={game.reviewCount + " reviews"} style={{ color: getReviewColor(game.reviewPercent) }}>
-              {game.reviewPercent}%{!!game.reviewCount && <span> ({formatReviewCount(game.reviewCount)})</span>}
+              {game.reviewPercent}%{!!game.reviewCount && !hasLead && <span> ({formatReviewCount(game.reviewCount)})</span>}
             </span>
           )}
-          {playtime && <span title={playtime}><FaClock size={11} /> {playtime}</span>}
+          {playtime && <span className="dwb-playtime" title={playtime}><FaClock /> {playtime}</span>}
           {fields.includes("family") && !!game.familyCopies && (
-            <span title={formatFamilyBadgeLabel(game.familyCopies)}><FaUsers /> <span className="dwb-family-text">{formatFamilyBadgeLabel(game.familyCopies)}</span></span>
-          )}
-          {lowest && lowest.priceCents !== null && !deal.isHistoricalLow && (
-            <span>Low {formatPrice(lowest.priceCents, lowest.currency)}</span>
+            <span className="dwb-family" title={formatFamilyBadgeLabel(game.familyCopies)}><FaUsers /> <span className="dwb-family-text">{formatFamilyBadgeLabel(game.familyCopies)}</span></span>
           )}
           {fields.includes("metacritic") && game.metacriticScore != null && (
             <span className="dwb-mc" style={{ color: getMetacriticColor(game.metacriticScore) }}>MC {game.metacriticScore}</span>
           )}
+          {hasDetails && deckBadge}
         </div>
       </Focusable>
     );
   }
 );
 
+// --dwb-c is one pixel of the 1280px design. It grows with the screen and stops shrinking
+// before the smallest text gets hard to read on the Deck. Container widths are in em, so the
+// same rules hold at every scale.
 export const CARD_CSS = `
-  .dwb-card .dwb-card-cover { position:relative; aspect-ratio:460/215; background:#101720; }
-  .dwb-card-cover img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; display:block; }
+  .dwb-card { --dwb-c:max(.8px, var(--dwb-u, 1px)); }
+  .dwb-card .dwb-card-cover { position:relative; aspect-ratio:460/199; background:#101720; }
+  .dwb-card-cover img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; object-position:50% 22%; display:block; }
   .dwb-ownership { position:absolute; bottom:7px; left:6px; display:flex; align-items:center; gap:.35em;
-    color:#d2edff; font-size:12px; font-weight:600; background:#081725ed; padding:4px 6px; border-radius:4px; }
+    color:#d2edff; font-size:calc(14 * var(--dwb-c)); font-weight:600; background:#081725ed; padding:4px 6px; border-radius:4px; }
   .dwb-ownership[data-edition=true] { color:#ffda94; }
   .dwb-list .dwb-ownership[data-edition=true]::before { content:"≈"; font-size:13px; }
   .dwb-ownership svg { width:15px; height:15px; }
   .dwb-list .dwb-ownership { font-size:0; gap:3px; padding:3px; }
-  .dwb-expiry, .dwb-deal-tier { position:absolute; top:6px; left:6px; padding:3px 7px; font-size:12px;
-    font-weight:700; background:rgba(10,17,24,.92); border-radius:var(--dwb-radius-sm); }
-  .dwb-deal-tier { left:auto; right:6px; white-space:nowrap; }
-  .dwb-deal-tier[data-tier=record] { color:var(--dwb-gold); box-shadow:inset 0 0 0 1px rgba(255,218,112,.55); }
-  .dwb-deal-tier[data-tier=near] { color:var(--dwb-mint); box-shadow:inset 0 0 0 1px rgba(131,230,191,.45); }
-  .dwb-list .dwb-deal-tier { font-size:0; padding:3px 6px; }
-  .dwb-list .dwb-deal-tier::before { content:attr(data-short); font-size:12px; }
-  .dwb-card .dwb-title { padding:10px 12px 0; min-width:0; flex:1; }
-  .dwb-title strong { font-size:16px; line-height:1.25; color:var(--dwb-text); overflow:hidden;
-    display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow-wrap:anywhere; }
+  .dwb-expiry { position:absolute; top:6px; left:6px; padding:3px 7px; font-size:calc(14.5 * var(--dwb-c));
+    font-weight:700; background:rgba(10,17,24,.94); border-radius:var(--dwb-radius-sm); }
+
+  .dwb-card .dwb-title { padding:calc(9 * var(--dwb-c)) calc(13 * var(--dwb-c)) 0; min-width:0; flex:1; }
+  .dwb-name { container-type:inline-size; display:flex; align-items:baseline; justify-content:space-between; gap:.6em;
+    font-size:calc(15 * var(--dwb-c)); min-width:0; }
+  .dwb-name strong { font-size:1.28em; line-height:1.3; letter-spacing:-.01em; color:var(--dwb-text); min-width:0;
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .dwb-deal-tier, .dwb-low { flex:none; white-space:nowrap; font-weight:650; }
+  .dwb-deal-tier[data-tier=record] { color:var(--dwb-gold); }
+  .dwb-deal-tier[data-tier=near] { color:var(--dwb-mint); }
+  .dwb-low { color:var(--dwb-text-muted); font-weight:500; }
+  .dwb-list .dwb-deal-tier { font-size:0; }
+  .dwb-list .dwb-deal-tier::before { content:attr(data-short); font-size:calc(15 * var(--dwb-c)); }
+  .dwb-list .dwb-low { display:none; }
   .dwb-deal-ended:not(.dwb-focused):not(.gpfocus) .dwb-card-cover img { opacity:.4; }
-  .dwb-match.dwb-deal-note { color:#ffd893; }
-  .dwb-match { display:block; color:var(--dwb-accent-text); margin-top:4px; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .dwb-match[title] { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-  .dwb-date { display:block; color:var(--dwb-accent-text); font-size:14px; margin-top:4px; }
-  .dwb-offer, .dwb-price, .dwb-meta {
-    display:flex; align-items:center; gap:5px 9px; font-size:13px; color:var(--dwb-text-soft);
-  }
-  .dwb-offer { min-width:0; justify-content:space-between; padding:9px 12px 11px; }
-  .dwb-price { flex:none; white-space:nowrap; }
-  .dwb-price strong { font-size:17px; color:var(--dwb-text); }
-  .dwb-price b { padding:3px 6px; background:var(--dwb-sale-bg); color:var(--dwb-sale-text); border-radius:var(--dwb-radius-sm); }
+  .dwb-match { display:block; color:var(--dwb-accent-text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .dwb-date { display:block; color:var(--dwb-accent-text); font-size:calc(15.5 * var(--dwb-c)); margin-top:3px; }
+
+  .dwb-offer, .dwb-price, .dwb-meta, .dwb-deck { display:flex; align-items:center; }
+  .dwb-offer { container-type:inline-size; gap:calc(9 * var(--dwb-c)); min-width:0; font-size:calc(15.5 * var(--dwb-c)); color:var(--dwb-text-soft);
+    padding:calc(6 * var(--dwb-c)) calc(13 * var(--dwb-c)); }
+  .dwb-offer:has(+ .dwb-meta:empty) { padding-bottom:calc(11 * var(--dwb-c)); }
+  .dwb-price { flex:none; gap:.55em; white-space:nowrap; }
+  .dwb-price strong { font-size:1.34em; font-weight:750; letter-spacing:-.01em; color:var(--dwb-text); }
+  .dwb-price b { padding:.1em .42em; background:var(--dwb-sale-bg); color:var(--dwb-sale-text); border-radius:var(--dwb-radius-sm); }
   .dwb-price b + strong { color:var(--dwb-sale-price); }
   .dwb-price s { color:var(--dwb-text-muted); }
-  .dwb-shop { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .dwb-meta { container-type:inline-size; flex-wrap:nowrap; white-space:nowrap; min-width:0; margin:0 12px; border-top:1px solid rgba(var(--dwb-white),.11); padding:8px 0 10px; color:var(--dwb-accent-text); }
-  .dwb-meta > span { min-width:0; overflow:hidden; text-overflow:ellipsis; line-height:18px; }
-  .dwb-meta > :is(.dwb-mc,.dwb-reviews) { flex:none; }
-  @container (max-width:340px) {
-    .dwb-meta:has(> :nth-child(4)) .dwb-reviews span, .dwb-family-text { display:none; }
+  .dwb-shop { margin-left:auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .dwb-shop svg { vertical-align:-.12em; }
+
+  .dwb-meta { container-type:inline-size; gap:.9em; min-width:0; margin:0 calc(13 * var(--dwb-c));
+    padding-bottom:calc(10 * var(--dwb-c)); font-size:calc(15 * var(--dwb-c)); white-space:nowrap; color:#b9cbda; }
+  .dwb-meta > span { flex:none; min-width:0; overflow:hidden; text-overflow:ellipsis; line-height:1.35; }
+  .dwb-meta > span > svg { vertical-align:-.1em; }
+  .dwb-meta > .dwb-playtime { flex:0 1 auto; }
+  .dwb-meta > .dwb-match { flex:1 1 0; }
+  .dwb-meta > .dwb-found { flex:0 1 auto; font-weight:650; color:var(--dwb-text-soft); }
+  .dwb-found[data-tier=record] { color:var(--dwb-gold); }
+  .dwb-found[data-tier=near] { color:var(--dwb-mint); }
+  .dwb-found[data-tier=ended] { color:var(--dwb-warn); }
+  .dwb-meta > .dwb-deck { margin-left:auto; }
+  .dwb-meta:has(.dwb-match) .dwb-family-text { display:none; }
+  .dwb-deck { gap:.4em; }
+  @container (max-width:30em) {
+    .dwb-meta:has(> :nth-child(4)) :is(.dwb-deck-label, .dwb-reviews span), .dwb-meta:has(> :nth-child(4)) .dwb-family-text { display:none; }
   }
-  @container (max-width:255px) {
-    .dwb-reviews span { display:none; }
-    .dwb-meta > span { font-size:12px; }
+  @container (max-width:29em) {
+    .dwb-meta:has(.dwb-found) :is(.dwb-playtime, .dwb-family, .dwb-mc) { display:none; }
   }
+  @container (max-width:22em) { .dwb-found-price { display:none; } }
+  @container (max-width:18.5em) {
+    .dwb-reviews span, .dwb-family-text, .dwb-low-price, .dwb-low { display:none; }
+  }
+  @container (max-width:18.5em) { .dwb-found-extra, .dwb-meta:has(.dwb-found) .dwb-reviews { display:none; } }
+  /* Four across on the Deck: the store name matters more than the regular price. */
+  @container (max-width:15em) { .dwb-price s { display:none; } }
   .dwb-meta:empty { display:none; }
+
   .dwb-card.dwb-list { display:grid; grid-template-columns:154px minmax(0, 1fr) 32% 25%;
     align-items:center; min-height:76px; }
-  .dwb-list .dwb-card-cover { width:100%; }
+  .dwb-list .dwb-card-cover { width:100%; aspect-ratio:460/215; }
   .dwb-list .dwb-title { padding:6px 12px; }
-  .dwb-list .dwb-meta { grid-area:1 / 3; border:0; margin:0; padding:6px 0; }
-  .dwb-list .dwb-offer { grid-area:1 / 4; padding:6px 12px; }
+  .dwb-list .dwb-meta { grid-area:1 / 3; margin:0 12px 0 0; padding:6px 0; }
+  .dwb-list .dwb-offer { grid-area:1 / 4; padding:6px 12px; justify-content:space-between; }
   .dwb-list:has(.dwb-meta:empty) .dwb-title { grid-column:2 / 4; }
-  .dwb-card.dwb-list.dwb-focused, .dwb-card.dwb-list.gpfocus { transform:none; background:#233c54; }
 `;

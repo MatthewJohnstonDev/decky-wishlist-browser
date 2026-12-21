@@ -23,6 +23,41 @@ test("Y opens Settings from the browser and bumper hints flank the four tabs bes
   assert.deepEqual(children(actions).map(node => node.props["aria-label"] ?? "Settings"), ["Settings", "Refresh"]);
 });
 
+test("the list bar folds extra filters into a shortcut to Filters and disappears when a tab has nothing to put in it", async t => {
+  const { page } = await mount(t, { ready: true });
+  const nodes = el => React.isValidElement(el) ? [el, ...React.Children.toArray(el.props.children).flatMap(nodes)] : [];
+  const toolbar = nodes(page).find(n => n.type.name === "BrowserToolbar");
+  let opened = 0;
+  const bar = props => nodes(toolbar.type({ ...toolbar.props, handleOpenFilters: () => { opened++; }, ...props }))
+    .find(n => n.props.className === "dwb-list-bar");
+  const labels = count => {
+    const currentActiveTags = Array.from({ length: count }, (_, i) => ({ key: "k" + i, label: "Filter " + (i + 1) }));
+    return nodes(bar({ currentActiveTags, currentHasAnyFilters: true })).filter(n => n.props.className?.startsWith("dwb-active-tag"));
+  };
+  assert.deepEqual(labels(3).map(n => n.props["aria-label"] ?? n.props.children),
+    ["Remove filter Filter 1", "Remove filter Filter 2", "Remove filter Filter 3", "Clear All"]);
+  const folded = labels(5);
+  assert.deepEqual(folded.map(n => n.props["aria-label"] ?? n.props.children),
+    ["Remove filter Filter 1", "Remove filter Filter 2", "3 more filters. Open Filters", "Clear All"]);
+  folded[2].props.onActivate();
+  assert.equal(opened, 1);
+
+  const removed = [];
+  const tags = [{ key: "includeTags", label: "Action", value: "Action" }, { key: "includeTags", label: "Indie", value: "Indie" },
+    { key: "excludeTags", label: "Not Horror", value: "Horror", excluded: true }];
+  const chips = nodes(bar({ currentActiveTags: tags, currentHasAnyFilters: true, handleRemoveFilterTag: tag => removed.push(tag) }))
+    .filter(n => n.props["aria-label"]?.startsWith("Remove filter"));
+  assert.equal(new Set(chips.map(n => n.key)).size, 3, "chips of one filter are told apart");
+  assert.deepEqual(chips.map(n => n.props.className.includes("is-excluded")), [false, false, true]);
+  chips[1].props.onActivate();
+  assert.deepEqual(removed, [tags[1]]);
+
+  for (const activeTab of ["new_deals", "calendar"]) {
+    assert.equal(bar({ activeTab, summary: null }), undefined);
+    assert.ok(bar({ activeTab, summary: "Another account · Read only" }), "a read-only wishlist still says so");
+  }
+});
+
 test("Menu and Y stay together in native footer rows and reset on blur", () => {
   for (const direction of ["row", "row-reverse"]) {
     const actions = { style: { order: "" } };
