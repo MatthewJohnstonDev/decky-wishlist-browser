@@ -15,6 +15,8 @@ Open **Settings** in Quick Access, or press **Y** in the browser and switch to *
 
 Select **Storefronts** in the IsThereAnyDeal card to limit the shops included in comparisons. Press **Y** in the browser and open **Browsing & deals** to change your DRM preference.
 
+If the plugin can’t read its saved settings, it starts with the defaults. The next time you change a setting, the old file is kept as `settings.damaged-<number>.json` in `~/homebrew/settings/decky-wishlist-browser/`. It can still contain your API key, so delete it once you no longer need it.
+
 ## Service status
 
 **Services & data → Service Status** shows the wishlist SteamID, Steam and HowLongToBeat cache counts, and whether the latest lookup worked for Steam, IsThereAnyDeal, HowLongToBeat, Metacritic and ProtonDB. If one failed, it shows the reason and when the service last worked. **Steam client** names any internal Steam parts the plugin can no longer find, usually after a Steam update.

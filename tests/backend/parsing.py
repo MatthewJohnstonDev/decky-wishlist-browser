@@ -1,6 +1,9 @@
 import unittest
 
 from .support import main
+from py_modules.hltb import parse_hltb_entry, select_best_hltb_match
+from py_modules.itad import parse_itad_overview_item, parse_itad_prices_response
+from py_modules.steam import parse_metacritic_response, parse_store_browse_item, parse_wishlist_response
 
 
 class PureHelpersTest(unittest.TestCase):
@@ -57,7 +60,7 @@ class PureHelpersTest(unittest.TestCase):
                 ]
             }
         }
-        items = main.parse_wishlist_response(raw)
+        items = parse_wishlist_response(raw)
         self.assertEqual(len(items), 2)
         self.assertEqual(items[0]["appId"], 413150)
         self.assertEqual(items[1]["appId"], 1245620)
@@ -97,7 +100,7 @@ class PureHelpersTest(unittest.TestCase):
                 }
             },
         }
-        parsed = main.parse_store_browse_item(raw_item, "US")
+        parsed = parse_store_browse_item(raw_item, "US")
         self.assertEqual(parsed["appId"], 413150)
         self.assertEqual(parsed["name"], "Stardew Valley")
         self.assertEqual(
@@ -141,11 +144,11 @@ class PureHelpersTest(unittest.TestCase):
             "name": "Mouse & Keyboard",
             "categories": {"supported_player_categoryids": [2]},
         }
-        self.assertEqual(main.parse_store_browse_item(full_item, "US")["controllerSupport"], "full")
+        self.assertEqual(parse_store_browse_item(full_item, "US")["controllerSupport"], "full")
         self.assertEqual(
-            main.parse_store_browse_item(partial_item, "US")["controllerSupport"], "partial"
+            parse_store_browse_item(partial_item, "US")["controllerSupport"], "partial"
         )
-        self.assertEqual(main.parse_store_browse_item(kb_item, "US")["controllerSupport"], "none")
+        self.assertEqual(parse_store_browse_item(kb_item, "US")["controllerSupport"], "none")
 
     def test_parse_store_browse_reviews_unfiltered_fallback_and_metacritic(self):
         item = {
@@ -160,12 +163,12 @@ class PureHelpersTest(unittest.TestCase):
                 },
             },
         }
-        parsed = main.parse_store_browse_item(item, "US")
+        parsed = parse_store_browse_item(item, "US")
         self.assertEqual(parsed["reviewPercent"], 88)
         self.assertEqual(parsed["reviewCount"], 420)
         self.assertEqual(parsed["reviewLabel"], "Very Positive")
 
-        mc = main.parse_metacritic_response(
+        mc = parse_metacritic_response(
             413150,
             {
                 "413150": {
@@ -183,12 +186,12 @@ class PureHelpersTest(unittest.TestCase):
         self.assertIn("stardew-valley", mc["url"])
         self.assertTrue(mc["loaded"])
 
-        mc_empty = main.parse_metacritic_response(413150, {"413150": {"success": True, "data": []}})
+        mc_empty = parse_metacritic_response(413150, {"413150": {"success": True, "data": []}})
         self.assertIsNone(mc_empty["score"])
         self.assertTrue(mc_empty["loaded"])
 
     def test_parse_itad_overview_and_prices(self):
-        overview = main.parse_itad_overview_item(
+        overview = parse_itad_overview_item(
             {
                 "id": "uuid-1",
                 "bundled": 2,
@@ -216,7 +219,7 @@ class PureHelpersTest(unittest.TestCase):
         self.assertEqual(overview["current"]["priceCents"], 874)
         self.assertEqual(overview["lowest"]["priceCents"], 849)
 
-        offers = main.parse_itad_prices_response(
+        offers = parse_itad_prices_response(
             [
                 {
                     "id": "uuid-1",
@@ -247,10 +250,10 @@ class PureHelpersTest(unittest.TestCase):
             {"game_id": 1, "game_name": "Hades II", "profile_steam": 1145350, "comp_main": 72000},
             {"game_id": 2, "game_name": "Hades", "profile_steam": 1145360, "comp_main": 81000, "comp_plus": 169200},
         ]
-        matched = main.select_best_hltb_match(results, 1145360, "Hades")
+        matched = select_best_hltb_match(results, 1145360, "Hades")
         self.assertIsNotNone(matched)
         self.assertEqual(matched["game_name"], "Hades")
-        parsed = main.parse_hltb_entry(matched)
+        parsed = parse_hltb_entry(matched)
         self.assertEqual(parsed["status"], "ok")
         self.assertEqual(parsed["mainHours"], 22.5)
         self.assertEqual(parsed["mainExtraHours"], 47.0)

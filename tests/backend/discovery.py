@@ -3,7 +3,12 @@ import time
 import urllib.error
 from unittest import mock
 
-from .support import PluginTestCase, main
+from .support import PluginTestCase
+from py_modules.itad import (
+    build_itad_hot_deals_request,
+    extract_steam_app_id_from_shop_ids,
+    extract_steam_app_ids_from_shop_ids,
+)
 
 
 class DiscoveryTest(PluginTestCase):
@@ -66,12 +71,12 @@ class DiscoveryTest(PluginTestCase):
 
     def test_hot_deals_helpers_and_exclusion_flow(self):
         self.assertEqual(
-            main.extract_steam_app_id_from_shop_ids(["sub/123", "app/1145360", "bundle/5"]),
+            extract_steam_app_id_from_shop_ids(["sub/123", "app/1145360", "bundle/5"]),
             1145360,
         )
-        self.assertIsNone(main.extract_steam_app_id_from_shop_ids(["bundle/27508"]))
+        self.assertIsNone(extract_steam_app_id_from_shop_ids(["bundle/27508"]))
 
-        hot_req = main.build_itad_hot_deals_request(
+        hot_req = build_itad_hot_deals_request(
             country="gb", offset=0, limit=50, sort_mode="hot", shops=[61, 6], drm_filter="steam"
         )
         self.assertEqual(hot_req["country"], "GB")
@@ -79,13 +84,13 @@ class DiscoveryTest(PluginTestCase):
         self.assertEqual(hot_req["shops"], [6, 61])
         self.assertEqual(hot_req["filter"], {"type": [1], "drm": [61]})
 
-        pop_req = main.build_itad_hot_deals_request(sort_mode="popular")
+        pop_req = build_itad_hot_deals_request(sort_mode="popular")
         self.assertEqual(pop_req["sort"], "rank")
 
-        wait_req = main.build_itad_hot_deals_request(sort_mode="waitlisted")
+        wait_req = build_itad_hot_deals_request(sort_mode="waitlisted")
         self.assertEqual(wait_req["sort"], "-waitlisted")
 
-        cut_req = main.build_itad_hot_deals_request(sort_mode="cut", drm_filter="steam_gog")
+        cut_req = build_itad_hot_deals_request(sort_mode="cut", drm_filter="steam_gog")
         self.assertEqual(cut_req["sort"], "-cut")
         self.assertEqual(cut_req["filter"], {"type": [1], "drm": [61, 1000]})
 
@@ -251,7 +256,7 @@ class DiscoveryTest(PluginTestCase):
     def test_discover_prefers_visible_regional_appid_and_never_shows_stub_app_name(self):
         asyncio.run(self.plugin.save_settings({"itadApiKey": "valid-key"}))
         self.assertEqual(
-            main.extract_steam_app_ids_from_shop_ids(["sub/1", "app/217490", "app/49520", "app/217490"]),
+            extract_steam_app_ids_from_shop_ids(["sub/1", "app/217490", "app/49520", "app/217490"]),
             [217490, 49520],
         )
 

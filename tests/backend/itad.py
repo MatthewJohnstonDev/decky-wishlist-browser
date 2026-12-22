@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest import mock
 
 from .support import PluginTestCase, main
+from py_modules.itad import matches_itad_drm_filter
 
 
 class ItadTest(PluginTestCase):
@@ -187,10 +188,10 @@ class ItadTest(PluginTestCase):
         steam_key_offer = {"shopId": 6, "shopName": "Fanatical", "drm": ["Steam"]}
         epic_key_offer = {"shopId": 6, "shopName": "Fanatical", "drm": ["Epic Games"]}
         gog_offer = {"shopId": 35, "shopName": "GOG", "drm": ["DRM-Free"]}
-        self.assertTrue(main.matches_itad_drm_filter(steam_key_offer, "steam"))
-        self.assertFalse(main.matches_itad_drm_filter(epic_key_offer, "steam"))
-        self.assertFalse(main.matches_itad_drm_filter(gog_offer, "steam"))
-        self.assertTrue(main.matches_itad_drm_filter(gog_offer, "steam_gog"))
+        self.assertTrue(matches_itad_drm_filter(steam_key_offer, "steam"))
+        self.assertFalse(matches_itad_drm_filter(epic_key_offer, "steam"))
+        self.assertFalse(matches_itad_drm_filter(gog_offer, "steam"))
+        self.assertTrue(matches_itad_drm_filter(gog_offer, "steam_gog"))
 
         asyncio.run(
             self.plugin.save_settings(

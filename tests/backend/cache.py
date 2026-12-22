@@ -6,6 +6,7 @@ import urllib.error
 from unittest import mock
 
 from .support import PluginTestCase, main
+from py_modules.cache import HLTB_CACHE_TTL_SECONDS
 
 
 class CacheTest(PluginTestCase):
@@ -46,7 +47,7 @@ class CacheTest(PluginTestCase):
         cache.write_store([{"appId": i, "name": f"Game {i}"} for i in (1, 2)], "US")
         cache.ignore_app(2)
         cache.write_hltb_batch([(1, "Game 1", {"status": "ok", "mainHours": 10})])
-        stale = time.time() - main.HLTB_CACHE_TTL_SECONDS - 1
+        stale = time.time() - HLTB_CACHE_TTL_SECONDS - 1
         with db:
             db.execute("UPDATE store_items SET fetched_at = ?", (stale,))
             db.execute("UPDATE hltb_cache SET fetched_at = ?", (stale,))
@@ -123,17 +124,17 @@ class CacheTest(PluginTestCase):
 
         # Verify SQLite chunked IN (...) handles > SQLITE_IN_CHUNK_SIZE (500) cleanly
         big_ids = list(range(1, 650))
-        self.plugin._write_itad_id_cache({aid: f"gid-{aid}" for aid in big_ids})
-        with self.plugin._mem_lock:
-            self.plugin._itad_id_mem.clear()
-        reloaded = self.plugin._read_itad_id_cache(big_ids)
+        self.plugin._cache.write_itad_ids({aid: f"gid-{aid}" for aid in big_ids})
+        with self.plugin._cache._mem_lock:
+            self.plugin._cache.itad_id_mem.clear()
+        reloaded = self.plugin._cache.read_itad_ids(big_ids)
         self.assertEqual(len(reloaded), len(big_ids))
         self.assertEqual(reloaded[649], "gid-649")
 
     def test_preload_discards_hltb_config_when_cleared_during_decode(self):
         cache = self.plugin._cache
         self.plugin._ensure_initialized()
-        self.plugin._write_store_cache([{"appId": 42, "controllerSupport": "full"}], "US")
+        self.plugin._cache.write_store([{"appId": 42, "controllerSupport": "full"}], "US")
         cache.write_kv("hltb_config", json.dumps({"searchUrl": "https://example.com/search"}))
         loads = json.loads
 
@@ -171,7 +172,7 @@ class CacheTest(PluginTestCase):
 
     def test_startup_l1_preload_and_wishlist_request_coalescing(self):
         # Populate SQLite via first plugin instance
-        self.plugin._write_store_cache(
+        self.plugin._cache.write_store(
             [
                 {
                     "appId": 413150,
@@ -182,19 +183,19 @@ class CacheTest(PluginTestCase):
             ],
             "US",
         )
-        self.plugin._write_itad_id_cache({413150: "gid-stardew"})
-        self.plugin._write_metacritic_cache(413150, 89, "https://mc/stardew")
+        self.plugin._cache.write_itad_ids({413150: "gid-stardew"})
+        self.plugin._cache.write_metacritic_batch([(413150, 89, "https://mc/stardew")])
         asyncio.run(self.plugin.ignore_app(999, "not_interested"))
 
         # Fresh Plugin instance calling _main() should preload SQLite into L1 RAM
         plugin2 = main.Plugin()
         try:
             asyncio.run(plugin2._main())
-            with plugin2._mem_lock:
-                self.assertIn((413150, "US"), plugin2._store_mem)
-                self.assertEqual(plugin2._itad_id_mem.get(413150)[0], "gid-stardew")
-                self.assertEqual(plugin2._mc_mem.get(413150)[0]["score"], 89)
-                self.assertIn(999, plugin2._ignored_mem or set())
+            with plugin2._cache._mem_lock:
+                self.assertIn((413150, "US"), plugin2._cache.store_mem)
+                self.assertEqual(plugin2._cache.itad_id_mem.get(413150)[0], "gid-stardew")
+                self.assertEqual(plugin2._cache.mc_mem.get(413150)[0]["score"], 89)
+                self.assertIn(999, plugin2._cache.ignored_mem or set())
 
             # Two concurrent identical get_wishlist calls coalesce into one backend fetch
             import time as _time
@@ -237,7 +238,7 @@ class CacheTest(PluginTestCase):
         self.assertEqual(list(lru.keys()), ["c", "a", "d"])
 
         # Cache one game locally, leave another uncached to test StoreBrowse fallback
-        self.plugin._write_store_cache(
+        self.plugin._cache.write_store(
             [
                 {
                     "appId": 413150,
@@ -282,7 +283,7 @@ class CacheTest(PluginTestCase):
         import time as _time
 
         # Failing SQLite batch rolls back cleanly and never publishes failed rows to L1
-        with self.plugin._db_lock:
+        with self.plugin._cache._db_lock:
             self.plugin._cache._db_conn.execute(
                 "CREATE TRIGGER fail_second_store BEFORE INSERT ON store_items "
                 "WHEN NEW.app_id = 2 BEGIN SELECT RAISE(ABORT, 'disk full'); END"
@@ -290,23 +291,23 @@ class CacheTest(PluginTestCase):
             self.plugin._cache._db_conn.commit()
         try:
             with self.assertRaises(_sqlite3.IntegrityError):
-                self.plugin._write_store_cache(
+                self.plugin._cache.write_store(
                     [
                         {"appId": 1, "name": "One", "controllerSupport": "full"},
                         {"appId": 2, "name": "Two", "controllerSupport": "full"},
                     ],
                     "US",
                 )
-            with self.plugin._db_lock:
+            with self.plugin._cache._db_lock:
                 self.assertFalse(self.plugin._cache._db_conn.in_transaction)
-            with self.plugin._mem_lock:
-                self.assertNotIn((1, "US"), self.plugin._store_mem)
-                self.assertNotIn((2, "US"), self.plugin._store_mem)
+            with self.plugin._cache._mem_lock:
+                self.assertNotIn((1, "US"), self.plugin._cache.store_mem)
+                self.assertNotIn((2, "US"), self.plugin._cache.store_mem)
             # Subsequent write must not commit the failed row 1
-            self.plugin._write_store_cache(
+            self.plugin._cache.write_store(
                 [{"appId": 3, "name": "Three", "controllerSupport": "full"}], "US"
             )
-            with self.plugin._db_lock:
+            with self.plugin._cache._db_lock:
                 rows = [
                     r[0]
                     for r in self.plugin._cache._db_conn.execute(
@@ -315,13 +316,13 @@ class CacheTest(PluginTestCase):
                 ]
             self.assertEqual(rows, [3])
         finally:
-            with self.plugin._db_lock:
+            with self.plugin._cache._db_lock:
                 self.plugin._cache._db_conn.execute("DROP TRIGGER IF EXISTS fail_second_store")
                 self.plugin._cache._db_conn.commit()
 
         # Startup preload preserves LRU order (older evicted before newer)
         now = _time.time()
-        with self.plugin._db_lock:
+        with self.plugin._cache._db_lock:
             with self.plugin._cache._db_conn:
                 self.plugin._cache._db_conn.execute("DELETE FROM store_items")
                 self.plugin._cache._db_conn.executemany(
@@ -361,12 +362,12 @@ class CacheTest(PluginTestCase):
 
         class SpyLRU(main.BoundedLRUDict):
             def __setitem__(self_lru, key, value):
-                observed_db_locked.append(self.plugin._db_lock.locked())
+                observed_db_locked.append(self.plugin._cache._db_lock.locked())
                 super().__setitem__(key, value)
 
         self.plugin._cache.store_mem = SpyLRU(16)
         try:
-            self.plugin._write_store_cache(
+            self.plugin._cache.write_store(
                 [{"appId": 901, "name": "Atomic", "controllerSupport": "full"}], "US"
             )
             self.assertEqual(observed_db_locked, [True])

@@ -304,9 +304,3 @@ class HttpConnectionPool:
             },
         )
         return json.loads(raw.decode("utf-8", errors="replace"))
-
-
-# Backward-compatible aliases
-_build_ssl_context = build_ssl_context
-_decompress_http_body = decompress_http_body
-_HttpConnectionPool = HttpConnectionPool

@@ -339,8 +339,11 @@ test("Details takes over the browser and reveals a paginated game on return", as
   const previous = window.requestAnimationFrame;
   window.requestAnimationFrame = cb => cb();
   t.after(() => { window.requestAnimationFrame = previous; });
-  const nodes = node => React.isValidElement(node)
-    ? [node, ...React.Children.toArray(node.props.children).flatMap(nodes)] : [];
+  // The cards are inside the Wishlist tab's own components.
+  const wishlistParts = ["WishlistTab", "CardRows"];
+  const nodes = node => !React.isValidElement(node) ? [] : wishlistParts.includes(node.type.name)
+    ? [node, ...nodes(node.type(node.props))]
+    : [node, ...React.Children.toArray(node.props.children).flatMap(nodes)];
   const browser = () => nodes(view.page).find(node => node.props.onOptionsButton);
   const cards = () => nodes(browser()).filter(node => node.props.game && node.props.onOpenDetails);
   assert.equal(cards().length, 30);

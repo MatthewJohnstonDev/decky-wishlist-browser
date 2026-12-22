@@ -9,7 +9,6 @@ import sys
 import tempfile
 import threading
 import time
-import urllib.error
 import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -20,36 +19,7 @@ _PLUGIN_DIR = str(Path(__file__).resolve().parent)
 if _PLUGIN_DIR not in sys.path:
     sys.path.insert(0, _PLUGIN_DIR)
 
-from py_modules.cache import (  # noqa: E402
-    BoundedLRUDict,
-    CacheStore,
-    GAME_PRICES_TTL_SECONDS,
-    HLTB_CACHE_TTL_SECONDS,
-    HLTB_CONFIG_TTL_SECONDS,
-    HLTB_ERROR_TTL_SECONDS,
-    HLTB_SCHEMA_VERSION,
-    HLTB_TOKEN_TTL_SECONDS,
-    ITAD_HOT_DEALS_TTL_SECONDS,
-    ITAD_ID_CACHE_TTL_SECONDS,
-    ITAD_MISS_TTL_SECONDS,
-    ITAD_OVERVIEW_TTL_SECONDS,
-    ITAD_SHOPS_TTL_SECONDS,
-    L1_GAME_PRICES_MAX_ENTRIES,
-    L1_HLTB_MAX_ENTRIES,
-    L1_HOT_DEALS_MAX_ENTRIES,
-    L1_ITAD_ID_MAX_ENTRIES,
-    L1_ITAD_OV_MAX_ENTRIES,
-    L1_ITAD_REV_MAX_ENTRIES,
-    L1_ITAD_SHOPS_MAX_ENTRIES,
-    L1_MC_MAX_ENTRIES,
-    L1_STORE_MAX_ENTRIES,
-    L1_WISHLIST_MAX_ENTRIES,
-    METACRITIC_CACHE_TTL_SECONDS,
-    METACRITIC_MISS_TTL_SECONDS,
-    SQLITE_IN_CHUNK_SIZE,
-    STORE_CACHE_TTL_SECONDS,
-    WISHLIST_MEM_TTL_SECONDS,
-)
+from py_modules.cache import BoundedLRUDict, CacheStore  # noqa: E402
 from py_modules.discover import discover
 from py_modules.heroic import read_libraries
 from py_modules.user_data import document
@@ -59,97 +29,45 @@ from py_modules.reviews import (  # noqa: E402
     STEAM_REVIEW_FILTERS,
     STEAM_REVIEW_TYPES,
     METACRITIC_SENTIMENT_FILTERS,
-    clean_steam_bbcode,
     extract_metacritic_slug,
     fetch_metacritic_reviews_sync,
     fetch_steam_reviews_sync,
-    parse_metacritic_page,
-    parse_steam_reviews,
 )
-from py_modules.hltb import (  # noqa: E402
-    HLTB_BATCH_WORKERS,
-    HltbClient,
-    normalize_game_title,
-    parse_hltb_entry,
-    select_best_hltb_match,
-)
-from py_modules.http_pool import (  # noqa: E402
-    BROWSER_USER_AGENT,
-    HTTP_POOL_IDLE_TTL_SECONDS,
-    HTTP_POOL_MAX_PER_HOST,
-    HttpConnectionPool,
-    REQUEST_TIMEOUT_SECONDS,
-    build_ssl_context,
-    decompress_http_body,
-)
+from py_modules.hltb import HLTB_BATCH_WORKERS, HltbClient, normalize_game_title  # noqa: E402
+from py_modules.http_pool import HttpConnectionPool, build_ssl_context  # noqa: E402
 from py_modules.itad import (  # noqa: E402
-    DEFAULT_ITAD_SHOPS,
-    HOT_DEALS_SORT_MAP,
     ITAD_CHUNK_WORKERS,
-    POPULAR_ITAD_SHOP_IDS,
     build_itad_cache_scope,
-    build_itad_hot_deals_request,
-    extract_steam_app_id_from_shop_ids,
-    extract_steam_app_ids_from_shop_ids,
     fetch_game_itad_deals_sync,
     fetch_price_history_sync,
-    fetch_itad_overview_sync,
     fetch_itad_shops_sync,
-    itad_headers,
-    lookup_itad_ids_sync,
     lookup_steam_ids_from_itad_sync,
-    matches_itad_drm_filter,
-    parse_itad_deals_response,
-    parse_itad_overview_item,
-    parse_itad_prices_response,
     resolve_itad_for_ids_sync,
     test_itad_key_sync,
 )
 from py_modules.key_server import (  # noqa: E402
     KEY_SETUP_TTL_SECONDS,
     KeySetupServer,
-    detect_lan_ip,
     extract_api_key_from_text,
 )
 from py_modules.service_health import ServiceHealth, describe_error  # noqa: E402
 from py_modules.steam import (  # noqa: E402
-    ALLOWED_HLTB_MODES,
-    ALLOWED_ITAD_DRM_FILTERS,
-    ALLOWED_SORTS,
     DEFAULT_SETTINGS,
     MC_BATCH_WORKERS,
-    RATE_LIMIT_COOLDOWN_SECONDS,
-    STEAMID64_RE,
     STORE_BROWSE_WORKERS,
     build_fallback_store_item,
-    build_steam_asset_url,
-    clean_html_text,
     fetch_metacritic_batch_sync,
     fetch_metacritic_sync,
     fetch_steam_wishlist_sync,
     fetch_store_browse_batch_sync,
     fetch_store_browse_chunk_sync,
     normalize_country,
-    parse_metacritic_response,
-    parse_store_browse_item,
-    parse_wishlist_response,
     resolve_store_for_ids_sync,
-    select_best_steam_candidate,
     store_has_real_name,
-    to_float,
     to_int,
     validate_settings,
 )
 from py_modules.workers import ServicePool  # noqa: E402
-
-# Backward-compatible aliases for callers/tests importing internals from main
-_to_int = to_int
-_to_float = to_float
-_store_has_real_name = store_has_real_name
-_detect_lan_ip = detect_lan_ip
-_build_ssl_context = build_ssl_context
-_decompress_http_body = decompress_http_body
-_HttpConnectionPool = HttpConnectionPool
 
 
 def remove_waitlist_credentials(directory: Path) -> int:
@@ -186,6 +104,7 @@ class Plugin:
         self._reviews_cache = BoundedLRUDict(128)
         self._last_error: Optional[str] = None
         self._settings: Dict[str, Any] = dict(DEFAULT_SETTINGS)
+        self._settings_unreadable = False
 
         settings_dir = Path(getattr(decky, "DECKY_PLUGIN_SETTINGS_DIR", "."))
         runtime_dir = Path(getattr(decky, "DECKY_PLUGIN_RUNTIME_DIR", "."))
@@ -201,29 +120,7 @@ class Plugin:
         )
         self._key_server = KeySetupServer(on_key_saved=self._persist_key_from_lan_setup)
 
-        # Direct references to CacheStore internals for test/diagnostic introspection
-        self._db_lock = self._cache._db_lock
-        self._mem_lock = self._cache._mem_lock
-        self._store_mem = self._cache.store_mem
-        self._itad_id_mem = self._cache.itad_id_mem
-        self._itad_rev_mem = self._cache.itad_rev_mem
-        self._itad_ov_mem = self._cache.itad_ov_mem
-        self._hltb_mem = self._cache.hltb_mem
-        self._mc_mem = self._cache.mc_mem
-        self._game_prices_mem = self._cache.game_prices_mem
-        self._wishlist_mem = self._cache.wishlist_mem
-        self._itad_shops_cache = self._cache.itad_shops_cache
-        self._itad_hot_deals_cache = self._cache.itad_hot_deals_cache
-
         self._ensure_initialized()
-
-    @property
-    def _ignored_mem(self) -> Optional[set[int]]:
-        return self._cache.ignored_mem
-
-    @_ignored_mem.setter
-    def _ignored_mem(self, value: Optional[set[int]]) -> None:
-        self._cache.ignored_mem = value
 
     def _ensure_initialized(self) -> None:
         self.settings_path.parent.mkdir(parents=True, exist_ok=True)
@@ -232,14 +129,34 @@ class Plugin:
         self._cache.init_db()
 
     def _load_settings_from_disk(self) -> None:
+        self._settings_unreadable = False
         if self.settings_path.exists():
             try:
                 raw = json.loads(self.settings_path.read_text(encoding="utf-8"))
+                if not isinstance(raw, dict):
+                    raise ValueError("expected a JSON object")
                 self._settings = validate_settings(raw)
                 return
             except Exception as exc:
+                # Leave the file in place. A failed read may work after a restart.
+                self._settings_unreadable = True
                 decky.logger.warning(f"Failed to load settings.json, using defaults: {exc}")
         self._settings = dict(DEFAULT_SETTINGS)
+
+    def _keep_unreadable_settings(self) -> None:
+        """Move settings that could not be loaded aside, so a save never overwrites the user's API key."""
+        if not self._settings_unreadable:
+            return
+        stamp = int(time.time() * 1000)
+        # The clock can repeat a time. Never replace a copy that was kept earlier.
+        while (kept := self.settings_path.with_name(f"settings.damaged-{stamp}.json")).exists():
+            stamp += 1
+        try:
+            os.replace(self.settings_path, kept)
+            decky.logger.warning(f"Kept the unreadable settings as {kept.name}.")
+        except FileNotFoundError:
+            pass
+        self._settings_unreadable = False
 
     def _save_settings_to_disk(self, settings: Dict[str, Any]) -> None:
         """Commit under _settings_lock. Publish in memory only after replacement succeeds."""
@@ -253,6 +170,7 @@ class Plugin:
                 json.dump(settings, temporary, indent=2)
                 temporary.flush()
                 os.fsync(temporary.fileno())
+            self._keep_unreadable_settings()
             os.replace(temporary.name, path)
         finally:
             Path(temporary.name).unlink(missing_ok=True)
@@ -372,25 +290,8 @@ class Plugin:
         )
 
     # ------------------------------------------------------------------
-    # Thin Cache / Fetcher Delegates (preserved for unit test compatibility)
+    # Fetchers bound to this plugin's cache, pools and HTTP helpers
     # ------------------------------------------------------------------
-
-    def _read_store_cache(self, app_ids: List[int], country: str) -> Dict[int, Dict[str, Any]]:
-        return self._cache.read_store(app_ids, country)
-
-    def _write_store_cache(self, items: List[Dict[str, Any]], country: str) -> None:
-        self._cache.write_store(items, country)
-
-    def _read_itad_id_cache(self, app_ids: List[int]) -> Dict[int, Optional[str]]:
-        return self._cache.read_itad_ids(app_ids)
-
-    def _write_itad_id_cache(self, mapping: Dict[int, Optional[str]]) -> None:
-        self._cache.write_itad_ids(mapping)
-
-    def _write_metacritic_cache(
-        self, app_id: int, score: Optional[int], url: Optional[str]
-    ) -> None:
-        self._cache.write_metacritic_batch([(app_id, score, url)])
 
     def _query_hltb_sync(self, app_id: int, game_name: str) -> Dict[str, Any]:
         try:
@@ -487,10 +388,6 @@ class Plugin:
             }
             for index, app_id in enumerate(ids) if stores.get(app_id, {}).get("isVisible")
         ]
-
-    def _itad_ids(self, apps: List[int]) -> Dict[int, Optional[str]]:
-        return lookup_itad_ids_sync(apps, cache=self._cache, io_pool=self._itad_pool,
-                                    http_post_json=self._http_post_json)
 
     async def get_discovery_sources(self, app_ids: List[int], country: str = "US") -> List[Dict[str, Any]]:
         """Resolve public game metadata only. Playtime and ranking stay in the client."""

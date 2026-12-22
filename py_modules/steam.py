@@ -879,9 +879,3 @@ def fetch_metacritic_batch_sync(
         cache.write_metacritic_batch(to_write)
 
     return out
-
-
-# Backward-compatible aliases
-_to_int = to_int
-_to_float = to_float
-_store_has_real_name = store_has_real_name

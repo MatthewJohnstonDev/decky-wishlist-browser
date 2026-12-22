@@ -5,7 +5,8 @@ import time
 import urllib.error
 from unittest import mock
 
-from .support import PluginTestCase, main
+from .support import PluginTestCase
+from py_modules.cache import HLTB_CACHE_TTL_SECONDS
 
 
 class HltbTest(PluginTestCase):
@@ -225,7 +226,7 @@ class HltbTest(PluginTestCase):
             (802, "Beta", {"status": "ok", "mainHours": 20}),
             (803, "Gamma", {"status": "ok", "mainHours": 30}),
         ])
-        stale_ts = time.time() - main.HLTB_CACHE_TTL_SECONDS - 10
+        stale_ts = time.time() - HLTB_CACHE_TTL_SECONDS - 10
         with db:
             db.execute("UPDATE hltb_cache SET fetched_at = ?", (stale_ts,))
         cache.hltb_mem.clear()

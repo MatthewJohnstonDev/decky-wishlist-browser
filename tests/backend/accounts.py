@@ -96,6 +96,44 @@ class AccountDataTest(PluginTestCase):
         asyncio.run(self.plugin.save_settings({"country": "CA"}))
         self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["country"], "CA")
 
+    def test_saving_keeps_a_settings_file_that_could_not_be_loaded(self):
+        path = self.plugin.settings_path
+        kept = lambda: sorted(path.parent.glob("settings.damaged-*.json"))
+        for damaged in (b'{"itadApiKey": "private-key", "cardsPerRow": 4', b"\xff\xfe", b"[]", b""):
+            with self.subTest(damaged=damaged):
+                path.write_bytes(damaged)
+                self.plugin._load_settings_from_disk()
+                self.assertEqual(asyncio.run(self.plugin.get_settings()), main.DEFAULT_SETTINGS)
+                self.assertEqual(path.read_bytes(), damaged, "loading leaves the file for the next start")
+                self.assertFalse(kept())
+
+                # If the old file can't be kept, the save fails instead of replacing it.
+                with mock.patch.object(main.os, "replace", side_effect=OSError("disk error")):
+                    with self.assertRaises(OSError):
+                        asyncio.run(self.plugin.save_settings({"cardsPerRow": 2}))
+                self.assertEqual(path.read_bytes(), damaged)
+
+                asyncio.run(self.plugin.save_settings({"cardsPerRow": 2}))
+                asyncio.run(self.plugin.save_settings({"country": "GB"}))
+                copy, = kept()
+                self.assertEqual(copy.read_bytes(), damaged)
+                saved = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual((saved["cardsPerRow"], saved["country"]), (2, "GB"))
+                copy.unlink()
+
+    def test_each_damaged_settings_file_is_kept_even_if_the_clock_repeats(self):
+        path = self.plugin.settings_path
+        damaged = [b"{first", b"{second", b"{third"]
+        saves = [lambda: self.plugin.save_settings({"country": "GB"}), self.plugin.reset_settings,
+                 lambda: self.plugin.save_settings({"country": "US"})]
+        with mock.patch.object(main.time, "time", return_value=1_760_000_000.0):
+            for content, save in zip(damaged, saves):
+                path.write_bytes(content)
+                self.plugin._load_settings_from_disk()
+                asyncio.run(save())
+        kept = path.parent.glob("settings.damaged-*.json")
+        self.assertEqual(sorted(copy.read_bytes() for copy in kept), damaged)
+
     def test_replace_rolls_back_organizer_when_settings_write_fails(self):
         account = "76561198000000001"
         directory = self.plugin.settings_path.parent

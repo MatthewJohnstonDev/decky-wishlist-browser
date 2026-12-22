@@ -237,6 +237,11 @@ export async function mount(t, {
   modules["./browserStyles"] = load("browserStyles.ts", modules);
   modules["./useOrganizer"] = load("useOrganizer.ts", modules);
   modules["./useWishlistNavigation"] = load("useWishlistNavigation.ts", modules);
+  for (const file of ["browserButtons.ts", "browserCards.ts", "browserSummary.tsx", "WishlistTab.tsx",
+    "useDiscoverControls.ts", "useFamilyGames.ts", "useNewDeals.ts", "useOpenDetailsRequest.ts",
+    "showStoreSearch.tsx", "useWishlistLists.ts", "useWishlistRemoval.tsx"]) {
+    modules["./" + file.replace(/\.tsx?$/, "")] = load(file, modules);
+  }
   const { WishlistPage } = load("WishlistPage.tsx", modules);
   const props = {
     settings, filters: session.getSession().filters, sortMode: "hot", order, wishlistAppIds: [], country: "US",

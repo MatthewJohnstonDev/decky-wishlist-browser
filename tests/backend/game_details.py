@@ -4,6 +4,7 @@ import urllib.error
 from unittest import mock
 
 from .support import PluginTestCase, main
+from py_modules.reviews import clean_steam_bbcode
 
 
 class GameDetailsTest(PluginTestCase):
@@ -77,7 +78,7 @@ class GameDetailsTest(PluginTestCase):
 
     def test_steam_and_metacritic_reviews_parsing_caching_and_validation(self):
         # BBCode cleaning and Metacritic URL slug validation
-        cleaned = main.clean_steam_bbcode("[h1]Great[/h1][b]Fun[/b] [url=https://ex.com]link[/url][list][*]One[*]Two[/list][spoiler]Boss dies[/spoiler]")
+        cleaned = clean_steam_bbcode("[h1]Great[/h1][b]Fun[/b] [url=https://ex.com]link[/url][list][*]One[*]Two[/list][spoiler]Boss dies[/spoiler]")
         self.assertIn("Great", cleaned)
         self.assertIn("Fun link", cleaned)
         self.assertIn("• One", cleaned)

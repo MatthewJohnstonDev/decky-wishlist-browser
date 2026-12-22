@@ -300,7 +300,3 @@ class KeySetupServer:
             "error": None,
             "expiresAt": expires_at,
         }
-
-
-# Backward-compatible alias
-_detect_lan_ip = detect_lan_ip
