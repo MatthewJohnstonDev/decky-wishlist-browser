@@ -90,3 +90,22 @@ test("applyWishlistResponseToCache does not pin all-fallback App ID responses fo
   assert.equal(uiStateCache.requestKey, null);
   clearWishlistUiCache();
 });
+
+test("a failed refresh retains only matching prices until a successful retry", () => {
+  clearWishlistUiCache();
+  const snapshot = { status: "ok", country: "GB", items: [makeGame({ name: "Sale" })], itadConfigured: true };
+  applyWishlistResponseToCache(snapshot, "same", "US");
+  const fetched = uiStateCache.fetchedAt;
+  applyWishlistResponseToCache({ status: "error" }, "same", "US");
+  assert.equal(uiStateCache.games, snapshot.items);
+  assert.equal(uiStateCache.fetchedAt, fetched);
+  assert.equal(uiStateCache.refreshFailed, true);
+  assert.equal(uiStateCache.country, "GB");
+  assert.equal(uiStateCache.itadConfigured, true);
+  applyWishlistResponseToCache(snapshot, "same", "US");
+  assert.equal(uiStateCache.refreshFailed, false);
+  applyWishlistResponseToCache({ status: "error" }, "other-account", "US");
+  assert.equal(uiStateCache.refreshFailed, false);
+  assert.deepEqual(uiStateCache.games, []);
+  clearWishlistUiCache();
+});

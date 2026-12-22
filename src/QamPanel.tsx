@@ -9,20 +9,21 @@ import { getSession, updateSession, useSessionField } from "./browserSession";
 import { openSettings } from "./ViewModal";
 import { detectCountryCode, detectCurrentSteamId, fetchSteamFamilyLibrary, readClientWishlistAppIds } from "./steamClient";
 import { WISHLIST_ROUTE, type WishlistSettings } from "./types";
-import { cacheFamilyLibrary, applyWishlistResponseToCache, getWishlistRequestKey, selectBrowserAccount,
+import { wishlistRefreshFailed, cacheFamilyLibrary, applyWishlistResponseToCache, getWishlistRequestKey, selectBrowserAccount,
   uiStateCache, useCachedField, WISHLIST_CACHE_TTL_MS } from "./uiStateCache";
 
 /** How many of the new deals Quick Access lists. The browser shows the rest. */
 const QAM_DEALS = 3;
 
 const QAM_CSS = `
+.dwb-qam-heading { margin-bottom:6px; font-size:12px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:#66c0f4; }
 .dwb-qam-deals { display:flex; flex-direction:column; gap:6px; }
 .dwb-qam-deal.DialogButton { display:flex; align-items:center; gap:10px; min-width:0; padding:6px 8px; text-align:left; }
 .dwb-qam-deal img { flex:none; width:72px; height:34px; object-fit:cover; border-radius:3px; background:#0003; }
 .dwb-qam-deal-text { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; }
 .dwb-qam-deal-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; }
 .dwb-qam-deal-price { font-size:12px; opacity:.85; }
-.dwb-qam-deal-tier { flex:none; font-size:11px; font-weight:700; }
+.dwb-qam-deal-tier { flex:none; font-size:12px; font-weight:700; padding:3px 6px; border-radius:4px; background:#122233; }
 .dwb-qam-deal-tier[data-tier=record] { color:#ffda70; }
 .dwb-qam-deal-tier[data-tier=near] { color:#83e6bf; }
 `;
@@ -37,6 +38,8 @@ function dealPrice({ change, game }: ListedDeal): string {
 
 export const QamPanel: React.FC = () => {
   const [settings, setSettings] = useSessionField("settings");
+  const [fetchedAt] = useCachedField("fetchedAt");
+  const [refreshFailed] = useCachedField("refreshFailed");
   const [games] = useCachedField("games");
   const [country] = useCachedField("country");
   const [configured] = useCachedField("itadConfigured");
@@ -66,10 +69,14 @@ export const QamPanel: React.FC = () => {
     const unseen = preview && countUnseenDeals(preview, games, settings.newDealsFilter, now / 1000);
     return {
       summary: <>{released.length} released · {games.length - released.length} upcoming<br />
-        {onSaleCount} on sale{unseen != null && ` · ${unseen} new ${unseen === 1 ? "deal" : "deals"}`}</>,
+        {onSaleCount} on sale{unseen != null && ` · ${unseen} new ${unseen === 1 ? "deal" : "deals"}`}
+        {fetchedAt > 0 &&
+            <><br /><small>{refreshFailed ? "Refresh failed · Saved" : "Updated"} {new Date(fetchedAt).toLocaleString(undefined, {
+              month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+            })}</small></>}</>,
       deals: preview ? topUnseenDeals(preview, games, settings.newDealsFilter, !itadError, now / 1000, QAM_DEALS) : [],
     };
-  }, [games, account, history, country, configured, settings, itadError]);
+  }, [games, account, history, country, configured, settings, itadError, fetchedAt, refreshFailed]);
 
   const prefetchWishlistInBackground = async (loadedSettings: WishlistSettings) => {
     try {
@@ -96,7 +103,7 @@ export const QamPanel: React.FC = () => {
         clientIds
       );
       if (
-        requestKey === uiStateCache.requestKey &&
+        !uiStateCache.refreshFailed && requestKey === uiStateCache.requestKey &&
         uiStateCache.games.length > 0 &&
         Date.now() - uiStateCache.fetchedAt < WISHLIST_CACHE_TTL_MS
       ) {
@@ -153,13 +160,14 @@ export const QamPanel: React.FC = () => {
 
   const handleRefreshWishlist = async () => {
     setBusy(true);
+    let requestKey: string | null = null;
     try {
       const steamId = detectedSteamId;
       const detectedCountry = await detectCountryCode();
       const effectiveCountry =
         settings.country === "AUTO" ? detectedCountry : settings.country;
       const clientIds = readClientWishlistAppIds();
-      const requestKey = getWishlistRequestKey(settings, steamId, detectedCountry, clientIds);
+      requestKey = getWishlistRequestKey(settings, steamId, detectedCountry, clientIds);
       uiStateCache.pendingWishlistPrefetch = null;
       const res = await requestWishlist(steamId, effectiveCountry, clientIds, true);
       if (steamId !== detectCurrentSteamId()) return;
@@ -167,14 +175,16 @@ export const QamPanel: React.FC = () => {
       toaster.toast({
         title: "Wishlist Browser",
         body:
-          res.status === "ok"
+          res.status === "ok" && !uiStateCache.refreshFailed
             ? `Refreshed ${res.totalCount} wishlist games (${res.country}).`
             : res.message || "Wishlist refresh failed.",
       });
-    } catch (err) {
+    } catch {
+      if (detectedSteamId !== detectCurrentSteamId()) return;
+      if (requestKey) wishlistRefreshFailed(requestKey);
       toaster.toast({
         title: "Wishlist Browser",
-        body: `Refresh error: ${String(err)}`,
+        body: "Couldn’t refresh your wishlist.",
       });
     } finally {
       setBusy(false);
@@ -197,6 +207,7 @@ export const QamPanel: React.FC = () => {
 
         {deals.length > 0 && <PanelSectionRow>
           <style>{QAM_CSS}</style>
+          <div className="dwb-qam-heading">New deals</div>
           <div className="dwb-qam-deals" aria-label="New deals">
             {deals.map(deal => {
               const { change, game } = deal;

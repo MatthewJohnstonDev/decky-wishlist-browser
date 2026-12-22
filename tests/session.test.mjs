@@ -253,7 +253,7 @@ test("Settings shows each choice at once, saves them in order and undoes a faile
   const press = button => act(async () => nodes(tree).find(n => n.props.onButtonDown).props.onButtonDown({ detail: { button } }));
   await press(5); // Display -> Services (LB wraps)
   await act(async () => nodes(tree).find(n => n.props.onDirty).props.onDirty("API key"));
-  assert.equal(summary(), "Save your API key with its Save button.");
+  assert.equal(summary(), "Unsaved API key · Use the button beside each field.");
   await press(6);
   assert.equal(summary(), "Unsaved API key in Services & data");
   assert.ok(nodes(tree).some(n => n.props.children === "Unsaved changes"));
@@ -360,6 +360,7 @@ test("Quick Access previews new drops without marking them seen or exposing diag
   const summary = nodes(panel).find(n => n.props.label === "Wishlist").props.description;
   const text = React.Children.toArray(summary.props.children).filter(n => !React.isValidElement(n)).join("");
   assert.equal(text, "1 released · 1 upcoming1 on sale · 1 new deal");
+  assert.ok(nodes(summary).some(n => n.type === "small" && n.props.children.includes("Updated")));
   assert.deepEqual(log.events, []);
   assert.equal(log.seen, 0);
 
@@ -370,13 +371,13 @@ test("Quick Access previews new drops without marking them seen or exposing diag
   assert.equal(label(nodes(rows[0]).find(n => n.props.className === "dwb-qam-deal-name")), "Released");
   assert.equal(label(nodes(rows[0]).find(n => n.props.className === "dwb-qam-deal-price")), "−50% · $5.00");
   updateSession({ newDealsSince: { account, at: 1 } });
-  rows[0].props.onClick();
+  await act(async () => rows[0].props.onClick());
   assert.equal(getSession().activeTab, "new_deals");
   assert.equal(getSession().openDetails, 1);
   assert.equal(getSession().newDealsSince, null, "opening from Quick Access starts a new visit");
   assert.deepEqual(navigation, [WISHLIST_ROUTE, "close"]);
   assert.equal(log.seen, 0, "previewing and opening do not mark deals seen");
-  resetSession();
+  await act(async () => resetSession());
 });
 
 test("Display saves device trailer preferences straight away, without the plugin settings", async t => {
@@ -402,4 +403,87 @@ test("Display saves device trailer preferences straight away, without the plugin
   assert.equal(saved.get("dwb-trailer-sound"), "false");
   assert.equal(toggle("Autoplay trailers").checked, false);
   assert.equal(saves, 0, "trailer choices belong to this device");
+});
+
+test("a rejected key stays a draft until discarded or successfully verified", async t => {
+  resetSession();
+  publishSettings({ ...DEFAULT_SETTINGS, itadApiKey: "previous" });
+  let services;
+  const calls = [];
+  const { ServiceSettings } = load("ServiceSettings.tsx", {
+    "./uiStateCache": cache, "./BackupPanel": { BackupPanel: "div" },
+    "./ItadSetupModal": { ItadSetupModal: "div" }, "./heroic": { useHeroic: () => ({ enabled: false }) },
+    "./steamClient": { detectCurrentSteamId: () => "", findMissingSteamParts: () => [] },
+    "@decky/ui": { ...deckyUi, TextField: "input" },
+    "@decky/api": { toaster: { toast() {} }, call: async (method, arg) => {
+      if (method === "get_diagnostics") return {};
+      calls.push(method);
+      if (method === "test_itad_key") return { ok: arg === "valid", message: "Verification failed" };
+      if (method === "save_settings") return { ...getSession().settings, ...arg };
+      throw new Error(method);
+    } },
+  });
+  await renderProbe(t, () => { services = ServiceSettings({ onReset() {} }); return null; });
+  const field = () => nodes(services).find(n => n.props.bIsPassword);
+  const type = value => act(async () => field().props.onChange({ target: { value } }));
+  const press = label => act(async () => {
+    const pill = nodes(services).find(n => n.props.onPress && nodes(n).some(c => c.props.children === label));
+    assert.ok(pill, label);
+    await pill.props.onPress();
+  });
+  await type("bad");
+  await press("Test & save");
+  assert.deepEqual(calls, ["test_itad_key"]);
+  assert.equal(getSession().settings.itadApiKey, "previous");
+  assert.equal(field().props.value, "bad");
+  assert.ok(nodes(services).some(n => n.props.role === "alert"));
+  await press("Discard draft");
+  assert.equal(field().props.value, "previous");
+  assert.ok(!nodes(services).some(n => n.props.role === "alert"));
+  await type("valid");
+  await press("Test & save");
+  assert.deepEqual(calls, ["test_itad_key", "test_itad_key", "save_settings"]);
+  assert.equal(getSession().settings.itadApiKey, "valid");
+});
+
+test("backup replacement requires a second choice, with Cancel initially focused", async t => {
+  let panel;
+  const operations = [];
+  const { BackupPanel } = load("BackupPanel.tsx", {
+    "./uiStateCache": { clearWishlistUiCache() {} }, "./collections": {}, "./userData": { readDocument: async () => ({}) },
+    "./steamClient": { detectCurrentSteamId: () => "one" },
+    "@decky/api": { call: async (_, account, op, name, digest) => {
+      operations.push([op, name, digest]);
+      if (op === "list") return { files: ["backup.json"] };
+      if (op === "preview") return { name, digest: "preview-id" };
+    } },
+  });
+  await renderProbe(t, () => { panel = BackupPanel({ onRestore: async () => {} }); return null; });
+  const button = label => nodes(panel).find(n => n.props.onClick && React.Children.toArray(n.props.children).includes(label));
+  const click = label => act(async () => button(label).props.onClick());
+  await click("backup.json");
+  await click("Replace current data");
+  assert.ok(button("Cancel").props.preferredFocus);
+  await click("Cancel");
+  await click("Replace current data");
+  await act(async () => panel.props.onCancel());
+  assert.deepEqual(operations.map(([op]) => op), ["list", "preview"]);
+  await click("Replace current data");
+  await click("Replace data");
+  assert.deepEqual(operations[2], ["replace", "backup.json", "preview-id"]);
+  assert.equal(operations.filter(([op]) => op === "replace").length, 1);
+});
+
+test("Display preview uses the card renderer without adding focusable game actions", async () => {
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const modules = { "./uiStateCache": { useCachedField: () => [[]] } };
+  modules["./DeckCompatIcon"] = load("DeckCompatIcon.tsx", modules);
+  modules["./GameCard"] = load("GameCard.tsx", modules);
+  const { CardPreview } = load("CardPreview.tsx", modules);
+  const render = (layout, fields) => renderToStaticMarkup(React.createElement(CardPreview, {
+    settings: DEFAULT_SETTINGS, view: { layout, fields }, preset: "Custom",
+  })).split("</style>").pop();
+  assert.match(render("grid", ["reviews"]), /Example game.*92%/);
+  assert.doesNotMatch(render("grid", []), /92%|data-dwb-appid|<button/);
+  assert.match(render("list", ["metacritic"]), /dwb-list.*MC 83/);
 });

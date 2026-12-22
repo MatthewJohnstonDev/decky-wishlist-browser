@@ -59,7 +59,7 @@ export const PAGE_CSS = `
   .dwb-tab-count {
     min-width: 1.6em; height: 1.6em; padding: 0 .45em; box-sizing: border-box;
     display: inline-flex; align-items: center; justify-content: center;
-    border-radius: 999px; background: var(--dwb-link); color: var(--dwb-text);
+    border-radius: 999px; background: var(--dwb-accent-solid); color: var(--dwb-ink);
     font-size: max(11px, calc(14 * var(--dwb-u))); font-weight: 800; letter-spacing: 0;
   }
   .dwb-active-tag {
@@ -282,6 +282,15 @@ export const PAGE_CSS = `
     display: flex; flex-direction: column; align-items: center; justify-content: center;
     padding: 80px 20px; gap: 14px; color: var(--dwb-text-soft);
   }
+  .dwb-stale { display: flex; align-items: center; gap: 14px; font-size: max(13px, calc(15 * var(--dwb-u))); }
+  .dwb-stale strong { flex: none; white-space: nowrap; }
+  .dwb-stale span { flex: 1; min-width: 0; }
+  .dwb-stale button { flex: none; width: auto; min-width: 0; padding: 8px 18px; }
+  .dwb-empty.is-roomy { max-width: 620px; padding: var(--dwb-space-5); }
+  .dwb-empty.is-roomy .dwb-empty-title { display: block; font-size: 19px; }
+  .dwb-empty.is-roomy .dwb-empty-text { font-size: 15px; color: var(--dwb-text-soft); }
+  .dwb-empty.is-roomy button { width: auto; min-width: 0; margin: 0 auto var(--dwb-space-3); padding: 10px 20px; }
+  .dwb-empty.is-roomy small { display: block; font-size: 13px; color: var(--dwb-text-muted); }
   .dwb-empty {
     background: rgba(var(--dwb-white), 0.04);
     border: 1px solid rgba(var(--dwb-white), 0.1);

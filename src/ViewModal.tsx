@@ -1,5 +1,6 @@
 import { getSession, publishSettings, useSessionField } from "./browserSession";
 import { readTrailerPreference, saveTrailerPreference } from "./trailerPreferences";
+import { CardPreview } from "./CardPreview";
 import { Divider, SettingsCard, ToggleRow } from "./settingsControls";
 import { ServiceSettings, type PendingServiceFields } from "./ServiceSettings";
 import { call, toaster } from "@decky/api";
@@ -124,12 +125,24 @@ const PRESETS: Record<"Compact" | "Standard" | "Detailed", CardField[]> = {
 
 const SETTINGS_MODAL_CSS = THEME_ROOT + `
 .dwb-settings-modal {
-  width: min(650px, calc(100vw - 80px)) !important;
-  max-width: min(650px, calc(100vw - 80px)) !important;
-  max-height: calc(100vh - 36px) !important;
+  width: min(720px, calc(100vw - 80px)) !important;
+  max-width: min(720px, calc(100vw - 80px)) !important;
+  max-height: calc(100vh - 100px) !important;
   padding: 14px 18px !important;
   overflow-y: auto !important;
   box-sizing: border-box !important;
+}
+.dwb-settings-modal:has(.dwb-display) {
+  width:min(980px, calc(100vw - 48px)) !important;
+  max-width:min(980px, calc(100vw - 48px)) !important;
+}
+.dwb-display { display:grid; grid-template-columns:minmax(0,1fr) 294px; gap:18px; }
+.dwb-display[data-columns="3"] { grid-template-columns:minmax(0,1fr) 356px; }
+.dwb-display[data-columns="2"] { grid-template-columns:minmax(0,1fr) 398px; }
+.dwb-display-controls { display:flex; flex-direction:column; gap:10px; min-width:0; }
+@media(max-width:955px) {
+  .dwb-settings-modal .dwb-display { grid-template-columns:minmax(0,1fr); }
+  .dwb-display .dwb-preview { position:static; max-width:100%; width:320px; justify-self:center; }
 }
 .dwb-settings-modal [class*="DialogContent_InnerWidth"] {
   max-width: 100% !important;
@@ -210,15 +223,16 @@ const SETTINGS_MODAL_CSS = THEME_ROOT + `
   background: rgba(255, 255, 255, 0.07);
 }
 .dwb-settings-tab {
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
+  white-space: nowrap;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 7px;
   padding: 7px 10px;
   border-radius: 6px;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 700;
   color: #a9bfd2;
   background: transparent;
@@ -266,14 +280,14 @@ const SETTINGS_MODAL_CSS = THEME_ROOT + `
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   text-transform: uppercase;
   letter-spacing: 0.07em;
   color: #66c0f4;
 }
 .dwb-settings-meta {
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 600;
   color: #9cb5c9;
 }
@@ -304,14 +318,14 @@ const SETTINGS_MODAL_CSS = THEME_ROOT + `
   flex: 1;
 }
 .dwb-settings-label {
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 700;
   color: #eaf2f8;
   line-height: 1.25;
 }
 .dwb-settings-desc {
-  font-size: 11.5px;
-  color: #93abc0;
+  font-size: 13px;
+  color: #b4c8d8;
   line-height: 1.3;
 }
 .dwb-settings-seg-group {
@@ -327,7 +341,7 @@ const SETTINGS_MODAL_CSS = THEME_ROOT + `
   gap: 6px;
   padding: 6px 11px;
   border-radius: 6px;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 600;
   line-height: 1.2;
   white-space: nowrap;
@@ -374,7 +388,7 @@ const SETTINGS_MODAL_CSS = THEME_ROOT + `
   gap: 8px;
   padding: 7px 10px;
   border-radius: 6px;
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 600;
   color: #c6d4df;
   background: rgba(255, 255, 255, 0.06);
@@ -498,6 +512,20 @@ const SETTINGS_MODAL_CSS = THEME_ROOT + `
   font-weight: 800;
   color: #ffffff;
 }
+.dwb-settings-alert {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid rgba(var(--dwb-danger-rgb), 0.5);
+  border-radius: 7px;
+  background: rgba(var(--dwb-danger-rgb), 0.15);
+  color: #ffe9e6;
+  font-size: 13px;
+  line-height: 1.35;
+}
+.dwb-settings-alert strong {
+  font-size: 14px;
+}
 .dwb-settings-input-row {
   display: flex !important;
   align-items: center;
@@ -601,7 +629,7 @@ const SETTINGS_MODAL_CSS = THEME_ROOT + `
   width: 100%;
 }
 .dwb-settings-summary {
-  font-size: 12px;
+  font-size: 14px;
   color: #9ab3c7;
   min-width: 0;
   line-height: 1.35;
@@ -722,7 +750,7 @@ export function ViewModal({
   const close = () => {
     if (!pendingFields) return closeModal?.();
     showModal(<ConfirmModal strTitle="Discard unsaved changes?"
-      strDescription={`Your ${pendingFields} isn’t saved yet. It needs its own Save button in Services & data.`}
+      strDescription={`Your ${pendingFields} isn’t saved yet. Save it in Services & data before closing.`}
       strOKButtonText="Discard" strCancelButtonText="Keep editing" bDestructiveWarning onOK={() => closeModal?.()} />);
   };
   const back = () => {
@@ -752,9 +780,9 @@ export function ViewModal({
   if (status === "error") footerSummary = "Couldn’t save the last change, so it was undone.";
   else if (status === "saving") footerSummary = "Saving…";
   else if (pendingFields) {
-    footerSummary = activeTab === "services"
-      ? `Save your ${pendingFields} with its Save button.`
-      : `Unsaved ${pendingFields} in Services & data`;
+    if (activeTab !== "services") footerSummary = `Unsaved ${pendingFields} in Services & data`;
+    else if (pendingFields === "SteamID") footerSummary = "Save your SteamID with its Save button.";
+    else footerSummary = `Unsaved ${pendingFields} · Use the button beside each field.`;
   } else if (status === "saved") footerSummary = "All changes saved.";
   const playtimeEnabled = selected.includes("playtime");
 
@@ -822,7 +850,8 @@ export function ViewModal({
             }} />
           )}
           {activeTab === "services" ? null : activeTab === "display" ? (
-            <>
+            <div className="dwb-display" data-columns={layout === "list" ? 1 : draft.cardsPerRow}>
+              <div className="dwb-display-controls">
               <section className="dwb-settings-card">
                 <div className="dwb-settings-card-head">
                   <span className="dwb-settings-kicker">
@@ -868,7 +897,7 @@ export function ViewModal({
                     <span className="dwb-settings-desc">
                       {layout === "list"
                         ? "Applies when Grid view is selected."
-                        : "Adjust card size and density across all tabs."}
+                        : `${draft.cardsPerRow} across · ${CARDS_PER_ROW_OPTIONS.find(o => o.data === draft.cardsPerRow)?.hint}`}
                     </span>
                   </div>
                   <Focusable flow-children="row" className="dwb-settings-seg-group">
@@ -886,7 +915,6 @@ export function ViewModal({
                           onClick={() => !disabled && commit({ cardsPerRow: opt.data })}
                         >
                           <span>{opt.label}</span>
-                          <small>{opt.hint}</small>
                         </Focusable>
                       );
                     })}
@@ -1003,7 +1031,9 @@ export function ViewModal({
                     checked={playback[key]} onChange={value => setPlaybackPreference(key, value)} />
                 </React.Fragment>)}
               </SettingsCard>
-            </>
+              </div>
+              <CardPreview view={view} settings={draft} preset={matchedPreset ?? "Custom"} />
+            </div>
           ) : (
             <>
               <section className="dwb-settings-card">

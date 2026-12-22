@@ -4,7 +4,7 @@ import { showModal } from "@decky/ui";
 import { GameDetailsPage } from "./GameDetailsPage";
 import type { HeroicIndex } from "./heroic";
 import { addAppToSteamWishlist, detectCurrentSteamId, ownedSteamIds } from "./steamClient";
-import { StoreSearch } from "./StoreSearch";
+import { StoreSearch, type SearchReturn } from "./StoreSearch";
 import type { SteamFamilyLibrary, WishlistGame } from "./types";
 import { uiStateCache } from "./uiStateCache";
 
@@ -20,7 +20,7 @@ interface Options {
 }
 
 /** Open Steam Store search. Going back from a result's details returns to the same search. */
-export function showStoreSearch(initial: string, options: Options) {
+export function showStoreSearch(initial: string, options: Options, restore?: SearchReturn) {
   const { account, readOnly, country, heroic, familyLibrary, setDetailsPage, onAdded, onSimilar } = options;
   const add = async (game: WishlistGame) => {
     if (readOnly || !account || account !== detectCurrentSteamId()) return false;
@@ -30,11 +30,14 @@ export function showStoreSearch(initial: string, options: Options) {
     toaster.toast({ title: "Steam Wishlist", body: ok ? "Added " + game.name : "Couldn’t confirm " + game.name });
     return ok;
   };
-  showModal(<StoreSearch initial={initial} country={country} games={uiStateCache.games}
+  showModal(<StoreSearch restore={restore} initial={initial} country={country} games={uiStateCache.games}
     add={readOnly ? undefined : add}
-    open={(item, query) => {
+    open={(item, query, context) => {
       const game = { ...heroic.annotate(item), familyCopies: familyLibrary.copiesByAppId[item.appId] };
-      const back = () => { setDetailsPage(null); showStoreSearch(query, options); };
+      const back = () => {
+        setDetailsPage(null);
+        if (account === detectCurrentSteamId()) showStoreSearch(query, options, context);
+      };
       const existing = uiStateCache.games.some(g => g.appId === item.appId);
       setDetailsPage(<GameDetailsPage game={game} games={[game]} country={country}
         familyName={familyLibrary.familyName} returnSection="Steam Store" returnTab={query}

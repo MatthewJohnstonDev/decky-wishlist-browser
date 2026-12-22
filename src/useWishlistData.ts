@@ -7,7 +7,7 @@ import { type WishlistSettings, type WishlistResponse, type WishlistGame,
 import { clearSteamClientCaches, detectCountryCode, detectCurrentSteamId, fetchSteamFamilyLibrary,
   readClientFamilyLibrary, readClientWishlistAppIds, withoutPurchasedGames } from "./steamClient";
 import { subscribeToSteamResume } from "./steamModules";
-import { applyWishlistResponseToCache, getWishlistRequestKey, subscribeHotDealsItems, useCachedField, uiStateCache, WISHLIST_CACHE_TTL_MS } from "./uiStateCache";
+import { wishlistRefreshFailed, applyWishlistResponseToCache, getWishlistRequestKey, subscribeHotDealsItems, useCachedField, uiStateCache, WISHLIST_CACHE_TTL_MS } from "./uiStateCache";
 import { offerExpiry } from "./utils";
 
 const DAY_SEC = 86400;
@@ -145,6 +145,7 @@ export function useWishlistData(paused: boolean = false) {
         // Non-fatal family library fetch error
       });
 
+    let requestKey: string | null = null;
     try {
       const previousSettings = getSession().settings;
       const [savedSettings, detectedCountry] = await Promise.all([
@@ -163,12 +164,10 @@ export function useWishlistData(paused: boolean = false) {
       }
 
       const clientIds = readClientWishlistAppIds();
-      const requestKey = savedSettings
-        ? getWishlistRequestKey(loadedSettings, steamId, detectedCountry, clientIds)
-        : null;
+      requestKey = getWishlistRequestKey(loadedSettings, steamId, detectedCountry, clientIds);
       if (
         !forceRefresh &&
-        requestKey !== null &&
+        savedSettings && !uiStateCache.refreshFailed &&
         requestKey === uiStateCache.requestKey &&
         uiStateCache.games.length > 0 &&
         Date.now() - uiStateCache.fetchedAt < WISHLIST_CACHE_TTL_MS
@@ -189,14 +188,13 @@ export function useWishlistData(paused: boolean = false) {
 
       let resp: WishlistResponse;
       if (
-        !forceRefresh &&
-        requestKey !== null &&
+        !forceRefresh && savedSettings &&
         uiStateCache.pendingWishlistPrefetch?.requestKey === requestKey
       ) {
         resp = await uiStateCache.pendingWishlistPrefetch.promise;
       } else {
         const promise = requestWishlist(steamId, detectedCountry, clientIds, forceRefresh);
-        if (!forceRefresh && requestKey !== null) {
+        if (!forceRefresh && savedSettings) {
           uiStateCache.pendingWishlistPrefetch = { requestKey, promise };
         }
         try {
@@ -210,7 +208,7 @@ export function useWishlistData(paused: boolean = false) {
 
       if (gen !== loadGenRef.current || steamId !== detectCurrentSteamId()) return;
 
-      applyWishlistResponseToCache(resp, requestKey, detectedCountry);
+      applyWishlistResponseToCache(resp, savedSettings || resp.status === "error" ? requestKey : null, detectedCountry);
 
       if (resp.status === "ok") {
         setNowEpochSec(Date.now() / 1000);
@@ -218,10 +216,10 @@ export function useWishlistData(paused: boolean = false) {
       } else {
         setStatusMessage(resp.message || "Could not load wishlist.");
       }
-    } catch (err) {
+    } catch {
       if (gen !== loadGenRef.current || steamId !== detectCurrentSteamId()) return;
-      setGames([]);
-      setStatusMessage(`Failed to load wishlist: ${String(err)}`);
+      wishlistRefreshFailed(requestKey);
+      setStatusMessage("Failed to load wishlist. Check your connection and retry.");
     } finally {
       if (gen === loadGenRef.current) {
         setLoading(false);

@@ -66,7 +66,8 @@ def detect_lan_ip() -> str:
 class KeySetupServer:
     """Ephemeral LAN HTTP server for QR-code ITAD API key entry with auto-shutdown timer."""
 
-    def __init__(self, on_key_saved: Callable[[str], None]) -> None:
+    def __init__(self, verify_key: Callable[[str], Dict[str, Any]], on_key_saved: Callable[[str], None]) -> None:
+        self._verify_key = verify_key
         self._on_key_saved = on_key_saved
         self._lock = threading.Lock()
         self._server: Optional[http.server.ThreadingHTTPServer] = None
@@ -191,7 +192,7 @@ class KeySetupServer:
     <p>2. Paste it below to send directly to your Steam Deck:</p>
     <form method="POST" action="/{token}">
       <input name="apiKey" type="text" placeholder="Paste ITAD API key..." required autocomplete="off" />
-      <button type="submit">Save to Wishlist Browser</button>
+      <button type="submit">Test and save to Wishlist Browser</button>
     </form>
   </div>
 </body>
@@ -230,12 +231,29 @@ class KeySetupServer:
                     )
                     return
 
-                manager._on_key_saved(extracted)
-
-                with manager._lock:
-                    manager._saved = True
-                    manager._error = None
-                    active_srv = manager._server
+                # The request may finish after the user has closed or replaced this server.
+                try:
+                    verified = manager._verify_key(extracted).get("ok")
+                    with manager._lock:
+                        if manager._server is not self.server or manager._saved or time.time() >= manager._expires_at:
+                            self._send_html(410, "<html><body>Setup ended. Start again on your Deck.</body></html>")
+                            return
+                        if not verified:
+                            manager._error = "Key not saved. Check the key and connection, then try again."
+                        else:
+                            manager._on_key_saved(extracted)
+                            manager._saved = True
+                            manager._error = None
+                            active_srv = manager._server
+                except Exception:
+                    with manager._lock:
+                        if manager._server is self.server:
+                            manager._error = "Could not save the key. Try again."
+                    self._send_html(500, "<html><body>Could not save the key. Try again.</body></html>")
+                    return
+                if not verified:
+                    self._send_html(400, "<html><body>Key not saved. Check the key and connection, then go back and retry.</body></html>")
+                    return
 
                 self._send_html(
                     200,

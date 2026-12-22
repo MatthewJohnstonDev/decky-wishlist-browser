@@ -187,6 +187,12 @@ test("a New Deals filter that can't be saved goes back, unless another was chose
   await act(async () => view.render(React.createElement(Probe)));
   const filter = () => session.getSession().settings.newDealsFilter;
   const before = filter();
+  await act(async () => deals.showAllDrops());
+  assert.equal(deals.filter, "any");
+  assert.equal(filter(), before);
+  assert.equal(saves.length, 0);
+  await act(async () => deals.chooseFilter(before));
+  assert.equal(deals.filter, before);
   const failed = deals.chooseFilter("any");
   assert.equal(filter(), "any", "the list changes straight away");
   saves[0].reject(new Error("offline"));

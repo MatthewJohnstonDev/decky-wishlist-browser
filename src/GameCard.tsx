@@ -17,7 +17,6 @@ import {
   formatReleaseDateShort,
   formatReviewCount,
   getMetacriticColor,
-  getReviewColor,
 } from "./utils";
 
 // Prevents decky-custom-cards from treating Wishlist Browser cards as Steam Library cards.
@@ -85,6 +84,7 @@ const ExpiryBadge = React.memo(({ expiry, nowEpochSec, always }: { expiry: numbe
 
 export interface GameCardProps {
   game: WishlistGame;
+  preview?: boolean;
   country: string;
   hltbDisplay: HltbDisplayMode;
   view?: CardView;
@@ -207,6 +207,7 @@ function describeDeal(change: Change, ended: boolean | undefined, deal: DealMetr
 export const GameCard: React.FC<GameCardProps> = React.memo(
   ({
     game,
+    preview,
     country,
     hltbDisplay,
     view = DEFAULT_VIEW,
@@ -274,10 +275,10 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
     const price = deal.bestPriceCents === null ? "" : game.isFree ? "Free" : offer
       ? formatPrice(offer.priceCents, offer.currency)
       : formatPrice(game.priceCents, deal.currency || country, game.formattedPrice);
-    const original = !offer ? game.formattedOriginalPrice
-      : offer.regularCents && offer.regularCents > (offer.priceCents ?? 0)
-        ? formatPrice(offer.regularCents, offer.currency)
-        : null;
+    const regular = offer ? offer.regularCents : game.originalPriceCents;
+    const original = regular != null && regular > (deal.bestPriceCents ?? 0)
+      ? formatPrice(regular, deal.currency || country, offer ? null : game.formattedOriginalPrice)
+      : !offer && regular == null ? game.formattedOriginalPrice : null;
     const lowest = fields.includes("low") && game.itad?.lowest;
     const lowestPrice = lowest && lowest.priceCents !== null && formatPrice(lowest.priceCents, lowest.currency);
     // Gold and mint match the deal colours in Deals & Details.
@@ -295,25 +296,17 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
       : fields.includes("release") && formatReleaseDateShort(game.releaseDate, game.releaseText);
     const age = calendar === "recent" && formatRelativeReleaseAge(game.releaseDate, nowEpochSec);
 
-    return (
-      <Focusable
-        ref={registerCardElement ? handleRef : undefined}
-        className={`dwb-card dwb-${layout}${dealEnded ? " dwb-deal-ended" : ""} ${DCC_IGNORE_CLASS}`}
-        focusClassName="dwb-focused"
-        onGamepadFocus={() => onFocusCard?.(appId)}
-        onOKActionDescription="Deals & Details"
-        onMenuActionDescription={<GameActionsHint />}
-        onMenuButton={openActions}
-        onActivate={handleActivate}
-        onClick={handleActivate}
-        {...({
-          "data-dcc-ignore": "true",
-          "data-dwb-appid": appId,
-          ...(registerCardNav ? { navRef: handleNavRef } : {}),
-        } as Record<string, unknown>)}
-      >
+    const lowBadge = !found && tier && (
+      <span className="dwb-deal-tier" data-tier={tier} data-short={tier === "record" ? "★" : "≈"}>
+        {tier === "record" ? "★ All-time low" : "Near low"}
+        {tier === "near" && lowestPrice && <span className="dwb-low-price"> {lowestPrice}</span>}
+      </span>
+    );
+    const content = (
+      <>
         <div className={`dwb-card-cover ${DCC_IGNORE_CLASS}`} data-dcc-ignore="true">
-          <img src={game.headerImage} alt="" loading="lazy" decoding="async" />
+          {game.headerImage && <img src={game.headerImage} alt="" loading="lazy" decoding="async" />}
+          {layout === "grid" && lowBadge}
           <ExpiryBadge expiry={deal.expiry} nowEpochSec={now} always={showDeadline} />
           {(!!game.ownedOn?.length || !!game.otherEditions?.length) &&
             <span className="dwb-ownership" data-edition={!game.ownedOn?.length} title={[
@@ -330,11 +323,8 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
         <div className="dwb-title">
           <div className="dwb-name">
             <strong title={game.name}>{game.name}</strong>
-            {found ? null
-              : tier ? <span className="dwb-deal-tier" data-tier={tier} data-short={tier === "record" ? "★" : "≈"}>
-              {tier === "record" ? "★ All-time low" : "Near low"}
-              {tier === "near" && lowestPrice && <span className="dwb-low-price"> {lowestPrice}</span>}
-            </span> : lowestPrice && !deal.isHistoricalLow && <span className="dwb-low">Low {lowestPrice}</span>}
+            {layout === "list" && lowBadge}
+            {!found && !tier && lowestPrice && <span className="dwb-low">Low {lowestPrice}</span>}
           </div>
           {date && <span className="dwb-date">{date}{age && ` · ${age}`}</span>}
         </div>
@@ -357,7 +347,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
           {reason && <span title={reason} className="dwb-match">{reason}</span>}
           {found && <span className="dwb-found" data-tier={found.tier}>{found.text}</span>}
           {fields.includes("reviews") && game.reviewPercent != null && (
-            <span className="dwb-reviews" title={game.reviewCount + " reviews"} style={{ color: getReviewColor(game.reviewPercent) }}>
+            <span className="dwb-reviews" title={game.reviewCount + " reviews"} style={{ color: game.reviewPercent >= 70 ? "var(--dwb-accent-text)" : game.reviewPercent < 40 ? "var(--dwb-danger)" : "var(--dwb-warn)" }}>
               {game.reviewPercent}%{!!game.reviewCount && !hasLead && <span> ({formatReviewCount(game.reviewCount)})</span>}
             </span>
           )}
@@ -370,6 +360,28 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
           )}
           {hasDetails && deckBadge}
         </div>
+      </>
+    );
+    if (preview) return <div className={`dwb-card dwb-${layout} ${DCC_IGNORE_CLASS}`}>{content}</div>;
+
+    return (
+      <Focusable
+        ref={registerCardElement ? handleRef : undefined}
+        className={`dwb-card dwb-${layout}${dealEnded ? " dwb-deal-ended" : ""} ${DCC_IGNORE_CLASS}`}
+        focusClassName="dwb-focused"
+        onGamepadFocus={() => onFocusCard?.(appId)}
+        onOKActionDescription="Deals & Details"
+        onMenuActionDescription={<GameActionsHint />}
+        onMenuButton={openActions}
+        onActivate={handleActivate}
+        onClick={handleActivate}
+        {...({
+          "data-dcc-ignore": "true",
+          "data-dwb-appid": appId,
+          ...(registerCardNav ? { navRef: handleNavRef } : {}),
+        } as Record<string, unknown>)}
+      >
+        {content}
       </Focusable>
     );
   }
@@ -380,6 +392,10 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
 // same rules hold at every scale.
 export const CARD_CSS = `
   .dwb-card { --dwb-c:max(.8px, var(--dwb-u, 1px)); }
+  .dwb-grid .dwb-deal-tier { position:absolute; bottom:7px; left:7px; padding:4px 8px; border-radius:5px;
+    background:#091622f5; font-size:calc(14 * var(--dwb-c)); }
+  .dwb-grid .dwb-card-cover:has(.dwb-ownership) .dwb-deal-tier { bottom:auto; left:auto; right:6px; top:6px; }
+  .dwb-grid .dwb-card-cover:has(.dwb-ownership) .dwb-low-price { display:none; }
   .dwb-card .dwb-card-cover { position:relative; aspect-ratio:460/199; background:#101720; }
   .dwb-card-cover img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; object-position:50% 22%; display:block; }
   .dwb-ownership { position:absolute; bottom:7px; left:6px; display:flex; align-items:center; gap:.35em;
@@ -394,6 +410,9 @@ export const CARD_CSS = `
   .dwb-card .dwb-title { padding:calc(9 * var(--dwb-c)) calc(13 * var(--dwb-c)) 0; min-width:0; flex:1; }
   .dwb-name { container-type:inline-size; display:flex; align-items:baseline; justify-content:space-between; gap:.6em;
     font-size:calc(15 * var(--dwb-c)); min-width:0; }
+  @container (max-width:19em) {
+    .dwb-grid .dwb-name strong { font-size:1.16em; letter-spacing:-.025em; }
+  }
   .dwb-name strong { font-size:1.28em; line-height:1.3; letter-spacing:-.01em; color:var(--dwb-text); min-width:0;
     overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .dwb-deal-tier, .dwb-low { flex:none; white-space:nowrap; font-weight:650; }
@@ -420,7 +439,7 @@ export const CARD_CSS = `
   .dwb-shop svg { vertical-align:-.12em; }
 
   .dwb-meta { container-type:inline-size; gap:.9em; min-width:0; margin:0 calc(13 * var(--dwb-c));
-    padding-bottom:calc(10 * var(--dwb-c)); font-size:calc(15 * var(--dwb-c)); white-space:nowrap; color:#b9cbda; }
+    padding-bottom:calc(10 * var(--dwb-c)); font-size:calc(15 * var(--dwb-c)); white-space:nowrap; color:#d1e2ee; }
   .dwb-meta > span { flex:none; min-width:0; overflow:hidden; text-overflow:ellipsis; line-height:1.35; }
   .dwb-meta > span > svg { vertical-align:-.1em; }
   .dwb-meta > .dwb-playtime { flex:0 1 auto; }
@@ -443,8 +462,13 @@ export const CARD_CSS = `
     .dwb-reviews span, .dwb-family-text, .dwb-low-price, .dwb-low { display:none; }
   }
   @container (max-width:18.5em) { .dwb-found-extra, .dwb-meta:has(.dwb-found) .dwb-reviews { display:none; } }
-  /* Four across on the Deck: the store name matters more than the regular price. */
-  @container (max-width:15em) { .dwb-price s { display:none; } }
+  /* In compact grids and list rows keep the shop readable without dropping the regular price. */
+  @container (max-width:21em) {
+    .dwb-price:has(s) { display:grid; grid-template-columns:auto auto; row-gap:1px; line-height:1.06; }
+    .dwb-price:has(s) b { grid-row:1 / 3; padding-block:.28em; }
+    .dwb-price:has(s) strong { grid-area:2 / 2; }
+    .dwb-price s { grid-area:1 / 2; font-size:.92em; color:var(--dwb-text-soft); }
+  }
   .dwb-meta:empty { display:none; }
 
   .dwb-card.dwb-list { display:grid; grid-template-columns:154px minmax(0, 1fr) 32% 25%;

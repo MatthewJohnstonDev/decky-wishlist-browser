@@ -53,7 +53,7 @@ export function horizontalTarget(root: HTMLElement, source: EventTarget | null, 
   if (!current) return null;
   const header = current.closest(".dwb-detail-info");
   if (header) {
-    // The optional Steam base shortcut sits immediately before the primary store.
+    // The optional current Steam price shortcut sits immediately before the primary store.
     const buttons = Array.from(header.querySelectorAll<HTMLElement>(controls)).filter(available);
     return buttons[buttons.indexOf(current) + step] ?? current;
   }

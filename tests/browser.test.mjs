@@ -21,7 +21,7 @@ test("expiry badges keep ticking after a long pause even with an old page clock"
   t.after(async () => { await act(async () => root.unmount()); });
   function Probe() {
     const card = GameCard.type({ game, country: "US", nowEpochSec: start });
-    const badge = card.props.children[0].props.children.find(child => child?.props?.expiry);
+    const badge = card.props.children.props.children[0].props.children.find(child => child?.props?.expiry);
     label = badge.type.type(badge.props)?.props.children;
     renders++;
     return null;
@@ -74,6 +74,8 @@ test("shared cards render the selected fields, preserve calendar dates and keep 
   assert.match(render({ game: { ...game, ownedOn: ["Epic", "GOG"] } }), /Owned on Epic, GOG/);
   assert.match(render({ game: { ...game, otherEditions: ["Epic"] } }), /Other edition on Epic/);
   assert.match(standard, /Fanatical/);
+  assert.match(standard, /−50%.*\$10.00.*<s>\$20.00<\/s>.*Fanatical/);
+  assert.match(render({game:{...game, itad:null, originalPriceCents:5000}}), /<s>\$50.00<\/s>/);
   assert.match(standard, /50%/);
   assert.doesNotMatch(standard, /70%|MC 81/);
   assert.match(standard, /93%/);
@@ -123,7 +125,7 @@ test("shared cards render the selected fields, preserve calendar dates and keep 
   assert.doesNotMatch(ends(48), /Ends in/);
   assert.match(ends(48, { showDeadline: true }), /Ends in 2d 0h/);
 
-  // With the All-time low field on, the title row shows the deal tier: gold at a record low, mint near it.
+  // With the All-time low field on, grid artwork shows the deal tier: gold at a record low, mint near it.
   const withLow = (priceCents, layout = "grid") => render({ view: { layout, fields: ["low"] },
     game: { ...game, itad: { ...game.itad, lowest: { priceCents, currency: "USD" } } } });
   const record = withLow(1000);
@@ -131,7 +133,7 @@ test("shared cards render the selected fields, preserve calendar dates and keep 
   assert.doesNotMatch(record, /Low \$10\.00/, "a record low doesn't repeat its own price");
   const near = withLow(900);
   assert.match(near, /data-tier="near" data-short="≈">Near low<span class="dwb-low-price"> \$9\.00</);
-  assert.ok(near.indexOf("dwb-deal-tier") > near.indexOf('class="dwb-title"'), "the tier leaves the artwork clear");
+  assert.ok(near.indexOf("dwb-deal-tier") < near.indexOf('class="dwb-title"'), "the tier leaves the title clear");
   const far = withLow(500);
   assert.doesNotMatch(far, /dwb-deal-tier/);
   assert.match(far, /Low \$5\.00/);

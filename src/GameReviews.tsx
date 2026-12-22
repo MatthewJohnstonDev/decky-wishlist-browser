@@ -3,6 +3,7 @@ import { call } from "@decky/api";
 import { DialogButton, Focusable } from "@decky/ui";
 import { FaExternalLinkAlt, FaSteam, FaThumbsDown, FaThumbsUp } from "react-icons/fa";
 import { DetailCache, useDetailData } from "./detailCache";
+import { ButtonHint } from "./inputMode";
 import { openWebUrl } from "./steamClient";
 import { getMetacriticColor, getReviewColor } from "./utils";
 
@@ -611,62 +612,64 @@ export function MetacriticReviewsPanel({
                 openWebUrl(review.url);
               }
             };
+            const article = expandable && review.url ? review.url : null;
+            const openArticle = article ? () => openWebUrl(article) : undefined;
             const hasAction = hiddenSpoiler || expandable || Boolean(review.url);
             const okDesc = hiddenSpoiler
               ? "Reveal spoiler"
               : expandable
                 ? isOpen
                   ? "Show less"
-                  : "Show full review"
+                  : article ? "Expand excerpt" : "Show full review"
                 : review.url
                   ? "Read full review"
                   : undefined;
 
             return (
-              <Focusable
-                key={review.id}
-                tabIndex={-1}
-                className="dwb-review-card"
-                focusClassName="dwb-highlight"
-                data-interactive={hasAction || undefined}
-                onActivate={() => {
-                  if (hasAction) handleActivate();
-                }}
-                onClick={hasAction ? handleActivate : undefined}
-                onOKActionDescription={okDesc}
-              >
-                <div className="dwb-review-head">
-                  {review.score != null && (
-                    <strong
-                      className="dwb-mc-pill"
-                      style={{ backgroundColor: getMetacriticColor(colorScore) }}
-                    >
-                      {review.score}
-                    </strong>
-                  )}
-                  <strong className="dwb-review-source">{review.source}</strong>
-                  {review.author && <span className="dwb-review-hours">by {review.author}</span>}
-                  {review.spoiler && <span className="dwb-review-tag">Spoiler</span>}
-                  {date && <small className="dwb-review-date">{date}</small>}
-                </div>
-                <div className={hiddenSpoiler ? "dwb-review-body is-spoiler" : "dwb-review-body"}>
-                  {body}
-                </div>
-                {(expandable || review.url) && !hiddenSpoiler && (
-                  <div className="dwb-review-foot">
-                    <span>
-                      {review.url && (
-                        <>
-                          Read full review <FaExternalLinkAlt size="0.78em" />
-                        </>
-                      )}
-                    </span>
-                    {expandable && (
-                      <span className="dwb-review-more">{isOpen ? "Show less" : "Show full review"}</span>
+              <div key={review.id} className="dwb-critic">
+                <Focusable
+                  tabIndex={-1}
+                  className="dwb-review-card"
+                  focusClassName="dwb-highlight"
+                  data-interactive={hasAction || undefined}
+                  onActivate={() => {
+                    if (hasAction) handleActivate();
+                  }}
+                  onClick={hasAction ? handleActivate : undefined}
+                  onOKActionDescription={okDesc}
+                  onSecondaryActionDescription={openArticle ? "Open article" : undefined}
+                  onSecondaryButton={openArticle}
+                >
+                  <div className="dwb-review-head">
+                    {review.score != null && (
+                      <strong
+                        className="dwb-mc-pill"
+                        style={{ backgroundColor: getMetacriticColor(colorScore) }}
+                      >
+                        {review.score}
+                      </strong>
                     )}
+                    <strong className="dwb-review-source">{review.source}</strong>
+                    {review.author && <span className="dwb-review-hours">by {review.author}</span>}
+                    {review.spoiler && <span className="dwb-review-tag">Spoiler</span>}
+                    {date && <small className="dwb-review-date">{date}</small>}
                   </div>
-                )}
-              </Focusable>
+                  <div className={hiddenSpoiler ? "dwb-review-body is-spoiler" : "dwb-review-body"}>
+                    {body}
+                  </div>
+                  {(expandable || review.url) && !hiddenSpoiler && (
+                    <div className="dwb-review-foot">
+                      <span className="dwb-review-more">{okDesc}
+                        {!expandable && <FaExternalLinkAlt size="0.78em" />}
+                      </span>
+                    </div>
+                  )}
+                </Focusable>
+                {openArticle && <DialogButton className="dwb-open-article"
+                  onClick={openArticle} onOKActionDescription="Open article">
+                  <ButtonHint button="X" className="dwb-article-hint" /> Open article <FaExternalLinkAlt size="0.78em" />
+                </DialogButton>}
+              </div>
             );
           })}
         </Focusable>

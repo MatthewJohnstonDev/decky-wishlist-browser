@@ -16,7 +16,7 @@ async function renderV2(t, file, component, props, api, client = {}) {
   await act(async () => root.render(React.createElement(Page)));
   const nodes = e => React.isValidElement(e) ? [e, ...React.Children.toArray(e.props.children).flatMap(nodes)] : [];
   const text = e => React.isValidElement(e) ? React.Children.toArray(e.props.children).map(text).join("") : String(e);
-  return { content: () => text(tree),
+  return { content: () => text(tree), preferred: () => nodes(tree).filter(n => n.props.preferredFocus).map(text),
     type: value => act(async () => nodes(tree).find(n => n.props.onChange).props.onChange({ target: { value } })),
     click: async label => {
     const item = nodes(tree).find(n => n.props.onClick && text(n).includes(label));
@@ -52,16 +52,23 @@ test("Steam purchase options load on demand and stay hidden when Steam lists non
 });
 
 test("Steam search marks owned and wishlisted games and opens details for DLC on request", async t => {
-  let opened;
+  let opened, restore;
   const ui = await renderV2(t, "StoreSearch.tsx", "StoreSearch", {
-    initial: "game", country: "GB", games: [{ appId: 1 }], open: g => { opened = g.appId; }
+    initial: "game", country: "GB", games: [{ appId: 1 }], open: (g, query, context) => { opened = g.appId; restore = context; }
   }, async () => [{ appId: 1, name: "Game" }, { appId: 2, name: "Owned game" }, { appId: 3, name: "Extra", isDlc: true }]);
   assert.match(ui.content(), /Wishlisted/);
   assert.match(ui.content(), /Owned/);
   assert.doesNotMatch(ui.content(), /Extra/);
   await ui.click("DLC · Off");
+  await ui.click("Upcoming · On");
   await ui.click("Extra");
   assert.equal(opened, 3);
+  const back = await renderV2(t, "StoreSearch.tsx", "StoreSearch", {
+    initial: "game", country: "GB", games: [], restore,
+  }, async () => assert.fail("returning should reuse the search results"));
+  assert.match(back.content(), /DLC · On.*Upcoming · Off.*Search restored.*Extra/);
+  assert.equal(back.preferred().length, 1);
+  assert.match(back.preferred()[0], /Extra/);
 });
 
 test("editing or clearing a Steam query hides the previous results, actions and status", async t => {

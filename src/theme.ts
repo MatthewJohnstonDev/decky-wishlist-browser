@@ -50,6 +50,7 @@ export const THEME_ROOT = `
 /** CSS variable references for inline styles. */
 export const token = {
   accent: "var(--dwb-accent-solid)",
+  ink: "var(--dwb-ink)",
   accentText: "var(--dwb-accent-text)",
   link: "var(--dwb-link)",
   text: "var(--dwb-text)",

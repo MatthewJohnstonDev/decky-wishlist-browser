@@ -5,8 +5,12 @@ const keys = { autoplay: "dwb-muted-autoplay", sound: "dwb-trailer-sound" };
 export type TrailerPreference = keyof typeof keys;
 
 export function readTrailerPreference(name: TrailerPreference) {
-  try { return window.localStorage.getItem(keys[name]) !== "false"; }
-  catch { return true; }
+  // Trailers start muted until the player turns sound on. A saved choice always wins.
+  const initial = name === "autoplay";
+  try {
+    const saved = window.localStorage.getItem(keys[name]);
+    return saved == null ? initial : saved !== "false";
+  } catch { return initial; }
 }
 
 export function saveTrailerPreference(name: TrailerPreference, value: boolean) {

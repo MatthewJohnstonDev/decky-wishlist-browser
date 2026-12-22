@@ -42,6 +42,12 @@ test("price insights switches ranges and stores without repeating the history re
   });
   await act(async () => root.render(React.createElement(Insights)));
   assert.equal(chart().props.data.points.length, 3);
+  const { renderToStaticMarkup: renderChart } = await import("react-dom/server");
+  const both = renderChart(chart());
+  assert.match(both, /<circle r="2.8"/);
+  assert.match(both, /<path d="M0 -3.6/);
+  assert.match(both, /stroke-dasharray="1 3".*stroke-dasharray="7 3"/);
+  assert.match(both, /3 \/ 3/);
   await click("3M");
   assert.equal(chart().props.data.points.length, 2);
   await click("Other stores");
@@ -118,9 +124,9 @@ test("Compact details header, on-screen triggers and independent trailer prefere
   assert.equal(position(), "6 / 8");
   assert.equal(find("autoplay").game.appId, 6);
   assert.equal(find("autoplay").autoplay, true);
-  assert.equal(find("sound").sound, true);
+  assert.equal(find("sound").sound, false, "trailers start muted until sound is turned on");
   await act(async () => find("sound").toggleSound());
-  assert.equal(find("sound").sound, false);
+  assert.equal(find("sound").sound, true);
   assert.equal(find("autoplay").autoplay, true);
   find("onMenuButton").onMenuButton();
   await act(async () => view.modal.props.actions.find(([label]) => label === "Turn off trailer autoplay")[1]());
@@ -138,12 +144,12 @@ test("Compact details header, on-screen triggers and independent trailer prefere
   await selectTab("Price History");
   assert.equal(find("listing").tab, "Price History");
   assert.equal(nodes(tree).find(n => n.props.autoplay !== undefined).key, overviewKey);
-  assert.equal(find("sound").sound, false);
+  assert.equal(find("sound").sound, true);
   await selectTab("All Deals");
   assert.equal(find("listing").tab, "All Deals");
   await view.render(React.createElement(Details, { key: "reopen" }));
   assert.equal(find("autoplay").autoplay, false);
-  assert.equal(find("sound").sound, false);
+  assert.equal(find("sound").sound, true, "a saved choice is kept");
 });
 
 test("The primary store opens the displayed offer, preferring Steam on ties and skipping missing links", async t => {
@@ -181,10 +187,14 @@ test("The primary store opens the displayed offer, preferring Steam on ties and 
     const pricePanel = nodes(header).find(n => n.props.history);
     const shortcuts = nodes(pricePanel.type(pricePanel.props)).filter(n => n.props.onClick);
     assert.equal(shortcuts.length, destination === link && price != null ? 1 : 0);
+    if (shortcuts.length) {
+      const amounts = nodes(pricePanel.type(pricePanel.props)).filter(n => n.type === "s");
+      assert.equal(amounts.length, 0, "a full-price Steam shortcut already shows the base");
+    }
   }
 });
 
-test("Steam base opens the current game on Steam and distinguishes its sale price from the crossed-out base", async t => {
+test("Steam shortcut opens the current game on Steam and distinguishes its sale price from the crossed-out base", async t => {
   const view = await mount(t, { ready: true, count: 2 });
   const returned = [];
   let tree;
@@ -201,7 +211,9 @@ test("Steam base opens the current game on Steam and distinguishes its sale pric
   const price = nodes(tree).find(n => n.props.history);
   const shortcut = nodes(price.type(price.props)).find(n => n.props.onClick);
   assert.ok(shortcut);
-  assert.equal(nodes(shortcut).find(n => n.type === "s").props.children, "£34.99");
+  assert.equal(nodes(price.type(price.props)).find(n => n.type === "s").props.children, "£34.99");
+  assert.equal(nodes(shortcut).some(n => n.type === "s"), false);
+  assert.match(React.Children.toArray(shortcut.props.children).filter(c => typeof c === "string").join(""), /Steam £8.74/);
   assert.equal(shortcut.props.onOKActionDescription, "Open Steam Store · £8.74");
   assert.ok(!shortcut.props.preferredFocus);
   shortcut.props.onClick();
@@ -377,7 +389,7 @@ test("Details header shows only meaningful Steam discounts and leaves settled ra
   }
   const render = (tab, extra = {}) => renderToStaticMarkup(React.createElement(Prices, { ...props, tab, ...extra }));
   const overview = render("Overview");
-  assert.match(overview, /£10.50.*-58%.*data-low="near".*50p above all-time low.*<s[^>]*>£25.00/);
+  assert.match(overview, /£10.50.*-58%.*<s[^>]*>£25.00.*data-low="near".*50p above all-time low/);
   assert.doesNotMatch(overview, /Now \+/);
   assert.match(render("Overview", { best: { price: 1151 } }), /data-low="normal".*£1.51 above all-time low/);
   assert.equal(overview.match(/£10.50/g).length, 1);

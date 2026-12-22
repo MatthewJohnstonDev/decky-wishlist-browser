@@ -105,6 +105,8 @@ export interface ChangeLogProps {
   games: WishlistGame[];
   /** The filter is chosen in the toolbar's section bar (LT / RT). */
   filterMode?: NewDealsFilterMode;
+  allDrops?: number;
+  onShowAll?: () => void;
   country?: string;
   hltbDisplay?: HltbDisplayMode;
   view?: CardView;
@@ -133,6 +135,8 @@ export function ChangeLog({
   journal,
   games,
   filterMode = "near_low",
+  allDrops = 0,
+  onShowAll,
   country = "US",
   hltbDisplay = "main",
   view = DEFAULT_VIEW,
@@ -220,8 +224,8 @@ export function ChangeLog({
       style={{
         fontSize: "11px",
         fontWeight: 700,
-        color: accent ? token.text : token.textMuted,
-        backgroundColor: accent ? token.link : alpha("white", 0.08),
+        color: accent ? token.ink : token.textMuted,
+        backgroundColor: accent ? token.accent : alpha("white", 0.08),
         padding: "2px 8px",
         borderRadius: "999px",
       }}
@@ -249,7 +253,14 @@ export function ChangeLog({
     >
       {error && <span style={{ color: token.danger, fontSize: "13px" }}>Couldn’t save deal history. Refresh to retry.</span>}
 
-      {!deals.length ? (
+      {!deals.length && allDrops > 0 && effectiveFilter !== "any" && onShowAll ? (
+        <div className="dwb-empty is-roomy" style={{ margin: "24px auto" }}>
+          <strong className="dwb-empty-title">No new deals in this filter</strong>
+          <div className="dwb-empty-text">{allDrops === 1 ? "One game dropped" : allDrops + " games dropped"} in price outside your current filter.</div>
+          <DialogButton preferredFocus onClick={onShowAll}>Show {allDrops} in Any price drop →</DialogButton>
+          <small>Your saved filter stays on {effectiveFilter === "near_low" ? "Great deals" : "All-time low"}.</small>
+        </div>
+      ) : !deals.length ? (
         <div className="dwb-empty" style={{ margin: "24px auto", fontSize: "13.5px", lineHeight: 1.5 }}>
           No {label} in the last 30 days. Open or refresh your wishlist later to catch new deals.
         </div>

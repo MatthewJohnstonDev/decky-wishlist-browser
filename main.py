@@ -118,7 +118,9 @@ class Plugin:
             http_get_text=self._http_get_text,
             http_post_json=self._http_post_json,
         )
-        self._key_server = KeySetupServer(on_key_saved=self._persist_key_from_lan_setup)
+        self._key_server = KeySetupServer(
+            verify_key=self._verify_itad_key_sync, on_key_saved=self._persist_key_from_lan_setup
+        )
 
         self._ensure_initialized()
 
@@ -573,7 +575,7 @@ class Plugin:
             if steam_err:
                 self._last_error = steam_err
             return {
-                "status": "private_or_empty",
+                "status": "error" if steam_err else "private_or_empty",
                 "items": [],
                 "totalCount": 0,
                 "steamId": effective_steam_id,
@@ -1029,18 +1031,16 @@ class Plugin:
             http_get_json=self._http_get_json,
         )
 
+    def _verify_itad_key_sync(self, key: str) -> Dict[str, Any]:
+        return self._itad_pool.run(test_itad_key_sync, key, http_post_json=self._http_post_json)
+
     async def test_itad_key(self, api_key: str = "") -> Dict[str, Any]:
         key_to_test = str(api_key or "").strip()
         if not key_to_test:
             key_to_test = self._settings["itadApiKey"]
         if not key_to_test:
             return {"ok": False, "message": "Enter an IsThereAnyDeal API key first."}
-        return await asyncio.to_thread(
-            self._itad_pool.run,
-            test_itad_key_sync,
-            key_to_test,
-            http_post_json=self._http_post_json,
-        )
+        return await asyncio.to_thread(self._verify_itad_key_sync, key_to_test)
 
     async def clear_cache(self) -> Dict[str, Any]:
         try:
@@ -1097,9 +1097,9 @@ class Plugin:
                 "keySaved": False,
             }
 
-        await self.save_settings({"itadApiKey": extracted})
         probe = await self.test_itad_key(extracted)
         if probe.get("ok"):
+            await self.save_settings({"itadApiKey": extracted})
             return {
                 "ok": True,
                 "message": "Imported & verified ITAD API key from file!",
@@ -1107,8 +1107,8 @@ class Plugin:
             }
         return {
             "ok": False,
-            "message": f"Key saved from file, but verification failed: {probe.get('message')}",
-            "keySaved": True,
+            "message": f"Key not imported. {probe.get('message')}",
+            "keySaved": False,
         }
 
     async def stop_key_setup_server(self) -> Dict[str, Any]:

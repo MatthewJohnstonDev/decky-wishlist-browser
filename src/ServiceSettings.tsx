@@ -78,6 +78,7 @@ export function ServiceSettings({ onReset, onDirty, back, active = true }: {
   const refreshDiscover = () => setDiscoverRevision(n => n + 1);
   const [settings] = useSessionField("settings");
   const [diag, setDiag] = useState<DiagnosticsResponse | null>(null);
+  const [keyError, setKeyError] = useState("");
   const [itadDraft, setItadDraft] = useState(settings.itadApiKey || "");
   const [steamIdDraft, setSteamIdDraft] = useState(settings.steamIdOverride || "");
   const prevApiKeyRef = useRef(settings.itadApiKey || "");
@@ -87,6 +88,7 @@ export function ServiceSettings({ onReset, onDirty, back, active = true }: {
     const nextKey = settings.itadApiKey || "";
     const previousKey = prevApiKeyRef.current;
     if (nextKey !== previousKey) {
+      setKeyError("");
       prevApiKeyRef.current = nextKey;
       setItadDraft((draft) => (draft === previousKey ? nextKey : draft));
     }
@@ -134,35 +136,55 @@ export function ServiceSettings({ onReset, onDirty, back, active = true }: {
     } catch (err) {
       toaster.toast({
         title: "Wishlist Browser",
-        body: `Failed to save setting: ${String(err)}`,
+        body: partial.itadApiKey !== undefined ? "Couldn’t save the key." : `Failed to save setting: ${String(err)}`,
       });
       return false;
     }
   };
 
   const handleTestItadKey = async () => {
+    const candidate = itadDraft.trim();
+    if (!candidate || busy) return;
     setBusy(true);
+    setKeyError("");
     try {
-      if (!await updateSettings({ itadApiKey: itadDraft.trim() })) return;
-      const res = await call<[string], { ok: boolean; message: string }>(
-        "test_itad_key",
-        itadDraft.trim()
-      );
-      toaster.toast({
-        title: "IsThereAnyDeal",
-        body: res.message,
-      });
-      await refreshDiagnostics();
+      const result = await call<[string], { ok: boolean; message: string }>("test_itad_key", candidate);
+      if (!result.ok) {
+        setKeyError(result.message || "Couldn’t verify the key. Check it and try again.");
+        return;
+      }
+      if (candidate !== settings.itadApiKey) {
+        if (getSession().settings.itadApiKey !== settings.itadApiKey) {
+          setKeyError("The saved key changed. Check your draft and try again.");
+          return;
+        }
+        if (!await updateSettings({ itadApiKey: candidate })) {
+          setKeyError("Key verified but couldn’t be saved. Try again.");
+          return;
+        }
+      }
+      toaster.toast({ title: "IsThereAnyDeal", body: "Key verified and saved." });
+    } catch {
+      setKeyError("Couldn’t verify the key. Check your connection and try again.");
     } finally {
       setBusy(false);
     }
   };
+
+  const removeKey = () => showModal(<ConfirmModal strTitle="Remove the saved key?"
+    strDescription="Price history and third-party deals will be unavailable until you add a key."
+    strOKButtonText="Remove key" strCancelButtonText="Cancel" bDestructiveWarning
+    onOK={async () => {
+      if (await updateSettings({ itadApiKey: "" })) setItadDraft("");
+      else setKeyError("Couldn’t remove the key.");
+    }} />);
 
   const reloadSettingsFromBackend = async (restored = false) => {
     try {
       const loaded = await call<[], WishlistSettings>("get_settings");
       publishSettings(loaded, restored, restored);
       if (restored) onReset(loaded);
+      setKeyError("");
       setItadDraft(loaded.itadApiKey || "");
       if (restored) setSteamIdDraft(loaded.steamIdOverride || "");
       await refreshDiagnostics();
@@ -195,11 +217,12 @@ export function ServiceSettings({ onReset, onDirty, back, active = true }: {
         title: "IsThereAnyDeal",
         body: res.message,
       });
+      if (!res.keySaved) setKeyError(res.message || "Couldn’t verify the imported key.");
       if (res.keySaved) {
         await reloadSettingsFromBackend();
       }
     } catch {
-      // Cancelled file picker or read error
+      // The file picker also rejects when the user cancels.
     } finally {
       setBusy(false);
     }
@@ -381,6 +404,7 @@ export function ServiceSettings({ onReset, onDirty, back, active = true }: {
       const reset = await call<[], WishlistSettings>("reset_settings");
       publishSettings(reset, true);
       onReset(reset);
+      setKeyError("");
       setItadDraft(reset.itadApiKey || "");
       setSteamIdDraft(reset.steamIdOverride || "");
       toaster.toast({
@@ -533,19 +557,30 @@ export function ServiceSettings({ onReset, onDirty, back, active = true }: {
   return (
     <div className="dwb-service-settings">
       <SettingsCard icon={<FaTag size={10} aria-hidden="true" />} title="IsThereAnyDeal"
-        meta={settings.itadApiKey ? "Key saved" : "No key"}>
+        meta={settings.itadApiKey ? keyDirty ? "Previous key active" : "Key saved" : "No key"}>
         <div className="dwb-settings-row is-stacked">
           <SettingsLabel label="API key"
-            desc="Get a free key at isthereanydeal.com/dev/app/ for price history and multi-store deals. Select Save & test after typing." />
+            desc="Get a free key at isthereanydeal.com/dev/app/ for price history and multi-store deals. Verify your key before saving it." />
           <Focusable flow-children="row" className="dwb-settings-input-row">
             <div className="dwb-settings-input">
               <TextField value={itadDraft} bIsPassword bShowClearAction
-                onChange={(e) => setItadDraft(e.target.value)} />
+                onChange={(e) => { if (!busy) { setKeyError(""); setItadDraft(e.target.value); } }} />
             </div>
-            <Pill active={keyDirty} disabled={busy} onPress={handleTestItadKey}>
-              <span>{busy ? "Working…" : "Save & test"}</span>
-            </Pill>
+            {itadDraft.trim() || !settings.itadApiKey ? (
+              <Pill active={keyDirty} disabled={busy || !itadDraft.trim()} onPress={handleTestItadKey}>
+                <span>{busy ? "Working…" : "Test & save"}</span>
+              </Pill>
+            ) : <Pill tone="danger" disabled={busy} onPress={removeKey}>Remove key</Pill>}
           </Focusable>
+          {keyError && <div role="alert" className="dwb-settings-alert">
+            <strong>{keyError}</strong>
+            {settings.itadApiKey && <span>Your saved key hasn’t changed and is still active.</span>}
+          </div>}
+          {keyDirty && <ActionRow label={settings.itadApiKey ? "Unsaved replacement key" : "Unsaved API key"}>
+            <Pill disabled={busy} onPress={() => { setItadDraft(settings.itadApiKey || ""); setKeyError(""); }}>
+              Discard draft
+            </Pill>
+          </ActionRow>}
         </div>
         <ActionRow label="Other ways to add a key"
           desc="Scan a QR code from a phone or PC on the same Wi-Fi, or pick itad-key.txt from Downloads.">

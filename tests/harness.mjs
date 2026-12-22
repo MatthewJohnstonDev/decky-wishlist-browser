@@ -80,6 +80,7 @@ const shared = {
 
 // Keep unused dependencies local to the component that imports them.
 const isolated = {
+  "ViewModal.tsx": { "./CardPreview": { CardPreview: "aside" } },
   "GameOverview.tsx": { "./steamClient": {}, "./GameReviews": {}, dashjs: {} },
   "steamClient.ts": { "./steamFamily": {} },
   "steamLibrary.ts": { "./steamFamily": {} },

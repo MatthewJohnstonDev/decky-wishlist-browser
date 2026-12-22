@@ -62,6 +62,9 @@ test("Game Details Steam Reviews and Metacritic tabs load, filter, paginate, and
         reviews: [{
           id: "c1", source: "IGN", author: "Critic Name", score: 90, quote: "An instant roguelike classic.",
           date: "2020-09-17", url: "https://ign.example/hades", spoiler: false, platform: "PC",
+        }, {
+          id: "c2", source: "Longform", quote: "A long excerpt. ".repeat(100) + "Final sentence.",
+          date: "2020-09-20", url: "https://example.org/article", spoiler: false, platform: "PC",
         }],
       };
     }
@@ -86,6 +89,7 @@ test("Game Details Steam Reviews and Metacritic tabs load, filter, paginate, and
     const text = (e) => React.isValidElement(e) ? React.Children.toArray(e.props.children).map(text).join("") : String(e ?? "");
     return {
       content: () => text(tree),
+      secondary: () => allNodes(tree).find(n => n.props.onSecondaryActionDescription === "Open article"),
       click: async (label) => {
         const item = allNodes(tree).find((n) => n.props.onClick && text(n).includes(label));
         assert.ok(item, "Missing " + label + " in " + text(tree));
@@ -113,6 +117,15 @@ test("Game Details Steam Reviews and Metacritic tabs load, filter, paginate, and
   assert.match(mcUi.content(), /An instant roguelike classic/);
   await mcUi.click("IGN");
   assert.equal(openedUrls[0], "https://ign.example/hades");
+  assert.doesNotMatch(mcUi.content(), /Final sentence/);
+  await mcUi.click("Longform");
+  assert.match(mcUi.content(), /Final sentence/);
+  assert.equal(openedUrls.length, 1);
+  await mcUi.click("Open article");
+  assert.equal(openedUrls[1], "https://example.org/article");
+  assert.match(mcUi.content(), /Final sentence/);
+  mcUi.secondary().props.onSecondaryButton();
+  assert.equal(openedUrls[2], "https://example.org/article");
   await mcUi.click("Users");
   assert.match(mcUi.content(), /Spoiler warning/);
   assert.doesNotMatch(mcUi.content(), /Hidden ending twist/);

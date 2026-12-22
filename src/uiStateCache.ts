@@ -23,6 +23,7 @@ export interface UiStateCache {
   itadConfigured: boolean;
   itadError: string | null;
   fetchedAt: number;
+  refreshFailed: boolean;
   requestKey: string | null;
   pendingWishlistPrefetch: {
     requestKey: string;
@@ -52,6 +53,7 @@ const freshState = (): UiStateCache => ({
   itadConfigured: false,
   itadError: null,
   fetchedAt: 0,
+  refreshFailed: false,
   requestKey: null,
   pendingWishlistPrefetch: null,
   discoverViews: {}, previews: new Map(), discoverySourcesCache: new Map(),
@@ -78,7 +80,7 @@ export const getFeedGeneration = () => feedGeneration;
 
 // Only values rendered by React subscribe. Scroll positions and in-flight work
 // are deliberately non-reactive so a scroll event never causes a page render.
-type RenderedField = "familyLibrary" | "games" | "country" | "itadConfigured" | "itadError" |
+type RenderedField = "fetchedAt" | "refreshFailed" | "familyLibrary" | "games" | "country" | "itadConfigured" | "itadError" |
   "hotDealsItems" | "hotDealsNextOffset" | "hotDealsHasMore" | "hotDealsExcludedCount" | "hotDealsDisplayLimit";
 const cacheListeners = new Set<() => void>();
 
@@ -201,11 +203,28 @@ export function getWishlistRequestKey(
   ]);
 }
 
+/** Only reuse prices from the same user, wishlist contents, region and pricing settings. */
+export function wishlistRefreshFailed(requestKey: string | null) {
+  const keep = !!requestKey && requestKey === uiStateCache.requestKey && uiStateCache.games.length > 0;
+  if (!keep) {
+    uiStateCache.games = [];
+    uiStateCache.fetchedAt = 0;
+    uiStateCache.requestKey = null;
+  }
+  uiStateCache.refreshFailed = keep;
+  notifyCache();
+}
+
 export function applyWishlistResponseToCache(
   resp: WishlistResponse,
   requestKey: string | null,
   fallbackCountry: string
 ): void {
+  if (resp.status === "error") {
+    wishlistRefreshFailed(requestKey);
+    return;
+  }
+  uiStateCache.refreshFailed = false;
   const resolvedCountry = resp.country || fallbackCountry || "US";
   uiStateCache.country = resolvedCountry;
   uiStateCache.itadConfigured = Boolean(resp.itadConfigured);
@@ -213,7 +232,6 @@ export function applyWishlistResponseToCache(
 
   if (resp.status === "ok") {
     const items = resp.items || [];
-    uiStateCache.games = items;
     const allFallback =
       items.length > 0 &&
       items.every(
@@ -221,6 +239,11 @@ export function applyWishlistResponseToCache(
           (g as WishlistGame & { hasRealName?: boolean }).hasRealName === false ||
           g.name === `App ${g.appId}`
       );
+    if (allFallback && requestKey && requestKey === uiStateCache.requestKey && uiStateCache.games.length) {
+      wishlistRefreshFailed(requestKey);
+      return;
+    }
+    uiStateCache.games = items;
     uiStateCache.fetchedAt = allFallback ? 0 : Date.now();
     uiStateCache.requestKey = allFallback ? null : requestKey;
   } else {
@@ -232,6 +255,7 @@ export function applyWishlistResponseToCache(
 }
 
 export function clearWishlistUiCache(): void {
+  uiStateCache.refreshFailed = false;
   uiStateCache.games = [];
   uiStateCache.fetchedAt = 0;
   uiStateCache.requestKey = null;

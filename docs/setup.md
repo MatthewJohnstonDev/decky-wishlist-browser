@@ -2,7 +2,7 @@
 
 [Back to Wishlist Browser](../README.md)
 
-Open **Settings** in Quick Access, or press **Y** in the browser and switch to **Services & data** with **LB / RB**. Every choice in Settings saves as soon as you make it. A typed API key or SteamID override is the exception: use **Save & test** or **Save** beside the field. Switching tabs keeps what you typed, the footer names any unsaved field, and **Done** asks before discarding it. Press **B** inside Storefronts or Ignored apps to return to Services.
+Open **Settings** in Quick Access, or press **Y** in the browser and switch to **Services & data** with **LB / RB**. Every choice in Settings saves as soon as you make it. A typed API key or SteamID override is the exception: use **Test & save** or **Save** beside the field. Switching tabs keeps what you typed, the footer names any unsaved field, and **Done** asks before discarding it. Press **B** inside Storefronts or Ignored apps to return to Services.
 
 ## IsThereAnyDeal prices
 
@@ -11,7 +11,9 @@ Open **Settings** in Quick Access, or press **Y** in the browser and switch to *
 3. Choose how to add your key.
    - **Phone / PC (QR)**: Select **Phone / PC** and scan the QR code from a device on the same trusted Wi-Fi network. The temporary setup server expires automatically.
    - **`.txt` File Import**: Save the key into `/home/deck/Downloads/itad-key.txt` and select **.txt file**.
-   - **Paste / Type**: Enter the key in **API key** and select **Save & test**.
+   - **Paste / Type**: Enter the key in **API key** and select **Test & save**.
+
+   Each route tests the key before saving it. If the test fails, your previous key stays in use. **Discard draft** restores it to the field. To remove a saved key, clear the field and select **Remove key**.
 
 Select **Storefronts** in the IsThereAnyDeal card to limit the shops included in comparisons. Press **Y** in the browser and open **Browsing & deals** to change your DRM preference.
 
@@ -31,7 +33,7 @@ Open **Services & data → Data & Maintenance → Ignored apps**. Restoring a ga
 
 **Services & data → Data & Maintenance → Backup & restore** saves JSON files to `~/Downloads/Wishlist Browser/`. Copy a file to the same folder on another device, sign in to the same Steam account, refresh the file list and select a backup to preview it. Weekly backups run on browser open when enabled. The newest five automatic backups are kept separately from manual files.
 
-**Merge** combines collection memberships, presets, hidden recommendations and feedback while keeping local preferences. **Replace** also restores card layout, browsing, region and shop preferences. Reopen the browser after restoring. Backups exclude API keys, account links, price caches, change history and old alert rules. Restoring never edits your Steam wishlist.
+**Merge** combines collection memberships, presets, hidden recommendations and feedback while keeping local preferences. **Replace** also restores card layout, browsing, region and shop preferences, and asks for confirmation before overwriting your data. Reopen the browser after restoring. Backups exclude API keys, account links, price caches, change history and old alert rules. Restoring never edits your Steam wishlist.
 
 ## Connected Libraries (Heroic)
 

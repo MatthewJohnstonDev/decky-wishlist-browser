@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toaster } from "@decky/api";
 import {
+  DialogButton,
   Focusable,
   GamepadButton,
   Navigation,
@@ -17,7 +18,7 @@ import { PAGE_CSS } from "./browserStyles";
 import { discoverSummary, READ_ONLY_NOTE, wishlistSummary } from "./browserSummary";
 import { BrowserToolbar, browserTabs, SORT_OPTIONS } from "./BrowserToolbar";
 import { ChangeLog } from "./ChangeLog";
-import { NEW_DEALS_FILTERS, normalizeNewDealsFilter, stepNewDealsFilter } from "./changes";
+import { NEW_DEALS_FILTERS, stepNewDealsFilter } from "./changes";
 import { CollectionsModal } from "./CollectionsModal";
 import { randomGame, type Selection } from "./collections";
 import { FiltersModal } from "./FiltersModal";
@@ -34,7 +35,7 @@ import { SearchModal } from "./SearchModal";
 import { showStoreSearch } from "./showStoreSearch";
 import { detectCurrentSteamId, openSteamStorePage } from "./steamClient";
 import { DEFAULT_VIEW, type WishlistFilters, type WishlistGame } from "./types";
-import { createResetFilters, selectBrowserAccount, uiStateCache } from "./uiStateCache";
+import { createResetFilters, selectBrowserAccount, uiStateCache, useCachedField } from "./uiStateCache";
 import { useDiscoverControls } from "./useDiscoverControls";
 import { useFamilyGames } from "./useFamilyGames";
 import { useNewDeals } from "./useNewDeals";
@@ -58,6 +59,8 @@ const pagesFor = (index: number) => Math.ceil((index + 1) / PAGE_SIZE) * PAGE_SI
 
 export const WishlistPage: React.FC = () => {
   const [account] = useState(() => selectBrowserAccount(detectCurrentSteamId()));
+  const [refreshFailed] = useCachedField("refreshFailed");
+  const [fetchedAt] = useCachedField("fetchedAt");
   const [activeTab, setActiveTab] = useSessionField("activeTab");
   const [calendarSubTab, setCalendarSubTab] = useSessionField("calendarSubTab");
   const [detailsPage, setDetailsPage] = useState<React.ReactElement | null>(null);
@@ -117,7 +120,7 @@ export const WishlistPage: React.FC = () => {
 
   const { wishlistAppIds, gamesWithFamily } = useFamilyGames({ ...wishlistData, heroic: heroic.index });
   const newDeals = useNewDeals({
-    account: readOnly ? "" : account, open: isNewDeals, ready: metadataReady && !loading && !refreshing,
+    account: readOnly ? "" : account, open: isNewDeals, ready: metadataReady && !loading && !refreshing && !refreshFailed,
     games: gamesWithFamily, country, settings, itadConfigured, itadError, nowEpochSec,
   });
 
@@ -303,7 +306,7 @@ export const WishlistPage: React.FC = () => {
     : onDiscover
       ? (discover.sort === "for_you" && discover.similar ? "Similar to " + discover.similar.name
         : DISCOVER_FEEDS.find(feed => feed.data === discover.sort)?.label)
-      : isNewDeals ? NEW_DEALS_FILTERS.find(f => f.mode === normalizeNewDealsFilter(settings.newDealsFilter))?.label
+      : isNewDeals ? NEW_DEALS_FILTERS.find(f => f.mode === newDeals.filter)?.label
         : group?.name ?? "All";
   const openDetails = useCallback((game: WishlistGame) => {
     const feed = onDiscover ? discoverDetailsRef.current : null;
@@ -389,7 +392,7 @@ export const WishlistPage: React.FC = () => {
       return next;
     }
     if (isNewDeals) {
-      const mode = stepNewDealsFilter(settings.newDealsFilter, step);
+      const mode = stepNewDealsFilter(newDeals.filter, step);
       void newDeals.chooseFilter(mode);
       return NEW_DEALS_FILTERS.findIndex(filter => filter.mode === mode);
     }
@@ -514,7 +517,7 @@ export const WishlistPage: React.FC = () => {
         onRefresh={refresh} refreshing={refreshing || (onDiscover && discover.summary.loading)}
         refreshDisabled={refreshing || loading || (onDiscover && discover.summary.loading)}
         collections={organizer.groups} activeCollection={group?.id} chooseCollection={chooseCollection}
-        newDealsFilter={settings.newDealsFilter} newDealsCounts={newDeals.counts} chooseNewDealsFilter={newDeals.chooseFilter}
+        newDealsFilter={newDeals.filter} newDealsCounts={newDeals.counts} chooseNewDealsFilter={newDeals.chooseFilter}
         activeTab={activeTab} setActiveTab={handleSelectTab} calendarSubTab={calendarSubTab} setCalendarSubTab={handleSelectCalendarSubTab}
         itadConfigured={!!settings.itadApiKey} recentCount={recentGames.length} unreleasedCount={unreleasedCount}
         currentSearchQuery={(onDiscover ? discover.filters : filters).searchQuery.trim()}
@@ -528,11 +531,22 @@ export const WishlistPage: React.FC = () => {
         sortMode={sortMode} setSortMode={setSortMode} hotDealsSort={discover.sort} setHotDealsSort={discover.chooseFeed}
         order={discover.order} setOrder={discover.setOrder}
       />
+      {!onDiscover && refreshFailed && games.length > 0 && (
+        <Focusable className="dwb-notice is-error dwb-stale" flow-children="row">
+          <strong>Couldn’t refresh</strong>
+          <span role="status">Showing prices from {new Date(fetchedAt).toLocaleString(undefined, {
+            month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+          })}. Check the store for current prices.</span>
+          <DialogButton disabled={refreshing} onClick={refresh}>{refreshing ? "Retrying…" : "Retry"}</DialogButton>
+        </Focusable>
+      )}
       {isNewDeals ? (
         <ChangeLog {...cards}
           journal={newDeals.journal}
           games={gamesWithFamily}
-          filterMode={settings.newDealsFilter}
+          filterMode={newDeals.filter}
+          allDrops={newDeals.counts?.any}
+          onShowAll={() => { newDeals.showAllDrops(); afterRender(backToTop); }}
           cardsPerRow={columns}
           open={openDetails}
           onOpenStore={openStore}

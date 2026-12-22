@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { call } from "@decky/api";
 import { DialogBody, DialogButton, DialogHeader, Focusable, ModalRoot } from "@decky/ui";
+import { FaExclamationTriangle } from "react-icons/fa";
 import { detectCurrentSteamId } from "./steamClient";
 import { readOrganizer, storageKey } from "./collections";
 import { readDocument } from "./userData";
@@ -9,13 +10,17 @@ import { clearWishlistUiCache } from "./uiStateCache";
 interface List { weekly: boolean; files: string[]; directory: string }
 interface Preview { digest: string; name: string; collections: number; presets: number; ratings: number; hidden: number }
 
+const choice = { width: "auto", minWidth: 150 } as const;
+
 export function BackupPanel({ onRestore, closeModal }: { onRestore: () => Promise<void>; closeModal?: () => void }) {
   const [account] = useState(detectCurrentSteamId);
   const [list, setList] = useState<List>();
   const [preview, review] = useState<Preview>();
+  const [confirming, confirmReplace] = useState(false);
   const [message, show] = useState("");
   const [busy, working] = useState(false);
   async function run(action: string, name = "") {
+    confirmReplace(false);
     working(true);
     show("");
     try {
@@ -39,17 +44,32 @@ export function BackupPanel({ onRestore, closeModal }: { onRestore: () => Promis
     finally { working(false); }
   }
   useEffect(() => { void run("list"); }, []);
-  return <ModalRoot closeModal={closeModal} onCancel={closeModal}>
+  return <ModalRoot closeModal={closeModal} onCancel={confirming ? () => confirmReplace(false) : closeModal}>
     <DialogHeader>Backup & restore</DialogHeader>
     <DialogBody><Focusable flow-children="column" style={{ display: "grid", gap: 10, maxHeight: "65vh", overflowY: "auto" }}>
       {message && <span>{message}</span>}
       {preview ? <>
         <strong>{preview.name}</strong>
         <span>{preview.collections} collections · {preview.presets} presets · {preview.ratings} ratings · {preview.hidden} hidden</span>
-        <span>Merge keeps existing preferences and combines collections. Replace overwrites saved lists, feedback and browser preferences on this Deck. Neither changes Steam or ITAD.</span>
-        <DialogButton disabled={busy} onClick={() => review(undefined)}>Back</DialogButton>
-        <DialogButton disabled={busy} onClick={() => void run("merge")}>Merge with current data</DialogButton>
-        <DialogButton disabled={busy} onClick={() => void run("replace")}>Replace current data</DialogButton>
+        {confirming ? <Focusable key="confirmation" flow-children="column" style={{ display: "grid", gap: 10 }}>
+          <div role="alert" style={{ display: "grid", gap: 8, padding: 16, borderRadius: 8, lineHeight: 1.45,
+            background: "#e5737326", border: "1px solid #e5737380", color: "#ffe9e6" }}>
+            <strong style={{ fontSize: "1.15em" }}>Replace current data?</strong>
+            <span>This overwrites your saved lists, feedback and browser preferences on this Deck.
+              Your Steam wishlist and IsThereAnyDeal key stay unchanged.</span>
+          </div>
+          <Focusable flow-children="row" style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
+            <DialogButton style={choice} preferredFocus onClick={() => confirmReplace(false)}>Cancel</DialogButton>
+            <DialogButton style={choice} disabled={busy} onClick={() => void run("replace")}>
+              <FaExclamationTriangle color="#e57373" aria-hidden="true" />{" "}Replace data
+            </DialogButton>
+          </Focusable>
+        </Focusable> : <>
+          <span>Merge keeps existing preferences and combines collections. Replace overwrites saved lists, feedback and browser preferences on this Deck. Neither changes Steam or ITAD.</span>
+          <DialogButton disabled={busy} onClick={() => review(undefined)}>Back</DialogButton>
+          <DialogButton disabled={busy} onClick={() => void run("merge")}>Merge with current data</DialogButton>
+          <DialogButton disabled={busy} onClick={() => confirmReplace(true)}>Replace current data</DialogButton>
+        </>}
       </> : <>
         <small>Steam {account} · Copy backup files to or from {list?.directory}. API keys, account links, prices and change history stay on this device.</small>
         <DialogButton disabled={busy} onClick={() => void run("create")}>Create backup</DialogButton>

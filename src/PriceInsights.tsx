@@ -1,4 +1,5 @@
 import { focusGamepadElement } from "./gamepadFocus";
+import { FaSteam } from "react-icons/fa";
 import React, { useCallback, useMemo, useState } from "react";
 import { DetailCache, useDetailData } from "./detailCache";
 import { call } from "@decky/api";
@@ -49,8 +50,8 @@ function HistoryChart({ data, start, now, money }: ChartProps) {
   const peak = points.reduce((max, p) => Math.max(max, p.price), average ?? 0);
   const x = (time: number) => 90 + 560 * (time - from) / (now - from);
   const y = (price: number) => 137 - price * 120 / Math.max(1, peak);
-  const guide = (price: number, stroke: string) => (
-    <line x1={90} x2={650} y1={y(price)} y2={y(price)} stroke={stroke} strokeDasharray="4 4" />
+  const guide = (price: number, stroke: string, pattern: string) => (
+    <line x1={90} x2={650} y1={y(price)} y2={y(price)} stroke={stroke} strokeDasharray={pattern} />
   );
   return <>
     <svg viewBox="0 0 664 162" role="img" aria-label="Lowest recorded price changes per day"
@@ -67,12 +68,14 @@ function HistoryChart({ data, start, now, money }: ChartProps) {
           {money(Math.round(peak * f))}
         </text>
       </g>)}
-      {average !== null && guide(average, "#afbdcb")}
-      {guide(low.price, "#ffdb77")}
-      {points.map(p => <circle key={p.shopId + "-" + p.time} cx={x(p.time)} cy={y(p.price)}
-        r="2.8" fill={color(p)} opacity="0.85" />)}
+      {average !== null && guide(average, "#afbdcb", "1 3")}
+      {guide(low.price, "#ffdb77", "7 3")}
       <line x1={x(selected.time)} x2={x(selected.time)} y1="8" y2="137" stroke="#ffffff80" />
-      <circle cx={x(selected.time)} cy={y(selected.price)} r="5" stroke="white" strokeWidth="2" fill={color(selected)} />
+      {points.map((p, i) => <g key={p.shopId + "-" + p.time}
+        transform={`translate(${x(p.time)} ${y(p.price)})`} fill={color(p)} opacity={i === index ? 1 : 0.85}>
+        {p.shopId === 61 ? <circle r="2.8" /> : <path d="M0 -3.6 L3.6 0 0 3.6 -3.6 0Z" />}
+      </g>)}
+      <circle cx={x(selected.time)} cy={y(selected.price)} r="5.5" stroke="white" strokeWidth="1.5" fill="none" />
       <text x="90" y="155" fill="#bdcedb" fontSize="11">{date(from)}</text>
       <text x="650" y="155" fill="#bdcedb" fontSize="11" textAnchor="end">{date(now)}</text>
     </svg>
@@ -80,7 +83,7 @@ function HistoryChart({ data, start, now, money }: ChartProps) {
       <DialogButton style={button} disabled={index === 0} onClick={e => stepCursor(e.currentTarget, index - 1)}>‹ Earlier</DialogButton>
       <div style={{ flex: 1, textAlign: "center", color: color(selected), overflow: "hidden",
         textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-        {date(selected.time)} · {selected.shop} · <b>{money(selected.price)}</b>
+        <b>{index + 1} / {points.length}</b> · {date(selected.time)} · {selected.shop} · <b>{money(selected.price)}</b>
         {selected.cut > 0 && ` (−${selected.cut}%)`}
       </div>
       <DialogButton style={button} disabled={index === points.length - 1} onClick={e => stepCursor(e.currentTarget, index + 1)}>Later ›</DialogButton>
@@ -165,18 +168,19 @@ export function HeaderPrice({ game, listing = game, best, history, loading, onOp
   const { isHistoricalLow, isNearHistoricalLow } = compareHistoricalLow(best.price, low);
   const gap = low != null && !game.isFree ? best.price - low : null;
   const { steamCents } = history.deal;
-  const steamAction = steamBase != null && !best.steam && steamCents != null && best.price < steamCents
+  const steamAction = !best.steam && steamCents != null && best.price < steamCents
     ? "Open Steam Store · " + money(steamCents) : null;
-  const base = discounted && <span className="dwb-header-base" title={steamAction ?? undefined}>
-    <span>{steamBase != null ? "Steam base" : "Store base"}</span>
-    <s>{formatPrice(regular, currency, listing.originalPriceCents === regular ? listing.formattedOriginalPrice : null)}</s>
-  </span>;
+  // If Steam is at full price its shortcut already shows that amount.
+  const showBase = discounted && !(steamAction && regular === steamCents);
   return (
     <div className="dwb-header-price">
       <div className="dwb-header-offer">
         <div className="dwb-header-amount">
           <strong data-discounted={discounted}>{money(best.price)}</strong>
           {saving > 0 && <span className="dwb-header-saving" title="Off the displayed base price">-{saving}%</span>}
+          {showBase && <s className="dwb-header-base" title={steamBase != null ? "Steam base" : "Store base"}>
+            {formatPrice(regular, currency, listing.originalPriceCents === regular ? listing.formattedOriginalPrice : null)}
+          </s>}
         </div>
         {gap != null && <span className="dwb-header-low"
           data-low={isHistoricalLow ? "record" : isNearHistoricalLow ? "near" : "normal"}>
@@ -184,10 +188,10 @@ export function HeaderPrice({ game, listing = game, best, history, loading, onOp
             formatPriceGap(gap, currency) + " above all-time low"}
         </span>}
       </div>
-      {base && steamAction
-        ? <DialogButton className="dwb-steam-shortcut" aria-label={steamAction}
-            onOKActionDescription={steamAction} onClick={onOpenSteam}>{base}</DialogButton>
-        : base}
+      {steamAction && steamCents != null && <DialogButton className="dwb-steam-shortcut" aria-label={steamAction}
+        onOKActionDescription={steamAction} onClick={onOpenSteam}>
+        <FaSteam aria-hidden="true" /> Steam {money(steamCents)} ↗
+      </DialogButton>}
     </div>
   );
 }
@@ -258,8 +262,8 @@ export function PriceInsights({ game, id, country, tab = "Price History", best, 
         </Focusable>
         {unavailable ? <p>{unavailable}</p> : !result ? <p>Loading price history…</p> : <>
           <div className="dwb-history-legend">
-            <span style={{ color: blue }}>● Steam</span><span style={{ color: green }}>● Other stores</span>
-            <span style={{ color: "#ffdb77" }}>┄ Range low</span><span>┄ Average sale</span>
+            <span style={{ color: blue }}>● Steam</span><span style={{ color: green }}>◆ Other stores</span>
+            <span style={{ color: "#ffdb77" }}>━ Range low</span><span>··· Average sale</span>
           </div>
           <HistoryChart key={scope + months} data={data} start={start} now={now} money={money} />
           <div style={{ fontSize: ".88em" }}>ITAD · {country} · {currency} · Daily lows from recorded changes · No DRM filter · Rating uses all history</div>

@@ -135,6 +135,17 @@ class ItadTest(PluginTestCase):
         settings = asyncio.run(self.plugin.get_settings())
         self.assertEqual(settings["itadApiKey"], "test-file-key-999")
 
+    def test_rejected_imports_leave_the_previous_key_in_place(self):
+        asyncio.run(self.plugin.save_settings({"itadApiKey": "previous-key"}))
+        target = Path(self.tmpdir.name) / "invalid.txt"
+        target.write_text("invalid-replacement", encoding="utf-8")
+        with mock.patch.object(self.plugin, "_http_post_json", return_value={}):
+            result = asyncio.run(self.plugin.import_itad_key_from_file(str(target)))
+            self.assertFalse(result["ok"])
+            self.assertFalse(result["keySaved"])
+            self.assertNotIn("invalid-replacement", result["message"])
+            self.assertEqual(asyncio.run(self.plugin.get_settings())["itadApiKey"], "previous-key")
+
     def test_lan_key_setup_server_lifecycle(self):
         import urllib.parse
         import urllib.request
@@ -147,7 +158,16 @@ class ItadTest(PluginTestCase):
 
             body = urllib.parse.urlencode({"apiKey": "lan-qr-key-456"}).encode("utf-8")
             req = urllib.request.Request(started["url"], data=body, method="POST")
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            asyncio.run(self.plugin.save_settings({"itadApiKey": "previous-key"}))
+            with mock.patch.object(self.plugin, "_http_post_json", return_value={}):
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    urllib.request.urlopen(req, timeout=5)
+                self.assertEqual(error.exception.code, 400)
+                error.exception.close()
+            self.assertFalse(asyncio.run(self.plugin.get_key_setup_status())["saved"])
+            self.assertEqual(asyncio.run(self.plugin.get_settings())["itadApiKey"], "previous-key")
+            with mock.patch.object(self.plugin, "_http_post_json", return_value={"prices": []}), \
+                    urllib.request.urlopen(req, timeout=5) as resp:
                 html = resp.read().decode("utf-8")
                 self.assertIn("Saved!", html)
 
